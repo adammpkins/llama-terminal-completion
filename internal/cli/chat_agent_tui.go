@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -38,11 +39,21 @@ type agentTurnDoneMsg struct {
 // toolLineStyle styles the "→ tool" activity lines.
 var toolLineStyle = lipgloss.NewStyle().Foreground(secondaryColor)
 
+// todoStyle styles the task-list status strip.
+var todoStyle = lipgloss.NewStyle().Foreground(secondaryColor)
+
+// todoRow is one entry of the agent's current task list, shown in the strip.
+type todoRow struct {
+	content string
+	status  string
+}
+
 type agentChatModel struct {
 	ag        *agent.Agent
 	model     string
 	messages  []client.ChatMessage
 	toolCount int
+	todos     []todoRow // last accepted task list from todo_write
 
 	events   chan tea.Msg
 	decision chan bool
@@ -164,16 +175,12 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		vpHeight := msg.Height - 10
-		if vpHeight < 3 {
-			vpHeight = 3
-		}
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width-4, vpHeight)
+			m.viewport = viewport.New(msg.Width-4, m.viewportHeight())
 			m.ready = true
 		} else {
 			m.viewport.Width = msg.Width - 4
-			m.viewport.Height = vpHeight
+			m.viewport.Height = m.viewportHeight()
 		}
 		m.textarea.SetWidth(msg.Width - 4)
 		m.refresh()
@@ -217,6 +224,9 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 		if e.Declined {
 			m.appendBlock(helpStyle.Render("  (declined)"))
 		}
+		if rows, ok := parseTodoEvent(e); ok {
+			m.todos = rows
+		}
 	case agent.EventError:
 		m.flushStream()
 		m.err = e.Err
@@ -226,6 +236,71 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 			m.appendBlock(helpStyle.Render("(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)"))
 		}
 	}
+}
+
+// viewportHeight returns the viewport height for the current terminal size,
+// reserving one line for the task strip when a todo list is visible.
+func (m agentChatModel) viewportHeight() int {
+	h := m.height - 10
+	if len(m.todos) > 0 {
+		h--
+	}
+	if h < 3 {
+		h = 3
+	}
+	return h
+}
+
+// parseTodoEvent extracts the task list from a successful todo_write result.
+// The arguments are validated the same way the tool does, so a declined or
+// rejected call never overwrites the displayed list.
+func parseTodoEvent(e agent.Event) ([]todoRow, bool) {
+	if e.Tool != "todo_write" || e.Declined || e.Err != nil || len(e.RawArgs) == 0 {
+		return nil, false
+	}
+	var a struct {
+		Todos []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(e.RawArgs, &a); err != nil || len(a.Todos) == 0 {
+		return nil, false
+	}
+	rows := make([]todoRow, 0, len(a.Todos))
+	for _, td := range a.Todos {
+		if strings.TrimSpace(td.Content) == "" {
+			return nil, false
+		}
+		switch td.Status {
+		case "pending", "in_progress", "completed":
+		default:
+			return nil, false
+		}
+		rows = append(rows, todoRow{content: td.Content, status: td.Status})
+	}
+	return rows, true
+}
+
+// todoStrip renders the agent's current task list as a compact status line.
+func (m agentChatModel) todoStrip() string {
+	if len(m.todos) == 0 {
+		return ""
+	}
+	done := 0
+	parts := make([]string, 0, len(m.todos))
+	for _, td := range m.todos {
+		mark := "○"
+		switch td.status {
+		case "completed":
+			mark = "✓"
+			done++
+		case "in_progress":
+			mark = "→"
+		}
+		parts = append(parts, mark+" "+td.content)
+	}
+	return todoStyle.Render(fmt.Sprintf("Tasks %d/%d: ", done, len(m.todos)) + strings.Join(parts, "  "))
 }
 
 // flushStream finalizes any in-progress assistant text into a rendered block.
@@ -248,6 +323,9 @@ func (m *agentChatModel) refresh() {
 	if !m.ready {
 		return
 	}
+	if m.viewport.Height != m.viewportHeight() {
+		m.viewport.Height = m.viewportHeight()
+	}
 	var b strings.Builder
 	b.WriteString(strings.Join(m.blocks, "\n\n"))
 	if live := m.stream; strings.TrimSpace(live) != "" {
@@ -269,6 +347,10 @@ func (m agentChatModel) View() string {
 	status := statusStyle.Render(fmt.Sprintf("Model: %s • Tools: %d", m.model, m.toolCount))
 	b.WriteString(header + "  " + status + "\n\n")
 	b.WriteString(m.viewport.View() + "\n")
+
+	if s := m.todoStrip(); s != "" {
+		b.WriteString(s + "\n")
+	}
 
 	if m.err != nil {
 		b.WriteString(errorMsgStyle.Render("Error: "+m.err.Error()) + "\n")

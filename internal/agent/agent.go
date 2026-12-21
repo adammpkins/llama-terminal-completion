@@ -23,6 +23,7 @@ const DefaultMaxIterations = 12
 const DefaultSystemPrompt = `You are a capable terminal assistant operating in an agentic loop.
 You can call tools to read and modify files, run shell commands, and fetch URLs.
 Plan briefly, then act using the available tools. Prefer reading before writing.
+For multi-step work, keep your task list current with the todo_write tool: create it at the start, mark items in_progress as you begin them and completed as you finish them.
 When the task is complete, stop calling tools and give a short summary of what you did.`
 
 // ConfirmFunc asks the user to approve a side-effecting action. action is a
@@ -204,7 +205,7 @@ func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
 		return out
 	}
 
-	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments)})
+	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments), RawArgs: args})
 
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
 		ok, err := a.Confirm(name, confirmDetail(name, args))
@@ -212,13 +213,13 @@ func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
 			entry.Decision = "error"
 			entry.Error = err.Error()
 			a.audit(entry)
-			a.emit(Event{Kind: EventToolResult, Tool: name, Result: "error obtaining confirmation", Err: err})
+			a.emit(Event{Kind: EventToolResult, Tool: name, Result: "error obtaining confirmation", Err: err, RawArgs: args})
 			return fmt.Sprintf("Error obtaining confirmation: %v", err)
 		}
 		if !ok {
 			entry.Decision = "declined"
 			a.audit(entry)
-			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true})
+			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
 			return "The user declined to run this tool. Consider an alternative approach or ask for clarification."
 		}
 	}
@@ -229,7 +230,7 @@ func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
 		entry.Error = err.Error()
 		entry.Result = truncateAudit(out)
 		a.audit(entry)
-		a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, Err: err})
+		a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, Err: err, RawArgs: args})
 		// Include any partial output the tool returned.
 		if out != "" {
 			return fmt.Sprintf("Error: %v\nOutput:\n%s", err, out)
@@ -239,7 +240,7 @@ func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
 	entry.Decision = "executed"
 	entry.Result = truncateAudit(out)
 	a.audit(entry)
-	a.emit(Event{Kind: EventToolResult, Tool: name, Result: out})
+	a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, RawArgs: args})
 	return out
 }
 
