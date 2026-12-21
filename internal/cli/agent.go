@@ -83,6 +83,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		logAudit(e)
 	}
 
+	// Capture a pre-turn checkpoint (best-effort) so users can undo mutations.
+	tr, cpMgr, _ := capturePreTurn(registry, plainAgentPrinter(os.Stdout))
+
 	a := &agent.Agent{
 		Client:        apiClient,
 		Registry:      registry,
@@ -90,7 +93,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		MaxTokens:     cfg.MaxTokens,
 		Temperature:   cfg.Temperature,
 		SystemPrompt:  agentSystemPrompt(),
-		Emit:          plainAgentPrinter(os.Stdout),
+		Emit:          tr.emit,
 		Confirm:       agentConfirmFunc(),
 		Audit:         audit,
 		Stream:        cfg.Stream,
@@ -108,6 +111,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
 		updated, out, rerr := a.RunTurn(ctx, prior)
+		maybeKeep(tr, cpMgr)
 		if rerr != nil {
 			return rerr
 		}
@@ -117,6 +121,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		out, rerr := a.Run(ctx, task)
+		maybeKeep(tr, cpMgr)
 		if rerr != nil {
 			return rerr
 		}
