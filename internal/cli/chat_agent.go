@@ -70,37 +70,37 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	messages := []client.ChatMessage{{Role: "system", Content: sys}}
 
-	fmt.Fprintln(output)
-	fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
-	fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
-	fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools      │")
-	fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
-	fmt.Fprintf(output, "  Model: %s    Tools: %d\n\n", cfg.Model, len(registry.List()))
+	_, _ = fmt.Fprintln(output)
+	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
+	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
+	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools      │")
+	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
+	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n\n", cfg.Model, len(registry.List()))
 
 	for {
-		fmt.Fprint(output, "You: ")
+		_, _ = fmt.Fprint(output, "You: ")
 		input, err := reader.ReadString('\n')
 		if err != nil {
 			return nil // EOF
 		}
 		input = strings.TrimSpace(input)
-		switch {
-		case input == "":
+		switch input {
+		case "":
 			continue
-		case input == "exit" || input == "quit" || input == "q":
-			fmt.Fprintln(output, "\nGoodbye! 👋")
+		case "exit", "quit", "q":
+			_, _ = fmt.Fprintln(output, "\nGoodbye! 👋")
 			return nil
-		case input == "/clear":
+		case "/clear":
 			messages = messages[:1]
-			fmt.Fprintln(output, "Chat history cleared.")
+			_, _ = fmt.Fprintln(output, "Chat history cleared.")
 			continue
-		case input == "/tools":
+		case "/tools":
 			for _, t := range registry.List() {
-				fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
+				_, _ = fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
 			}
 			continue
-		case input == "/help":
-			fmt.Fprintln(output, "Commands: exit · /clear · /tools · /help")
+		case "/help":
+			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /help")
 			continue
 		}
 
@@ -110,16 +110,16 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}
 
 		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
-		fmt.Fprint(output, "\nAssistant: ")
+		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		updated, _, rerr := a.RunTurn(context.Background(), messages)
 		if rerr != nil {
-			fmt.Fprintf(output, "\nError: %v\n\n", rerr)
+			_, _ = fmt.Fprintf(output, "\nError: %v\n\n", rerr)
 			// Drop the failed user turn so history stays consistent.
 			messages = messages[:len(messages)-1]
 			continue
 		}
 		messages = updated
-		fmt.Fprintln(output) // blank line between turns (EventDone already added one)
+		_, _ = fmt.Fprintln(output) // blank line between turns (EventDone already added one)
 	}
 }
 
@@ -138,21 +138,21 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			if strings.TrimSpace(e.Token) != "" {
 				produced = true
 			}
-			fmt.Fprint(w, e.Token)
+			_, _ = fmt.Fprint(w, e.Token)
 		case agent.EventToolRequested:
 			produced = true
-			fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+			_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
 		case agent.EventToolResult:
 			if e.Declined {
-				fmt.Fprint(w, "  (declined by user)\n")
+				_, _ = fmt.Fprint(w, "  (declined by user)\n")
 			}
 		case agent.EventError:
-			fmt.Fprintf(w, "\nError: %v\n", e.Err)
+			_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
 		case agent.EventDone:
 			if !produced {
-				fmt.Fprint(w, "(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)\n")
+				_, _ = fmt.Fprint(w, "(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)\n")
 			}
-			fmt.Fprintln(w)
+			_, _ = fmt.Fprintln(w)
 		}
 	}
 }
@@ -164,15 +164,15 @@ func replConfirm(reader *bufio.Reader, output io.Writer) agent.ConfirmFunc {
 		return nil
 	}
 	return func(action, detail string) (bool, error) {
-		fmt.Fprintln(output)
+		_, _ = fmt.Fprintln(output)
 		printInfo(fmt.Sprintf("%s\n", action))
 		if detail != "" {
-			fmt.Fprintln(output, detail)
+			_, _ = fmt.Fprintln(output, detail)
 		}
 		if action == "run_command" && shellrun.IsDangerous(detail) {
 			printWarning("⚠️  This command may be dangerous!")
 		}
-		fmt.Fprint(output, "Proceed? [y/N]: ")
+		_, _ = fmt.Fprint(output, "Proceed? [y/N]: ")
 		resp, err := reader.ReadString('\n')
 		if err != nil && err != io.EOF {
 			return false, err
