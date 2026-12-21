@@ -230,9 +230,14 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 	case agent.EventError:
 		m.flushStream()
 		m.err = e.Err
+		if e.Code != "" {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("✗ failure [%s]", e.Code)))
+		}
 	case agent.EventDone:
 		m.flushStream()
-		if !m.turnProduced {
+		if e.Code != "" {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("⚠ finished with failure [%s]", e.Code)))
+		} else if !m.turnProduced {
 			m.appendBlock(helpStyle.Render("(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)"))
 		}
 	}

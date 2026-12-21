@@ -283,6 +283,7 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 	reader := bufio.NewReader(body)
 	var content strings.Builder
 	finishReason := ""
+	var usage Usage
 	accs := map[int]*toolCallAccumulator{}
 	var order []int
 
@@ -306,6 +307,11 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 		var chunk streamingChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			continue // skip malformed chunks
+		}
+		// Usage may arrive in a final chunk that carries no choices (Ollama,
+		// llama.cpp), so capture it before the empty-choices check below.
+		if chunk.Usage != nil {
+			usage = *chunk.Usage
 		}
 		if len(chunk.Choices) == 0 {
 			continue
@@ -342,7 +348,7 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 		}
 	}
 
-	result := &StreamResult{Content: content.String(), FinishReason: finishReason}
+	result := &StreamResult{Content: content.String(), FinishReason: finishReason, Usage: usage}
 	for _, idx := range order {
 		acc := accs[idx]
 		typ := acc.typ

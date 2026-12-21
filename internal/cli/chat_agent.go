@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -139,11 +140,24 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
-		updated, _, rerr := a.RunTurn(context.Background(), messages)
+		updated, out, rerr := a.RunTurn(context.Background(), messages)
 		if rerr != nil {
-			_, _ = fmt.Fprintf(output, "\nError: %v\n\n", rerr)
+			// Structured agent failures are rendered in-band by the printer
+			// (code banner); anything else is a plain error.
+			var fe *agent.FailureError
+			if !errors.As(rerr, &fe) {
+				_, _ = fmt.Fprintf(output, "\nError: %v\n", rerr)
+			}
+			// A retries-exhausted fallback produced a real answer: keep it in
+			// history rather than dropping the turn.
+			if fe != nil && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(out) != "" {
+				messages = updated
+				_, _ = fmt.Fprintln(output)
+				continue
+			}
 			// Drop the failed user turn so history stays consistent.
 			messages = messages[:len(messages)-1]
+			_, _ = fmt.Fprintln(output)
 			continue
 		}
 		messages = updated
@@ -175,9 +189,15 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 				_, _ = fmt.Fprint(w, "  (declined by user)\n")
 			}
 		case agent.EventError:
-			_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
+			if e.Code != "" {
+				_, _ = fmt.Fprintf(w, "\nError [%s]: %v\n", e.Code, e.Err)
+			} else {
+				_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
+			}
 		case agent.EventDone:
-			if !produced {
+			if e.Code != "" {
+				_, _ = fmt.Fprintf(w, "\n⚠ finished with failure [%s]\n", e.Code)
+			} else if !produced {
 				_, _ = fmt.Fprint(w, "(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)\n")
 			}
 			_, _ = fmt.Fprintln(w)
