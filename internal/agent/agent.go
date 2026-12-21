@@ -10,10 +10,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
+	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
 // DefaultMaxIterations bounds the number of model round-trips.
@@ -30,6 +31,15 @@ When the task is complete, stop calling tools and give a short summary of what y
 // short label (e.g. the tool name) and detail is the specifics (command text
 // or a diff preview). It returns true to proceed.
 type ConfirmFunc func(action, detail string) (bool, error)
+
+// TaskMetrics aggregates token usage, duration, and cost for a task.
+type TaskMetrics struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	DurationMs       int64
+	Cost             float64 // currently always $0 for local models
+}
 
 // Agent runs the tool-use loop.
 type Agent struct {
@@ -52,7 +62,8 @@ type Agent struct {
 	Audit func(AuditEntry)
 	// Stream, when true, streams the model's natural-language turns as
 	// EventToken events (tool calls are still reassembled before execution).
-	Stream bool
+	Stream  bool
+	Metrics TaskMetrics
 }
 
 // emit delivers an event to the configured handler, if any.
@@ -65,6 +76,8 @@ func (a *Agent) emit(e Event) {
 // Run executes the loop for the given task and returns the model's final
 // natural-language response.
 func (a *Agent) Run(ctx context.Context, task string) (string, error) {
+	// reset metrics for a new task
+	a.Metrics = TaskMetrics{}
 	sys := a.SystemPrompt
 	if sys == "" {
 		sys = DefaultSystemPrompt
@@ -86,6 +99,8 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 // messages) and the assistant's final content. This is what the agentic chat
 // REPL uses to preserve context across turns.
 func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]client.ChatMessage, string, error) {
+	// reset metrics for a new turn/task
+	a.Metrics = TaskMetrics{}
 	if len(history) > 0 && history[0].Role == "system" {
 		if cwd, err := os.Getwd(); err == nil {
 			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
@@ -115,11 +130,19 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		}
 
 		var msg client.ChatMessage
+		start := time.Now()
 		if a.Stream {
 			// Stream natural-language content live; tool calls are reassembled.
 			res, err := a.Client.ChatCompletionStreamWithOptions(messages, opts, func(s string) {
 				a.emit(Event{Kind: EventToken, Token: s})
 			})
+			elapsed := time.Since(start)
+			// Update duration; no token usage info from streaming.
+			elapsedMs := elapsed.Milliseconds()
+			if elapsedMs == 0 {
+				elapsedMs = 1
+			}
+			a.Metrics.DurationMs += elapsedMs
 			if err != nil {
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
@@ -127,6 +150,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			msg = client.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls}
 		} else {
 			resp, err := a.Client.ChatCompletionWithOptions(messages, opts)
+			elapsed := time.Since(start)
 			if err != nil {
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
@@ -137,6 +161,16 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				return messages, "", err
 			}
 			msg = resp.Choices[0].Message
+			// Accumulate token usage.
+			a.Metrics.PromptTokens += resp.Usage.PromptTokens
+			a.Metrics.CompletionTokens += resp.Usage.CompletionTokens
+			a.Metrics.TotalTokens += resp.Usage.TotalTokens
+			// Accumulate duration.
+			elapsedMs := elapsed.Milliseconds()
+			if elapsedMs == 0 {
+				elapsedMs = 1
+			}
+			a.Metrics.DurationMs += elapsedMs
 			if strings.TrimSpace(msg.Content) != "" {
 				a.emit(Event{Kind: EventToken, Token: msg.Content})
 			}
@@ -156,7 +190,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				})
 				continue
 			}
-			a.emit(Event{Kind: EventDone, Final: msg.Content})
+			a.emit(Event{Kind: EventDone, Final: msg.Content, Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
+			// Record per‑task metrics in the audit log (additive, backward‑compatible)
+			if a.Audit != nil {
+				a.Audit(AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
+			}
 			return messages, msg.Content, nil
 		}
 		nudged = false // made progress via tools; reset the nudge budget
@@ -180,11 +218,14 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 // AuditEntry records a single tool invocation for the audit log.
 type AuditEntry struct {
-	Tool     string `json:"tool"`
-	Args     string `json:"args"`
-	Decision string `json:"decision"` // "executed" | "declined" | "error" | "unknown_tool"
-	Result   string `json:"result,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Tool       string       `json:"tool"`
+	Args       string       `json:"args"`
+	Decision   string       `json:"decision"` // "executed" | "declined" | "error" | "unknown_tool"
+	Result     string       `json:"result,omitempty"`
+	Error      string       `json:"error,omitempty"`
+	Usage      client.Usage `json:"usage,omitempty"`
+	DurationMs int64        `json:"duration_ms,omitempty"`
+	Cost       float64      `json:"cost,omitempty"`
 }
 
 // runToolCall resolves, optionally confirms, and executes a single tool call,

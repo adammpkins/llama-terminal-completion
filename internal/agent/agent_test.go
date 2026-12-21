@@ -133,11 +133,16 @@ func TestAgentAuditHook(t *testing.T) {
 	if _, err := a.Run(context.Background(), "list things"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(entries) != 1 {
-		t.Fatalf("expected 1 audit entry, got %d", len(entries))
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 audit entries (tool + task_metrics), got %d", len(entries))
 	}
+	// First entry should be the tool invocation.
 	if entries[0].Tool != "list_dir" || entries[0].Decision != "executed" {
-		t.Errorf("unexpected audit entry: %+v", entries[0])
+		t.Errorf("unexpected first audit entry: %+v", entries[0])
+	}
+	// Second entry records task metrics.
+	if entries[1].Tool != "task_metrics" {
+		t.Errorf("expected second audit entry to be task_metrics, got %s", entries[1].Tool)
 	}
 }
 
