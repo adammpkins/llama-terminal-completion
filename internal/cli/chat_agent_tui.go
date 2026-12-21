@@ -311,6 +311,25 @@ func runAgenticChatTUI() error {
 		sys = s
 	}
 
+	// Load session history if --session was given.
+	var initialMessages []client.ChatMessage
+	if sessionName != "" {
+		sess, lerr := loadSessionFull(sessionName)
+		if lerr != nil {
+			return lerr
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				fmt.Println(notice)
+			}
+			initialMessages = ensureSystemMessage(sys, sess.Messages)
+		} else {
+			initialMessages = []client.ChatMessage{{Role: "system", Content: sys}}
+		}
+	} else {
+		initialMessages = []client.ChatMessage{{Role: "system", Content: sys}}
+	}
+
 	confirm := agent.ConfirmFunc(nil)
 	if !agentYes && cfg.ConfirmCommands {
 		confirm = func(action, detail string) (bool, error) {
@@ -344,14 +363,34 @@ func runAgenticChatTUI() error {
 	m := agentChatModel{
 		ag:       ag,
 		model:    cfg.Model,
-		messages: []client.ChatMessage{{Role: "system", Content: sys}},
+		messages: initialMessages,
 		events:   events,
 		decision: decision,
 		textarea: ta,
 		spinner:  sp,
 	}
 
+	// Render any loaded session messages into the viewport so the user can
+	// see the conversation history before continuing.
+	for _, msg := range initialMessages {
+		switch msg.Role {
+		case "system":
+			continue
+		case "user":
+			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(msg.Content))
+		case "assistant":
+			m.appendBlock(assistantStyle.Render(" Assistant ") + "\n" + strings.TrimRight(renderMarkdown(msg.Content), "\n"))
+		}
+	}
+
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err = p.Run()
+
+	// Persist session state on exit.
+	if sessionName != "" && err == nil {
+		if serr := saveSession(sessionName, cfg.Model, m.messages); serr != nil {
+			return serr
+		}
+	}
 	return err
 }

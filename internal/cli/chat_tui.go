@@ -149,7 +149,7 @@ type conversationsMsg struct {
 	err           error
 }
 
-func newChatModel() chatModel {
+func newChatModel(sessionMsgs []client.ChatMessage) chatModel {
 	ta := textarea.New()
 	ta.Placeholder = "Ask me anything..."
 	ta.Focus()
@@ -240,7 +240,7 @@ func newChatModel() chatModel {
 	// Start with a new conversation
 	conv := newConversation(cfg.Model)
 
-	return chatModel{
+	m := chatModel{
 		textarea:            ta,
 		viewport:            vp,
 		modelList:           ml,
@@ -255,6 +255,15 @@ func newChatModel() chatModel {
 		viewState:           viewChat,
 		currentConversation: conv,
 	}
+
+	// Seed from a resumed session if messages were loaded.
+	if len(sessionMsgs) > 0 {
+		m.apiMessages = ensureSystemMessage(conv.Messages[0].Content, sessionMsgs)
+		m.messages = apiMessagesToDisplay(m.apiMessages)
+		m.currentConversation.Messages = m.apiMessages
+	}
+
+	return m
 }
 
 func (m chatModel) Init() tea.Cmd {
@@ -711,7 +720,23 @@ func (m chatModel) View() string {
 }
 
 func runChatTUI(resume bool) error {
-	model := newChatModel()
+	var sessionMsgs []client.ChatMessage
+	if sessionName != "" {
+		sess, err := loadSessionFull(sessionName)
+		if err != nil {
+			return err
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				fmt.Println(notice)
+			}
+			// Pass the stored history through untouched; newChatModel guarantees
+			// a leading system message with the correct prompt.
+			sessionMsgs = sess.Messages
+		}
+	}
+
+	model := newChatModel(sessionMsgs)
 
 	// If resume flag is set, start in conversation picker view
 	if resume {
@@ -725,5 +750,12 @@ func runChatTUI(resume bool) error {
 		tea.WithMouseCellMotion(),
 	)
 	_, err := p.Run()
+
+	// Persist session state on exit.
+	if sessionName != "" && err == nil {
+		if serr := saveSession(sessionName, cfg.Model, model.apiMessages); serr != nil {
+			return serr
+		}
+	}
 	return err
 }
