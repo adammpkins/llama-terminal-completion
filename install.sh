@@ -52,7 +52,7 @@ if command -v go &> /dev/null; then
     cd "$TEMP_DIR"
     
     git clone --depth 1 https://github.com/${REPO}.git
-    cd llamaterm
+    cd llama-terminal-completion
     
     make build
     
