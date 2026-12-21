@@ -48,9 +48,9 @@ jobs:
           go-version: '1.26'
       
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v4
+        uses: golangci/golangci-lint-action@v7
         with:
-          version: latest
+          version: v2.16.0
 
   build:
     name: Build
