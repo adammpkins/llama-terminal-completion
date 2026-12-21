@@ -12,8 +12,8 @@ import (
 
 func TestSearchBingSuccessAndCache(t *testing.T) {
     // Ensure environment for providers.
-    os.Unsetenv("LT_SEARCH_URL")
-    os.Unsetenv("LT_SEARCH_DISABLE_BING")
+    os.Unsetenv("LT_SEARCH_URL") //nolint:errcheck
+    os.Unsetenv("LT_SEARCH_DISABLE_BING") //nolint:errcheck
 
     // Prepare mock HTTP getter.
     called := 0
@@ -26,10 +26,10 @@ func TestSearchBingSuccessAndCache(t *testing.T) {
     // Clean cache directory.
     cfgDir, _ := os.UserConfigDir()
     cachePath := filepath.Join(cfgDir, "lt", "search-cache")
-    os.RemoveAll(cachePath)
+    os.RemoveAll(cachePath) //nolint:errcheck
     // Also clear cooldowns.
     cdPath := filepath.Join(cfgDir, "lt", "search-cooldowns.json")
-    os.Remove(cdPath)
+    os.Remove(cdPath) //nolint:errcheck
 
     ctx := context.Background()
     query := "test query"
@@ -59,8 +59,8 @@ func TestSearchBingSuccessAndCache(t *testing.T) {
 }
 
 func TestSearchBingRateLimitCooldown(t *testing.T) {
-    os.Unsetenv("LT_SEARCH_URL")
-    os.Unsetenv("LT_SEARCH_DISABLE_BING")
+    os.Unsetenv("LT_SEARCH_URL") //nolint:errcheck
+    os.Unsetenv("LT_SEARCH_DISABLE_BING") //nolint:errcheck
 
     // First call returns 429 error.
     httpGet = func(ctx context.Context, url string) (string, error) {
@@ -96,7 +96,7 @@ func TestSearchBingRateLimitCooldown(t *testing.T) {
     info := cdMap["bing-html"]
     info.NextAttempt = time.Now().Add(-1 * time.Minute)
     cdMap["bing-html"] = info
-    saveCooldowns(cdMap)
+    saveCooldowns(cdMap) //nolint:errcheck
     // Now provider should be attempted again (still failing) and error returned.
     httpGet = func(ctx context.Context, url string) (string, error) {
         return "", fmt.Errorf("http 429 again")

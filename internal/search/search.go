@@ -42,7 +42,7 @@ var httpGet = func(ctx context.Context, url string) (string, error) {
     if err != nil {
         return "", err
     }
-    defer resp.Body.Close()
+    defer resp.Body.Close() //nolint:errcheck
     if resp.StatusCode >= 400 {
         return "", fmt.Errorf("http %d", resp.StatusCode)
     }
@@ -196,7 +196,7 @@ func saveCooldowns(m map[string]cooldownInfo) error {
         return err
     }
     dir := filepath.Dir(cooldownFilePath)
-    os.MkdirAll(dir, 0o755)
+    os.MkdirAll(dir, 0o755) //nolint:errcheck
     return os.WriteFile(cooldownFilePath, data, 0o644)
 }
 
@@ -229,7 +229,7 @@ func setCooldown(name string, typ string) {
     }
     info.NextAttempt = now.Add(dur)
     cdMap[name] = info
-    saveCooldowns(cdMap)
+    saveCooldowns(cdMap) //nolint:errcheck
 }
 
 func canAttempt(name string) bool {
@@ -280,7 +280,7 @@ func saveCache(key string, entry cachedEntry) error {
     if err != nil {
         return err
     }
-    os.MkdirAll(cacheDir, 0o755)
+    os.MkdirAll(cacheDir, 0o755) //nolint:errcheck
     return os.WriteFile(cachePath(key), data, 0o644)
 }
 
@@ -335,7 +335,7 @@ func Search(ctx context.Context, query string) (string, error) {
         }
         // success – cache and return formatted string
         entry := cachedEntry{Provider: p.name(), Query: query, Result: results, Fetched: time.Now()}
-        saveCache(cacheKey, entry)
+        saveCache(cacheKey, entry) //nolint:errcheck
         return formatResults(p.name(), results), nil
     }
     if lastErr != nil {
@@ -350,7 +350,7 @@ func formatResults(provider string, results []Result) string {
     sb.WriteString(provider)
     sb.WriteString("\n")
     for _, r := range results {
-        sb.WriteString(fmt.Sprintf("%s\n%s\n%s\n\n", r.Title, r.URL, r.Snippet))
+        fmt.Fprintf(&sb, "%s\n%s\n%s\n\n", r.Title, r.URL, r.Snippet)
     }
     return strings.TrimSpace(sb.String())
 }
