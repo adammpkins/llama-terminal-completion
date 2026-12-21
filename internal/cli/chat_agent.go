@@ -70,12 +70,40 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	messages := []client.ChatMessage{{Role: "system", Content: sys}}
 
+	// Resume from a named session if --session was given.
+	if sessionName != "" {
+		sess, lerr := loadSessionFull(sessionName)
+		if lerr != nil {
+			return lerr
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				_, _ = fmt.Fprintln(output, notice)
+				_, _ = fmt.Fprintln(output)
+			}
+			if len(sess.Messages) > 0 {
+				messages = ensureSystemMessage(sys, sess.Messages)
+			}
+		}
+		// Persist the session when the loop exits.
+		defer func() {
+			if serr := saveSession(sessionName, cfg.Model, messages); serr != nil {
+				_, _ = fmt.Fprintf(output, "Could not save session: %v\n", serr)
+			}
+		}()
+	}
+
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
 	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
 	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools      │")
 	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
-	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n\n", cfg.Model, len(registry.List()))
+	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(registry.List()))
+	if sessionName != "" {
+		_, _ = fmt.Fprintf(output, "  Session: %s\n", sessionName)
+	}
+	_, _ = fmt.Fprintln(output)
+	_, _ = fmt.Fprintln(output)
 
 	for {
 		_, _ = fmt.Fprint(output, "You: ")
