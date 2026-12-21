@@ -91,7 +91,7 @@ func Confirm(prompt string, in io.Reader, out io.Writer) (bool, error) {
 	if in == nil {
 		in = os.Stdin
 	}
-	fmt.Fprint(out, prompt)
+	_, _ = fmt.Fprint(out, prompt)
 	reader := bufio.NewReader(in)
 	response, err := reader.ReadString('\n')
 	if err != nil && err != io.EOF {

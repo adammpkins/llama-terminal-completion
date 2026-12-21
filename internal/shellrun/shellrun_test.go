@@ -53,7 +53,7 @@ func TestRunCapture(t *testing.T) {
 		t.Errorf("expected output to contain capture-me, got %q", out)
 	}
 
-	out, err = RunCapture(context.Background(), "exit 3", "/bin/sh")
+	_, err = RunCapture(context.Background(), "exit 3", "/bin/sh")
 	if err == nil {
 		t.Error("expected error for non-zero exit")
 	}
