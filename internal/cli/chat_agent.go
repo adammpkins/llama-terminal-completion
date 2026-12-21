@@ -181,6 +181,10 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 				_, _ = fmt.Fprint(w, "(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)\n")
 			}
 			_, _ = fmt.Fprintln(w)
+			// Display per‑task metering if available.
+			if e.Usage.TotalTokens > 0 || e.DurationMs > 0 {
+				_, _ = fmt.Fprintf(w, "Tokens: prompt %d, completion %d, total %d | Time: %.2fs | Cost: $%.2f\n", e.Usage.PromptTokens, e.Usage.CompletionTokens, e.Usage.TotalTokens, float64(e.DurationMs)/1000.0, e.Cost)
+			}
 		}
 	}
 }
