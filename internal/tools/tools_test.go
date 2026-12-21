@@ -115,7 +115,7 @@ func TestWebFetchToolUsesInjectedFetcher(t *testing.T) {
 func TestRegistryDefinitionsAndFilter(t *testing.T) {
 	ws := newWS(t)
 	r := DefaultRegistry(ws, nil)
-	want := []string{"read_file", "list_dir", "grep", "glob", "write_file", "edit_file", "run_command", "web_fetch"}
+	want := []string{"read_file", "list_dir", "grep", "glob", "todo_write", "write_file", "edit_file", "run_command", "web_fetch"}
 	if len(r.List()) != len(want) {
 		t.Fatalf("expected %d built-in tools, got %d", len(want), len(r.List()))
 	}
