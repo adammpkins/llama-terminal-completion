@@ -57,6 +57,9 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		sys = s
 	}
 
+	// Checkpoint manager so each mutating turn is snapshotted.
+	cpMgr, _ := newCheckpointManager()
+
 	a := &agent.Agent{
 		Client:        apiClient,
 		Registry:      registry,
@@ -97,7 +100,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
 	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
-	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools      │")
+	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools · /undo │")
 	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
 	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(registry.List()))
 	if sessionName != "" {
@@ -128,8 +131,11 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 				_, _ = fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
 			}
 			continue
+		case "/undo":
+			printUndoList(output, cpMgr)
+			continue
 		case "/help":
-			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /help")
+			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /undo · /help")
 			continue
 		}
 
@@ -138,9 +144,18 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			input = expanded
 		}
 
+		// Pre-turn checkpoint (best-effort). The emit wrapper tracks mutating
+		// tool calls; maybeKeep decides whether to keep or discard after.
+		tr := &checkpointEmitter{inner: a.Emit, registry: registry}
+		if cp, _ := cpMgr.Capture(); cp != nil {
+			tr.turn = cp.Turn
+		}
+		a.Emit = tr.emit
+
 		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		updated, out, rerr := a.RunTurn(context.Background(), messages)
+		maybeKeep(tr, cpMgr)
 		if rerr != nil {
 			// Structured agent failures are rendered in-band by the printer
 			// (code banner); anything else is a plain error.
