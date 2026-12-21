@@ -49,4 +49,10 @@ type Event struct {
 
 	// Err is the failure for EventError.
 	Err error
+
+	// Code carries a FailureCode as a plain string on coded events:
+	// EventError when the turn failed with a structured code, and EventDone
+	// when the turn ended via the retries-exhausted fallback. Empty for
+	// ordinary events. Frontends render it (e.g. "error [unknown_tool]: ...").
+	Code string
 }
