@@ -2,6 +2,7 @@ package shellrun
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -41,6 +42,9 @@ func TestResolveShell(t *testing.T) {
 }
 
 func TestRunCapture(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Skipping shell test on Windows")
+	}
 	out, err := RunCapture(context.Background(), "echo capture-me", "/bin/sh")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)

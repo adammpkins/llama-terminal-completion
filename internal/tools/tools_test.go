@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,9 @@ func TestWriteAndEditFileTool(t *testing.T) {
 }
 
 func TestRunCommandTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Skipping shell test on Windows")
+	}
 	ws := newWS(t)
 	tool := &runCommandTool{ws: ws}
 	out, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"echo hi"}`))
