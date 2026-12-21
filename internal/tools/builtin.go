@@ -63,6 +63,8 @@ func DefaultRegistry(ws *Workspace, fetch FetchFunc) *Registry {
 	r := NewRegistry()
 	r.Register(&readFileTool{ws: ws})
 	r.Register(&listDirTool{ws: ws})
+	r.Register(&grepTool{ws: ws})
+	r.Register(&globTool{ws: ws})
 	r.Register(&writeFileTool{ws: ws})
 	r.Register(&editFileTool{ws: ws})
 	r.Register(&runCommandTool{ws: ws})
