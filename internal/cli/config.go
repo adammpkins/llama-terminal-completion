@@ -102,6 +102,13 @@ temperature: 0.7
 stream: true
 confirm_commands: true
 shell: /bin/zsh
+default_role: ""
+
+# Structured output: auto | native | prompt
+structured_output_mode: auto
+
+# Embedding model used by lt rag
+embedding_model: nomic-embed-text
 
 # ─────────────────────────────────────────────────────
 # Provider Examples:

@@ -103,16 +103,16 @@ func Load() (*Config, error) {
 
 // Injectable functions for testing
 var (
-	configUserConfigDirFunc = os.UserConfigDir
-	configUserHomeDirFunc   = os.UserHomeDir
+	ConfigUserConfigDirFunc = os.UserConfigDir
+	ConfigUserHomeDirFunc   = os.UserHomeDir
 )
 
 // GetConfigPath returns the path where config file should be stored
 func GetConfigPath() string {
-	if configDir, err := configUserConfigDirFunc(); err == nil {
+	if configDir, err := ConfigUserConfigDirFunc(); err == nil {
 		return filepath.Join(configDir, "lt", "config.yaml")
 	}
-	if home, err := configUserHomeDirFunc(); err == nil {
+	if home, err := ConfigUserHomeDirFunc(); err == nil {
 		return filepath.Join(home, ".ltrc.yaml")
 	}
 	return ".ltrc.yaml"

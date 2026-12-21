@@ -1837,20 +1837,51 @@ func TestExecuteQuickCmdWithComplexCommand(t *testing.T) {
 }
 
 func TestConfigInitCreatesFile(t *testing.T) {
-	// We can't easily test init without affecting user config
-	// But we can test that the command runs without panic
-	old := os.Stdout
-	_, w, _ := os.Pipe()
-	os.Stdout = w
+	// Test that lt config init writes all expected keys
+	tmpDir := t.TempDir()
+	
+	// Override config path functions to use tmpDir
+	oldUserConfigDir := config.ConfigUserConfigDirFunc
+	oldUserHomeDir := config.ConfigUserHomeDirFunc
+	config.ConfigUserConfigDirFunc = func() (string, error) { return tmpDir, nil }
+	config.ConfigUserHomeDirFunc = func() (string, error) { return tmpDir, nil }
+	defer func() {
+		config.ConfigUserConfigDirFunc = oldUserConfigDir
+		config.ConfigUserHomeDirFunc = oldUserHomeDir
+	}()
 
-	// Don't actually run init as it creates files
-	// Just verify the command exists
-	if configInitCmd == nil {
-		t.Error("configInitCmd should exist")
+	// Run the init command
+	err := configInitCmd.RunE(configInitCmd, []string{})
+	if err != nil {
+		t.Fatalf("configInitCmd failed: %v", err)
 	}
 
-	_ = w.Close()
-	os.Stdout = old
+	// Verify the file was created and contains all 11 keys
+	path := config.GetConfigPath()
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read generated config: %v", err)
+	}
+
+	expectedKeys := []string{
+		"base_url:",
+		"model:",
+		"api_key:",
+		"max_tokens:",
+		"temperature:",
+		"stream:",
+		"confirm_commands:",
+		"shell:",
+		"default_role:",
+		"structured_output_mode:",
+		"embedding_model:",
+	}
+
+	for _, key := range expectedKeys {
+		if !strings.Contains(string(content), key) {
+			t.Errorf("generated config missing key: %s", key)
+		}
+	}
 }
 
 func TestRunFixWithEmptyResponse(t *testing.T) {

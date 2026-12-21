@@ -322,14 +322,14 @@ func TestGetConfigPathNotEmpty(t *testing.T) {
 }
 
 func TestGetConfigPathConfigDir(t *testing.T) {
-	origConfigDir := configUserConfigDirFunc
-	origHomeDir := configUserHomeDirFunc
+	origConfigDir := ConfigUserConfigDirFunc
+	origHomeDir := ConfigUserHomeDirFunc
 	defer func() {
-		configUserConfigDirFunc = origConfigDir
-		configUserHomeDirFunc = origHomeDir
+		ConfigUserConfigDirFunc = origConfigDir
+		ConfigUserHomeDirFunc = origHomeDir
 	}()
 
-	configUserConfigDirFunc = func() (string, error) {
+	ConfigUserConfigDirFunc = func() (string, error) {
 		return "/mock/config", nil
 	}
 
@@ -341,17 +341,17 @@ func TestGetConfigPathConfigDir(t *testing.T) {
 }
 
 func TestGetConfigPathFallbackToHome(t *testing.T) {
-	origConfigDir := configUserConfigDirFunc
-	origHomeDir := configUserHomeDirFunc
+	origConfigDir := ConfigUserConfigDirFunc
+	origHomeDir := ConfigUserHomeDirFunc
 	defer func() {
-		configUserConfigDirFunc = origConfigDir
-		configUserHomeDirFunc = origHomeDir
+		ConfigUserConfigDirFunc = origConfigDir
+		ConfigUserHomeDirFunc = origHomeDir
 	}()
 
-	configUserConfigDirFunc = func() (string, error) {
+	ConfigUserConfigDirFunc = func() (string, error) {
 		return "", os.ErrNotExist
 	}
-	configUserHomeDirFunc = func() (string, error) {
+	ConfigUserHomeDirFunc = func() (string, error) {
 		return "/mock/home", nil
 	}
 
@@ -363,17 +363,17 @@ func TestGetConfigPathFallbackToHome(t *testing.T) {
 }
 
 func TestGetConfigPathFallbackToLocal(t *testing.T) {
-	origConfigDir := configUserConfigDirFunc
-	origHomeDir := configUserHomeDirFunc
+	origConfigDir := ConfigUserConfigDirFunc
+	origHomeDir := ConfigUserHomeDirFunc
 	defer func() {
-		configUserConfigDirFunc = origConfigDir
-		configUserHomeDirFunc = origHomeDir
+		ConfigUserConfigDirFunc = origConfigDir
+		ConfigUserHomeDirFunc = origHomeDir
 	}()
 
-	configUserConfigDirFunc = func() (string, error) {
+	ConfigUserConfigDirFunc = func() (string, error) {
 		return "", os.ErrNotExist
 	}
-	configUserHomeDirFunc = func() (string, error) {
+	ConfigUserHomeDirFunc = func() (string, error) {
 		return "", os.ErrNotExist
 	}
 
