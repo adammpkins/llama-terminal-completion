@@ -213,3 +213,110 @@ func TestAgentMaxIterations(t *testing.T) {
 		t.Errorf("expected max-iterations error, got %v", err)
 	}
 }
+
+// chdirTo runs the test process from dir and restores the previous working
+// directory on cleanup. Tests in this package do not run in parallel.
+func chdirTo(t *testing.T, dir string) {
+	t.Helper()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(wd) })
+}
+
+// captureServer behaves like scriptedServer but also records the system
+// message content sent in each request.
+func captureServer(t *testing.T, responses []string) (*httptest.Server, func() []string) {
+	t.Helper()
+	i := 0
+	var systems []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i >= len(responses) {
+			t.Errorf("server received more requests than scripted (%d)", i+1)
+			http.Error(w, "no more responses", http.StatusInternalServerError)
+			return
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request body: %v", err)
+		}
+		for _, m := range req.Messages {
+			if m.Role == "system" {
+				systems = append(systems, m.Content)
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(responses[i]))
+		i++
+	}))
+	return srv, func() []string { return systems }
+}
+
+func TestRunInjectsProjectInstructions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("prefer tabs over spaces"), 0o644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+	chdirTo(t, dir)
+
+	srv, systems := captureServer(t, []string{finalResp("done")})
+	defer srv.Close()
+
+	a, _ := newAgent(t, srv.URL)
+	if _, err := a.Run(context.Background(), "do the thing"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got := systems()
+	if len(got) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(got))
+	}
+	sys := got[0]
+	if !strings.Contains(sys, "# Project instructions") || !strings.Contains(sys, "prefer tabs over spaces") {
+		t.Errorf("system prompt missing project instructions:\n%q", sys)
+	}
+}
+
+func TestRunTurnInjectsOncePerConversation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte("always run the gate"), 0o644); err != nil {
+		t.Fatalf("write AGENTS.md: %v", err)
+	}
+	chdirTo(t, dir)
+
+	srv, systems := captureServer(t, []string{finalResp("one"), finalResp("two")})
+	defer srv.Close()
+
+	a, _ := newAgent(t, srv.URL)
+	history := []client.ChatMessage{
+		{Role: "system", Content: "base system prompt"},
+		{Role: "user", Content: "first"},
+	}
+	for i := 0; i < 2; i++ {
+		var err error
+		history, _, err = a.RunTurn(context.Background(), history)
+		if err != nil {
+			t.Fatalf("turn %d: %v", i+1, err)
+		}
+	}
+	got := systems()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 requests, got %d", len(got))
+	}
+	for i, sys := range got {
+		if n := strings.Count(sys, "# Project instructions"); n != 1 {
+			t.Errorf("turn %d: expected exactly one injection, got %d\n%q", i+1, n, sys)
+		}
+		if !strings.Contains(sys, "always run the gate") {
+			t.Errorf("turn %d: missing instructions content", i+1)
+		}
+	}
+}

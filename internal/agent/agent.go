@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
+	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
 )
 
 // DefaultMaxIterations bounds the number of model round-trips.
@@ -66,6 +68,9 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 	if sys == "" {
 		sys = DefaultSystemPrompt
 	}
+	if cwd, err := os.Getwd(); err == nil {
+		sys = instructions.AppendToSystemPrompt(sys, cwd)
+	}
 	messages := []client.ChatMessage{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: task},
@@ -80,6 +85,11 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 // messages) and the assistant's final content. This is what the agentic chat
 // REPL uses to preserve context across turns.
 func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]client.ChatMessage, string, error) {
+	if len(history) > 0 && history[0].Role == "system" {
+		if cwd, err := os.Getwd(); err == nil {
+			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
+		}
+	}
 	return a.loop(ctx, history)
 }
 
