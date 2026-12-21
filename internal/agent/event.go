@@ -1,6 +1,10 @@
 package agent
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
+)
 
 // EventKind identifies the type of an agent Event.
 type EventKind int
@@ -46,6 +50,15 @@ type Event struct {
 
 	// Final is the assistant's final content for EventDone.
 	Final string
+
+	// Usage reports token usage for the task (if available).
+	Usage client.Usage
+
+	// DurationMs is the wall‑clock time for the task in milliseconds.
+	DurationMs int64
+
+	// Cost is the monetary cost for the task (in USD).
+	Cost float64
 
 	// Err is the failure for EventError.
 	Err error
