@@ -22,17 +22,17 @@ We run a Large Language Model (think ChatGPT) locally, on your personal machine,
 curl -sSL https://raw.githubusercontent.com/adammpkins/llama-terminal-completion/main/install.sh | bash
 ```
 
-This downloads the latest release and installs it to `/usr/local/bin`.
+This builds from source (requires Go) and installs the binary to `/usr/local/bin`.
 
 #### From Source
 
 ```bash
 git clone https://github.com/adammpkins/llama-terminal-completion.git
-cd llamaterm
+cd llama-terminal-completion
 make install
 ```
 
-Requires Go 1.21+.
+Requires Go 1.25+.
 
 ---
 
@@ -266,18 +266,22 @@ lt completion fish > ~/.config/fish/completions/lt.fish
 
 | Command | Description |
 |---------|-------------|
-| `lt ask <question>` | Ask a question |
+| `lt ask <question>` | Ask a question (`-c` to copy, `--image`, `--schema`, `--rag`) |
 | `lt cmd <description>` | Generate a shell command |
 | `lt quick <description>` | Generate and run immediately |
 | `lt copy <question>` | Ask and copy to clipboard |
-| `lt chat` | Interactive chat session |
-| `lt explain <file>` | Explain code or file |
-| `lt fix <error>` | Help fix an error |
-| `lt config show` | Show configuration |
+| `lt chat` | Interactive chat session (`--agent` for tools in chat) |
+| `lt agent <task>` | Run a multi-step agentic task with tools (alias: `lt do`) |
+| `lt explain <file>` | Explain code or file contents |
+| `lt fix <error>` | Get help fixing an error |
+| `lt role list\|show\|add` | Manage roles (system-prompt presets) |
+| `lt session list\|show\|rm` | Manage named sessions (persistent context) |
+| `lt rag add\|list\|search\|rm` | Build and query embeddings-backed indexes |
+| `lt mcp list\|tools` | Manage Model Context Protocol servers |
+| `lt complete <buffer>` | Complete a command line into a shell command |
+| `lt widget bash\|zsh\|fish` | Print a Ctrl-G command-line completion keybinding |
+| `lt config show` | Show current configuration |
 | `lt config init` | Create config file |
-| `lt history list` | List saved conversations |
-| `lt history delete <id>` | Delete a conversation |
-| `lt history clear` | Clear all conversations |
-| `lt completion <shell>` | Generate shell completion |
+| `lt history list` | View saved conversations |
 | `lt version` | Show version info |
-| `lt help` | Show help |
+| `lt completion <shell>` | Generate shell completion script |

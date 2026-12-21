@@ -14,6 +14,9 @@ coverage.out
 *.swo
 *~
 
+# Agent tooling
+.opencode/
+
 # OS
 .DS_Store
 Thumbs.db

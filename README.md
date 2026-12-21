@@ -37,7 +37,7 @@ curl -sSL https://raw.githubusercontent.com/adammpkins/llama-terminal-completion
 
 # Or build from source
 git clone https://github.com/adammpkins/llama-terminal-completion.git
-cd llamaterm
+cd llama-terminal-completion
 make install
 ```
 

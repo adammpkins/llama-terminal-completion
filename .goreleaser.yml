@@ -22,7 +22,7 @@ builds:
       - arm64
     ldflags:
       - -s -w
-      - -X github.com/adammpkins/llamaterm/internal/cli.Version={{.Version}}
+      - -X github.com/adammpkins/llama-terminal-completion/internal/cli.Version={{.Version}}
 
 archives:
   - id: default
