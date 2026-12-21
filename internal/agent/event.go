@@ -1,5 +1,7 @@
 package agent
 
+import "encoding/json"
+
 // EventKind identifies the type of an agent Event.
 type EventKind int
 
@@ -31,6 +33,11 @@ type Event struct {
 	// Tool/Args describe a tool call for EventToolRequested and EventToolResult.
 	Tool string
 	Args string
+
+	// RawArgs carries the full JSON arguments for tool events. Args is a
+	// display summary that may be truncated; frontends that need the actual
+	// arguments (e.g. to render a todo list) parse RawArgs instead.
+	RawArgs json.RawMessage
 
 	// Result is the tool's output for EventToolResult; Declined marks a
 	// user-declined call.

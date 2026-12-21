@@ -151,8 +151,12 @@ func TestAgentEmitsEventSequence(t *testing.T) {
 	a, _ := newAgent(t, srv.URL)
 	var kinds []EventKind
 	var final string
+	var toolArgs []json.RawMessage
 	a.Emit = func(e Event) {
 		kinds = append(kinds, e.Kind)
+		if e.Kind == EventToolRequested || e.Kind == EventToolResult {
+			toolArgs = append(toolArgs, e.RawArgs)
+		}
 		if e.Kind == EventDone {
 			final = e.Final
 		}
@@ -174,6 +178,16 @@ func TestAgentEmitsEventSequence(t *testing.T) {
 	}
 	if final != "All set." {
 		t.Errorf("EventDone.Final = %q", final)
+	}
+	// Both tool events must carry the full (untruncated) raw arguments so
+	// frontends can parse them — Args alone may be truncated for display.
+	if len(toolArgs) != 2 {
+		t.Fatalf("expected RawArgs on both tool events, got %d", len(toolArgs))
+	}
+	for i, raw := range toolArgs {
+		if string(raw) != `{"path":"."}` {
+			t.Errorf("tool event %d RawArgs = %s, want %q", i, raw, `{"path":"."}`)
+		}
 	}
 }
 

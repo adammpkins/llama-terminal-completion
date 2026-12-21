@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -171,6 +172,46 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(transcript, "All done.") {
 		t.Errorf("transcript missing final answer; got:\n%s", transcript)
+	}
+}
+
+func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
+	m := newTestTUIModel()
+	if m.viewport.Height != 14 { // 24 - 10, no strip yet
+		t.Fatalf("initial viewport height = %d, want 14", m.viewport.Height)
+	}
+
+	args := `{"todos":[{"content":"Read the code","status":"completed"},{"content":"Write tests","status":"in_progress"},{"content":"Ship it","status":"pending"}]}`
+	mi, _ := m.Update(agentEventMsg{ev: agent.Event{
+		Kind:    agent.EventToolResult,
+		Tool:    "todo_write",
+		Result:  "ok: 3 todos (1 completed, 1 in progress, 1 pending)",
+		RawArgs: json.RawMessage(args),
+	}})
+	m = mi.(agentChatModel)
+	if len(m.todos) != 3 {
+		t.Fatalf("todos = %d, want 3", len(m.todos))
+	}
+	if m.viewport.Height != 13 {
+		t.Errorf("viewport height = %d, want 13 (reserves a line for the task strip)", m.viewport.Height)
+	}
+	view := m.View()
+	for _, want := range []string{"Tasks 1/3", "Read the code", "Write tests", "Ship it"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q:\n%s", want, view)
+		}
+	}
+
+	// A declined or invalid todo_write must not clobber the displayed list.
+	mi, _ = m.Update(agentEventMsg{ev: agent.Event{Kind: agent.EventToolResult, Tool: "todo_write", Declined: true}})
+	m = mi.(agentChatModel)
+	if len(m.todos) != 3 {
+		t.Error("declined todo_write clobbered the task list")
+	}
+	mi, _ = m.Update(agentEventMsg{ev: agent.Event{Kind: agent.EventToolResult, Tool: "todo_write", RawArgs: json.RawMessage(`{"todos":[{"content":"","status":"bogus"}]}`)}})
+	m = mi.(agentChatModel)
+	if len(m.todos) != 3 {
+		t.Error("invalid todo_write clobbered the task list")
 	}
 }
 
