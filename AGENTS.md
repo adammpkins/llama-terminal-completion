@@ -17,8 +17,9 @@ go test ./... -cover # Coverage report
 - **`internal/client/`** - OpenAI-compatible API client (chat, tools, embeddings, structured output)
 - **`internal/config/`** - Viper-based configuration
 - **`internal/shellrun/`** - Shared command execution, dangerous-command detection, confirmation (used by `cmd` and the agent's `run_command` tool — single-sourced to avoid an import cycle)
-- **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, write_file, edit_file, list_dir, run_command, web_fetch). MCP tools implement the same interface and register here.
+- **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, list_dir, grep, glob, todo_write, write_file, edit_file, run_command, web_fetch). MCP tools implement the same interface and register here.
 - **`internal/agent/`** - Bounded, confirmation-gated tool-use loop (`lt agent`). Non-streamed; `Risk() >= RiskWrite` tools require confirmation.
+- **`internal/instructions/`** - Loads the nearest `AGENTS.md` (walk-up from cwd, 32KB cap) and idempotently appends it to the agent system prompt (`AppendToSystemPrompt`).
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `~/.config/lt/roles/*.yaml`.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
@@ -58,7 +59,7 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 
 ### Evented agent core + frontends
 
-The agent **never writes to stdout**. `Agent.Emit func(Event)` emits structured `agent.Event`s (`EventStarted/Token/ToolRequested/ToolResult/Error/Done`); `Agent.Confirm` is a **blocking** callback. This lets one engine back multiple frontends:
+The agent **never writes to stdout**. `Agent.Emit func(Event)` emits structured `agent.Event`s (`EventStarted/Token/ToolRequested/ToolResult/Error/Done`); `Agent.Confirm` is a **blocking** callback. This lets one engine back multiple frontends. Tool events carry both `Args` (a display summary, truncated to 120 chars) and `RawArgs` (the full JSON arguments) — frontends that need to parse arguments (e.g. the TUI's todo strip) use `RawArgs`.
 
 - **Plain REPL** (`chat_agent.go`, `plainAgentPrinter`): renders events to a writer; `Confirm` reads the REPL's stdin reader.
 - **Bubble Tea TUI** (`chat_agent_tui.go`): runs the agent in a worker goroutine; `Emit` sends events to the program over a buffered `events chan tea.Msg`; `Confirm` sends an `agentConfirmMsg` and blocks on `<-decision`. A confirmation blocks the **worker**, not the UI — the event loop stays live and a confirm modal answers the channel. Exactly one `waitForAgentMsg` command is outstanding at a time (single channel reader).
@@ -69,7 +70,7 @@ All three build their workspace/registry via `buildAgentRuntime()`. `lt chat --a
 ### Reliability & sessions
 
 - `client.doRequest` retries transient failures (network errors, 429/5xx) with exponential backoff. Tests neutralize the sleep via `client.DisableRetryBackoffForTest()` (called in the cli/client `TestMain`).
-- Sessions (`internal/cli/session.go`) persist named conversations under `~/.config/lt/sessions/`; `--session` on `ask`/`agent` loads prior context and saves the exchange.
+- Sessions (`internal/cli/session.go`) persist named conversations under `~/.config/lt/sessions/`; `--session` on `ask`/`agent`/`chat` loads prior context and saves the exchange. The agentic TUI renders the model's `todo_write` task list as a status strip.
 - The shell widget: `lt complete` is the engine (buffer → one command, silent on error), `lt widget {bash,zsh,fish}` prints the Ctrl-G keybinding.
 
 ### Multimodal content
