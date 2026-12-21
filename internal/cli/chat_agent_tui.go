@@ -7,8 +7,10 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
+	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
+	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -55,6 +57,12 @@ type agentChatModel struct {
 	toolCount int
 	todos     []todoRow // last accepted task list from todo_write
 
+	// Checkpoint tracking: each turn is pre-snapshotted; non-mutating turns
+	// are discarded after completion.
+	cpMgr   *checkpoint.Manager
+	cpTurn  int
+	turnMut bool
+
 	events   chan tea.Msg
 	decision chan bool
 
@@ -79,6 +87,38 @@ type agentChatModel struct {
 	confirmDetail string
 	err           error
 	ready         bool
+}
+
+// handleUndo processes the /undo command in the TUI, listing checkpoints or
+// showing a restore help message. Actual restore is done via the CLI
+// (`lt undo restore <turn>`) since it modifies the filesystem.
+func (m *agentChatModel) handleUndo(input string) {
+	parts := strings.Fields(input)
+	if len(parts) < 2 || parts[1] == "list" {
+		if m.cpMgr == nil {
+			m.appendBlock(errorMsgStyle.Render("Checkpoints are not available in this context."))
+			return
+		}
+		cps, err := m.cpMgr.List()
+		if err != nil {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("Error listing checkpoints: %v", err)))
+			return
+		}
+		if len(cps) == 0 {
+			m.appendBlock(helpStyle.Render("No checkpoints yet. Mutating turns are snapshotted automatically."))
+			return
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Checkpoints (session %q):\n", m.cpMgr.SessionID)
+		for _, c := range cps {
+			fmt.Fprintf(&b, "  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
+		}
+		b.WriteString("\nRun `lt undo restore <turn>` (or 'last') to restore.")
+		m.appendBlock(helpStyle.Render(b.String()))
+	} else {
+		m.appendBlock(helpStyle.Render(fmt.Sprintf("To restore to turn %s: quit the session and run:\n  lt undo restore %s", parts[1], parts[1])))
+	}
+	m.textarea.Reset()
 }
 
 // waitForAgentMsg returns a command that blocks until the next worker message.
@@ -131,6 +171,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if expanded, err := expandReferences(input); err == nil {
 				input = expanded
 			}
+			if strings.HasPrefix(input, "/undo") {
+				m.handleUndo(input)
+				m.refresh()
+				return m, tea.Batch(cmds...)
+			}
 			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(input))
 			m.messages = append(m.messages, client.ChatMessage{Role: "user", Content: input})
 			m.textarea.Reset()
@@ -161,6 +206,16 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = msg.err
 		} else {
 			m.messages = msg.messages
+		}
+		// Checkpoint post-turn: keep if mutating (and prune to retention),
+		// delete the pre-turn snapshot if the turn was non-mutating.
+		if m.cpMgr != nil && m.cpTurn > 0 {
+			if m.turnMut {
+				_ = m.cpMgr.Prune(checkpoint.MaxRetention)
+			} else {
+				_ = m.cpMgr.Delete(m.cpTurn)
+			}
+			m.cpTurn = 0
 		}
 		m.refresh()
 		return m, waitForAgentMsg(m.events)
@@ -200,6 +255,17 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *agentChatModel) startTurn() {
 	history := make([]client.ChatMessage, len(m.messages))
 	copy(history, m.messages)
+
+	// Pre-turn checkpoint (best-effort). turnMut tracks whether any mutating
+	// tool was invoked; maybeKeep decides after the turn completes.
+	m.turnMut = false
+	m.cpTurn = 0
+	if m.cpMgr != nil {
+		if cp, _ := m.cpMgr.Capture(); cp != nil {
+			m.cpTurn = cp.Turn
+		}
+	}
+
 	go func() {
 		updated, _, err := m.ag.RunTurn(context.Background(), history)
 		m.events <- agentTurnDoneMsg{messages: updated, err: err}
@@ -220,6 +286,12 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 		m.flushStream()
 		m.toolCount++
 		m.appendBlock(toolLineStyle.Render(fmt.Sprintf("→ %s %s", e.Tool, e.Args)))
+		// Track mutation for checkpoint management.
+		if m.cpMgr != nil && m.cpTurn > 0 {
+			if tool, ok := m.ag.Registry.Get(e.Tool); ok && tool.Risk() >= tools.RiskWrite {
+				m.turnMut = true
+			}
+		}
 	case agent.EventToolResult:
 		if e.Declined {
 			m.appendBlock(helpStyle.Render("  (declined)"))
@@ -369,7 +441,7 @@ func (m agentChatModel) View() string {
 		b.WriteString(helpStyle.Render("Ctrl+C to quit"))
 	default:
 		b.WriteString(inputStyle.Render(m.textarea.View()) + "\n")
-		b.WriteString(helpStyle.Render("Enter to send • 'exit' or Ctrl+C to quit"))
+		b.WriteString(helpStyle.Render("Enter to send • /undo · 'exit' or Ctrl+C to quit"))
 	}
 	return appStyle.Render(b.String())
 }
@@ -442,6 +514,9 @@ func runAgenticChatTUI() error {
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(primaryColor)
 
+	// Checkpoint manager — each mutating turn is snapshotted so users can undo.
+	cpMgr, _ := newCheckpointManager()
+
 	m := agentChatModel{
 		ag:       ag,
 		model:    cfg.Model,
@@ -450,6 +525,7 @@ func runAgenticChatTUI() error {
 		decision: decision,
 		textarea: ta,
 		spinner:  sp,
+		cpMgr:    cpMgr,
 	}
 
 	// Render any loaded session messages into the viewport so the user can
