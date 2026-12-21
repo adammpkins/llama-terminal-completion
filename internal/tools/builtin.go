@@ -70,5 +70,6 @@ func DefaultRegistry(ws *Workspace, fetch FetchFunc) *Registry {
 	r.Register(&editFileTool{ws: ws})
 	r.Register(&runCommandTool{ws: ws})
 	r.Register(&webFetchTool{ws: ws, fetch: fetch})
-	return r
+	r.Register(&webSearchTool{ws: ws})
+    return r
 }
