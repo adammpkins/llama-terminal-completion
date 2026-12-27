@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,6 +21,10 @@ type Client struct {
 	// MaxRetries is the number of additional attempts on transient failures
 	// (network errors and 429/5xx). Zero means use defaultMaxRetries.
 	MaxRetries int
+
+	// streamOptionsDisabled remembers that this server rejected the
+	// stream_options field, so later stream requests omit it.
+	streamOptionsDisabled atomic.Bool
 }
 
 // NewClient creates a new API client
@@ -247,26 +252,55 @@ func (c *Client) ChatCompletionStream(messages []ChatMessage, maxTokens int, tem
 // calls. Content deltas are passed to onContent as they arrive (for live
 // display); fragmented tool_calls deltas are reassembled. It returns the fully
 // assembled result. onContent may be nil.
+//
+// The request asks the server to include token usage in the final chunk via
+// stream_options.include_usage. A server that rejects the field with 400/422
+// gets exactly one retry without it, and the client remembers to omit the
+// field from then on; any other error is returned unchanged.
 func (c *Client) ChatCompletionStreamWithOptions(messages []ChatMessage, opts CompletionOptions, onContent func(string)) (*StreamResult, error) {
 	opts.Stream = true
 	req := c.buildRequest(messages, opts)
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
+	if !c.streamOptionsDisabled.Load() {
+		req.StreamOptions = &StreamOptions{IncludeUsage: true}
 	}
 
-	resp, err := c.doRequest("POST", "/chat/completions", body)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
+	for attempt := 0; ; attempt++ {
+		body, err := json.Marshal(req)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal request: %w", err)
+		}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.handleError(resp)
-	}
+		resp, err := c.doRequest("POST", "/chat/completions", body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			defer func() { _ = resp.Body.Close() }()
+			return c.processStreamFull(resp.Body, onContent)
+		}
 
-	return c.processStreamFull(resp.Body, onContent)
+		errBody, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+
+		// A 400/422 naming the field means this server predates
+		// stream_options: drop it, retry once, and never send it again.
+		if attempt == 0 && rejectsStreamOptions(resp.StatusCode, errBody) {
+			c.streamOptionsDisabled.Store(true)
+			req.StreamOptions = nil
+			continue
+		}
+		return nil, c.handleResponseError(resp, errBody)
+	}
+}
+
+// rejectsStreamOptions reports whether resp is a 400/422 whose error body
+// names the stream_options field, i.e. the server does not accept it.
+func rejectsStreamOptions(status int, body []byte) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	msg := strings.ToLower(string(body))
+	return strings.Contains(msg, "stream_options") || strings.Contains(msg, "include_usage")
 }
 
 // toolCallAccumulator collects fragmented tool-call deltas by index.
@@ -433,7 +467,12 @@ func (c *Client) setHeaders(req *http.Request) {
 // handleError reads an error response and returns a formatted error
 func (c *Client) handleError(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
+	return c.handleResponseError(resp, body)
+}
 
+// handleResponseError formats an error from a response whose body has already
+// been read; the caller still owns closing resp.Body.
+func (c *Client) handleResponseError(resp *http.Response, body []byte) error {
 	var errResp ErrorResponse
 	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error.Message != "" {
 		return fmt.Errorf("API error (%d): %s", resp.StatusCode, errResp.Error.Message)
