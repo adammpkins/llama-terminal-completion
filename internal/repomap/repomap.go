@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -116,6 +117,7 @@ func Build(ctx context.Context, root string, o Options) (string, error) {
 func (m *Mapper) walk(ctx context.Context, o Options) ([]*fileInfo, error) {
 	seen := map[string]bool{}
 	var files []*fileInfo
+	var stale []parseJob
 	err := filepath.WalkDir(m.root, func(path string, d fs.DirEntry, werr error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -129,8 +131,11 @@ func (m *Mapper) walk(ctx context.Context, o Options) ([]*fileInfo, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
+			if rel == "." { // the root itself is not up for skipping
+				return nil
+			}
 			name := d.Name()
-			if rel != "." && (strings.HasPrefix(name, ".") || skipDirs[name]) {
+			if strings.HasPrefix(name, ".") || skipDirs[name] {
 				return filepath.SkipDir
 			}
 			if o.Skip != nil && o.Skip(rel+"/") {
@@ -155,19 +160,15 @@ func (m *Mapper) walk(ctx context.Context, o Options) ([]*fileInfo, error) {
 		if info.Size() > maxFileBytes {
 			return nil
 		}
-		src, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return nil
-		}
+		f := &fileInfo{rel: rel}
 		fc, cached := m.cache[rel]
-		if !cached || fc.size != info.Size() || fc.modNS != info.ModTime().UnixNano() {
-			defs, refs := tagFile(li, src)
-			fc = &fileCache{size: info.Size(), modNS: info.ModTime().UnixNano(), defs: defs, refs: refs}
-			m.cache[rel] = fc
-			m.parsed++
+		if cached && fc.size == info.Size() && fc.modNS == info.ModTime().UnixNano() {
+			f.defs, f.refs = fc.defs, fc.refs
+		} else {
+			stale = append(stale, parseJob{file: f, path: path, lang: li, size: info.Size(), modNS: info.ModTime().UnixNano()})
 		}
 		seen[rel] = true
-		files = append(files, &fileInfo{rel: rel, defs: fc.defs, refs: fc.refs})
+		files = append(files, f)
 		if len(files) >= maxSourceFiles {
 			return errFileCap
 		}
@@ -179,6 +180,9 @@ func (m *Mapper) walk(ctx context.Context, o Options) ([]*fileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := m.parse(ctx, stale); err != nil {
+		return nil, err
+	}
 	for rel := range m.cache {
 		if !seen[rel] { // forget deleted files
 			delete(m.cache, rel)
@@ -186,6 +190,49 @@ func (m *Mapper) walk(ctx context.Context, o Options) ([]*fileInfo, error) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
 	return files, nil
+}
+
+// parseJob is one file that is new or has changed since the last build.
+type parseJob struct {
+	file  *fileInfo
+	path  string
+	lang  int
+	size  int64
+	modNS int64
+}
+
+// maxWorkers bounds the files parsed at once; more gains little and costs
+// memory.
+const maxWorkers = 8
+
+// parse fills in the symbols of the given files, several at a time, and
+// remembers them. Each worker writes only to its own jobs.
+func (m *Mapper) parse(ctx context.Context, jobs []parseJob) error {
+	next := make(chan parseJob)
+	var wg sync.WaitGroup
+	for range min(runtime.GOMAXPROCS(0), maxWorkers, len(jobs)) {
+		wg.Go(func() {
+			for j := range next {
+				// An unreadable file simply has no symbols.
+				if src, err := os.ReadFile(j.path); err == nil {
+					j.file.defs, j.file.refs = tagFile(j.lang, src)
+				}
+			}
+		})
+	}
+	sent := 0
+	for sent < len(jobs) && ctx.Err() == nil {
+		next <- jobs[sent]
+		sent++
+	}
+	close(next)
+	wg.Wait()
+	// What was parsed before a timeout is kept, so the next build gets further.
+	for _, j := range jobs[:sent] {
+		m.cache[j.file.rel] = &fileCache{size: j.size, modNS: j.modNS, defs: j.file.defs, refs: j.file.refs}
+	}
+	m.parsed += sent
+	return ctx.Err()
 }
 
 // scoredDef pairs a definition with its final score.
