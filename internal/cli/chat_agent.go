@@ -11,6 +11,7 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
@@ -44,18 +45,14 @@ func buildAgentRuntime() (*tools.Workspace, *tools.Registry, func(), error) {
 // conversation context across turns via agent.RunTurn. Tool confirmations are
 // read from the same reader as the prompt to avoid double-buffering stdin.
 func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
-	_, registry, cleanup, err := buildAgentRuntime()
+	ctx := context.Background()
+	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer rt.cleanup()
 
-	apiClient := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
-
-	sys := agent.DefaultSystemPrompt
-	if s := activeRoleSystem(); s != "" {
-		sys = s
-	}
+	cwd, _ := os.Getwd()
 
 	// Checkpoint manager so each mutating turn is snapshotted.
 	cpMgr, _ := newCheckpointManager()
@@ -65,19 +62,18 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	// pile up across turns.
 	printer := plainAgentPrinter(output)
 
-	a := &agent.Agent{
-		Client:        apiClient,
-		Registry:      registry,
-		MaxIterations: agentMaxIter,
-		MaxTokens:     cfg.MaxTokens,
-		Temperature:   cfg.Temperature,
-		Emit:          printer,
-		Confirm:       replConfirm(reader, output),
-		Audit:         auditLogger(),
-		Stream:        cfg.Stream,
-	}
+	a := rt.newAgent()
+	a.Emit = printer
+	a.Confirm = replConfirm(reader, output)
+	a.Audit = auditLogger()
 
-	messages := []client.ChatMessage{{Role: "system", Content: sys}}
+	base := agentSystemPrompt()
+
+	// The system prompt (with the repo map) is built when the first message
+	// is sent, with that message as the task focus; /clear starts over. A
+	// resumed conversation keeps the system message it was started with.
+	messages := []client.ChatMessage{}
+	sysReady := false
 
 	// Resume from a named session if --session was given.
 	if sessionName != "" {
@@ -91,7 +87,8 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 				_, _ = fmt.Fprintln(output)
 			}
 			if len(sess.Messages) > 0 {
-				messages = ensureSystemMessage(sys, sess.Messages)
+				messages = ensureSystemMessage(base, sess.Messages)
+				sysReady = true
 			}
 		}
 		// Persist the session when the loop exits.
@@ -102,12 +99,14 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}()
 	}
 
+	planMode := false
+
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
 	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
-	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools · /undo │")
+	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools · /undo · /plan │")
 	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
-	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(registry.List()))
+	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(rt.full.List()))
 	if sessionName != "" {
 		_, _ = fmt.Fprintf(output, "  Session: %s\n", sessionName)
 	}
@@ -115,47 +114,90 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	_, _ = fmt.Fprintln(output)
 
 	for {
-		_, _ = fmt.Fprint(output, "You: ")
+		prompt := "You: "
+		if planMode {
+			prompt = "You (plan): "
+		}
+		_, _ = fmt.Fprint(output, prompt)
 		input, err := reader.ReadString('\n')
 		if err != nil {
 			return nil // EOF
 		}
 		input = strings.TrimSpace(input)
-		switch input {
-		case "":
-			continue
-		case "exit", "quit", "q":
+
+		send := true
+		switch {
+		case input == "":
+			send = false
+		case input == "exit" || input == "quit" || input == "q":
 			_, _ = fmt.Fprintln(output, "\nGoodbye! 👋")
 			return nil
-		case "/clear":
-			messages = messages[:1]
+		case input == "/clear":
+			messages = nil
+			sysReady = false
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
-			continue
-		case "/tools":
-			for _, t := range registry.List() {
+			send = false
+		case input == "/tools":
+			for _, t := range a.Registry.List() {
 				_, _ = fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
 			}
-			continue
-		case "/undo":
+			send = false
+		case input == "/undo":
 			printUndoList(output, cpMgr)
-			continue
-		case "/help":
-			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /undo · /help")
+			send = false
+		case input == "/help":
+			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /undo · /plan · /help")
+			send = false
+		case input == "/plan" || strings.HasPrefix(input, "/plan "):
+			rest := strings.TrimSpace(strings.TrimPrefix(input, "/plan"))
+			switch rest {
+			case "":
+				planMode = true
+				rt.setPlanMode(a, true)
+				_, _ = fmt.Fprintln(output, "Plan mode on: read-only tools until /plan off or /plan run.")
+				send = false
+			case "off":
+				planMode = false
+				rt.setPlanMode(a, false)
+				_, _ = fmt.Fprintln(output, "Plan mode off.")
+				send = false
+			case "run":
+				// End plan mode and carry the plan out.
+				planMode = false
+				rt.setPlanMode(a, false)
+				input = "The plan is approved. Carry it out."
+			default:
+				_, _ = fmt.Fprintln(output, "Usage: /plan · /plan off · /plan run")
+				send = false
+			}
+		}
+		if !send {
 			continue
 		}
 
+		rawInput := input
 		// Inline @file/@url references like the other commands.
 		if expanded, eerr := expandReferences(input); eerr == nil {
 			input = expanded
 		}
 
+		if !sysReady {
+			messages = append([]client.ChatMessage{{Role: "system", Content: rt.systemPrompt(ctx, base, input)}}, messages...)
+			sysReady = true
+		}
+
+		sent := input
+		if planMode {
+			sent = planModePrompt + "\n" + input
+		}
+
 		// A fresh checkpoint emitter per turn, around the same printer. It
 		// takes the snapshot lazily, just before the first mutating tool of
-		// the turn.
-		tr := newCheckpointEmitter(printer, registry, cpMgr)
+		// the turn. The FULL registry: subagent writes must be seen too.
+		tr := newCheckpointEmitter(printer, rt.full, cpMgr)
 		a.Emit = tr.emit
 
-		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
+		messages = append(messages, client.ChatMessage{Role: "user", Content: sent})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		updated, out, rerr := a.RunTurn(context.Background(), messages)
 		tr.finish()
@@ -179,6 +221,13 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			continue
 		}
 		messages = updated
+		if planMode {
+			if saved, serr := plans.Save(plans.Plan{Task: rawInput, CWD: cwd, Model: cfg.Model, Body: out}); serr == nil {
+				_, _ = fmt.Fprintf(output, "Plan saved as %s\n", saved.Name)
+			} else {
+				_, _ = fmt.Fprintf(output, "Could not save plan: %v\n", serr)
+			}
+		}
 		_, _ = fmt.Fprintln(output) // blank line between turns (EventDone already added one)
 	}
 }
@@ -199,12 +248,25 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 				produced = true
 			}
 			_, _ = fmt.Fprint(w, e.Token)
+		case agent.EventCompacted:
+			_, _ = fmt.Fprintf(w, "\033[2m↻ context compacted: about %s → %s tokens\033[0m\n", formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))
 		case agent.EventToolRequested:
 			produced = true
-			_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+			if e.Agent != "" {
+				// Subagent calls are indented under the main agent's line.
+				_, _ = fmt.Fprintf(w, "\033[96m  ↳ %s %s\033[0m\n", e.Tool, e.Args)
+			} else {
+				_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+			}
 		case agent.EventToolResult:
 			if e.Declined {
 				_, _ = fmt.Fprint(w, "  (declined by user)\n")
+			} else if e.Err != nil {
+				// A hook blocked the call; show its reason next to the line.
+				msg := e.Err.Error()
+				if strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ") {
+					_, _ = fmt.Fprintf(w, "  (%s)\n", msg)
+				}
 			}
 		case agent.EventError:
 			if e.Code != "" {
