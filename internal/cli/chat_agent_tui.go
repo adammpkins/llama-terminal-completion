@@ -11,11 +11,13 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // This is the Bubble Tea frontend for the agentic chat. It is one of two
@@ -111,6 +113,7 @@ type agentChatModel struct {
 	awaitConfirm  bool
 	confirmAction string
 	confirmDetail string
+	confirmDanger bool // the command matches a dangerous pattern
 	err           error
 	ready         bool
 }
@@ -194,6 +197,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// Confirmation modal intercepts input without touching the worker's
 		// liveness — we just answer the decision channel.
+		if m.awaitConfirm && (msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown) {
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			return m, cmd
+		}
 		if m.awaitConfirm {
 			switch msg.String() {
 			case "y", "Y":
@@ -265,7 +273,14 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flushStream()
 		m.awaitConfirm = true
 		m.confirmAction = msg.action
+		m.confirmDanger = msg.action == "run_command" && shellrun.IsDangerous(msg.detail)
 		m.confirmDetail = msg.detail
+		if lipgloss.Height(m.wrap(msg.detail)) > m.height/3 {
+			// Too tall for the box below: everything that is being approved
+			// must be readable, so it goes where it can be scrolled.
+			m.appendBlock(toolLineStyle.Render(msg.action) + "\n" + msg.detail)
+			m.confirmDetail = "the call shown above (PgUp/PgDn to scroll)"
+		}
 		m.refresh()
 		return m, waitForAgentMsg(m.events)
 
@@ -313,13 +328,13 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width-4, m.viewportHeight())
+			m.viewport = viewport.New(m.innerWidth(), 3)
+			m.viewport.KeyMap = scrollKeys
 			m.ready = true
-		} else {
-			m.viewport.Width = msg.Width - 4
-			m.viewport.Height = m.viewportHeight()
 		}
-		m.textarea.SetWidth(msg.Width - 4)
+		m.viewport.Width = m.innerWidth()
+		// The box around the input takes 4 columns: border and padding.
+		m.textarea.SetWidth(m.innerWidth() - 4)
 		m.refresh()
 	}
 
@@ -417,17 +432,30 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 	}
 }
 
-// viewportHeight returns the viewport height for the current terminal size,
-// reserving one line for the task strip when a todo list is visible.
+// scrollKeys moves the transcript. The viewport's own defaults include plain
+// letters and the space bar, which would scroll it while the user types.
+var scrollKeys = viewport.KeyMap{
+	PageDown: key.NewBinding(key.WithKeys("pgdown")),
+	PageUp:   key.NewBinding(key.WithKeys("pgup")),
+	Up:       key.NewBinding(key.WithKeys("up")),
+	Down:     key.NewBinding(key.WithKeys("down")),
+}
+
+// innerWidth is the room inside the screen's own margins.
+func (m agentChatModel) innerWidth() int {
+	return max(m.width-appStyle.GetHorizontalFrameSize(), 20)
+}
+
+// wrap breaks lines that are wider than the screen; without it they are cut.
+func (m agentChatModel) wrap(s string) string {
+	return ansi.Wrap(s, m.innerWidth(), "")
+}
+
+// viewportHeight is what the header and the area below leave for the
+// transcript.
 func (m agentChatModel) viewportHeight() int {
-	h := m.height - 10
-	if len(m.todos) > 0 {
-		h--
-	}
-	if h < 3 {
-		h = 3
-	}
-	return h
+	used := appStyle.GetVerticalFrameSize() + lipgloss.Height(m.headerView()) + lipgloss.Height(m.footerView())
+	return max(m.height-used, 3)
 }
 
 // parseTodoEvent extracts the task list from a successful todo_write result.
@@ -502,9 +530,7 @@ func (m *agentChatModel) refresh() {
 	if !m.ready {
 		return
 	}
-	if m.viewport.Height != m.viewportHeight() {
-		m.viewport.Height = m.viewportHeight()
-	}
+	m.viewport.Height = m.viewportHeight()
 	var b strings.Builder
 	b.WriteString(strings.Join(m.blocks, "\n\n"))
 	if live := m.stream; strings.TrimSpace(live) != "" {
@@ -513,7 +539,7 @@ func (m *agentChatModel) refresh() {
 		}
 		b.WriteString(assistantStyle.Render(" Assistant ") + "\n" + live)
 	}
-	m.viewport.SetContent(b.String())
+	m.viewport.SetContent(m.wrap(b.String()))
 	m.viewport.GotoBottom()
 }
 
@@ -521,8 +547,19 @@ func (m agentChatModel) View() string {
 	if !m.ready {
 		return "Starting agentic chat..."
 	}
-	var b strings.Builder
-	header := headerStyle.Render("🦙 LlamaTerm Agentic Chat")
+	// The area below grows and shrinks between refreshes (approval, spinner).
+	atBottom := m.viewport.AtBottom()
+	m.viewport.Height = m.viewportHeight()
+	if atBottom {
+		m.viewport.GotoBottom()
+	}
+	return appStyle.Render(m.headerView() + "\n" + m.viewport.View() + "\n" + m.footerView())
+}
+
+// headerView is the title box with the status next to it, or below it when the
+// window is too narrow.
+func (m agentChatModel) headerView() string {
+	title := headerStyle.MarginBottom(0).Render("🦙 LlamaTerm Agentic Chat")
 	status := fmt.Sprintf("Model: %s • Tools: %d", m.model, m.toolCount)
 	if m.planMode {
 		status += " • Plan mode"
@@ -530,33 +567,40 @@ func (m agentChatModel) View() string {
 	if m.tokenTotal > 0 {
 		status += " • " + formatThousands(int64(m.tokenTotal)) + " tokens"
 	}
-	b.WriteString(header + "  " + statusStyle.Render(status) + "\n\n")
-	b.WriteString(m.viewport.View() + "\n")
+	line := statusStyle.MarginTop(0).Render(status)
+	if lipgloss.Width(title)+2+lipgloss.Width(line) <= m.innerWidth() {
+		return lipgloss.JoinHorizontal(lipgloss.Center, title, "  ", line) + "\n"
+	}
+	return title + "\n" + m.wrap(line) + "\n"
+}
 
+// footerView is everything below the transcript: tasks, the last error, and
+// the input box, the spinner or the approval question.
+func (m agentChatModel) footerView() string {
+	var b strings.Builder
 	if s := m.todoStrip(); s != "" {
-		b.WriteString(s + "\n")
+		b.WriteString(m.wrap(s) + "\n")
 	}
-
 	if m.err != nil {
-		b.WriteString(errorMsgStyle.Render("Error: "+m.err.Error()) + "\n")
+		b.WriteString(m.wrap(errorMsgStyle.Render("Error: "+m.err.Error())) + "\n")
 	}
-
 	switch {
 	case m.awaitConfirm:
 		warn := ""
-		if m.confirmAction == "run_command" && shellrun.IsDangerous(m.confirmDetail) {
+		if m.confirmDanger {
 			warn = "  " + errorMsgStyle.Render("⚠ dangerous")
 		}
-		b.WriteString(inputStyle.Render(fmt.Sprintf("Run %s?  %s%s", modelSelectorStyle.Render(m.confirmAction), m.confirmDetail, warn)) + "\n")
+		question := fmt.Sprintf("Run %s?  %s%s", modelSelectorStyle.Render(m.confirmAction), m.confirmDetail, warn)
+		b.WriteString(inputStyle.Render(ansi.Wrap(question, m.innerWidth()-4, "")) + "\n")
 		b.WriteString(helpStyle.Render("y = approve • any other key = decline"))
 	case m.running:
 		b.WriteString(m.spinner.View() + " Working...\n")
 		b.WriteString(helpStyle.Render("Ctrl+C to quit"))
 	default:
 		b.WriteString(inputStyle.Render(m.textarea.View()) + "\n")
-		b.WriteString(helpStyle.Render("Enter to send • /undo · /plan · 'exit' or Ctrl+C to quit"))
+		b.WriteString(m.wrap(helpStyle.Render("Enter to send • /undo · /plan · 'exit' or Ctrl+C to quit")))
 	}
-	return appStyle.Render(b.String())
+	return b.String()
 }
 
 // runAgenticChatTUI is the Bubble Tea frontend entry point for `lt chat --agent`

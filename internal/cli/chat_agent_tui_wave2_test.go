@@ -8,6 +8,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // say types text, sends it and pumps the event loop until the turn is over.
@@ -173,5 +174,64 @@ func TestTUIQuitMidTurnSavesOnlyAnsweredQuestions(t *testing.T) {
 	}
 	if last := sess.Messages[len(sess.Messages)-1]; last.Role != "assistant" || last.Content != "FIRST" {
 		t.Errorf("last saved message = %+v", last)
+	}
+}
+
+// Whatever happens, the screen must fit the window: a terminal cuts off what
+// does not, starting with the title.
+func TestTUIFitsTheWindow(t *testing.T) {
+	long := strings.Repeat("word ", 60) + "THE-END"
+	for _, size := range [][2]int{{110, 40}, {80, 24}, {50, 24}} {
+		m := newTestTUIModel()
+		m.model = "local.qwen3.8-27b"
+		mi, _ := m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = mi.(agentChatModel)
+		check := func(state string, wants ...string) {
+			t.Helper()
+			v := m.View()
+			if w, h := lipgloss.Width(v), lipgloss.Height(v); w > size[0] || h > size[1] {
+				t.Errorf("%v %s: the screen is %dx%d", size, state, w, h)
+			}
+			for _, want := range append(wants, "LlamaTerm") {
+				if !strings.Contains(v, want) {
+					t.Errorf("%v %s: %q is not on the screen:\n%s", size, state, want, v)
+				}
+			}
+		}
+		check("empty")
+		for range 30 {
+			m.appendBlock("block")
+		}
+		m.appendBlock(long)
+		m.refresh()
+		check("long line", "THE-END", "Enter to send")
+		m.running = true
+		check("running", "THE-END", "Working")
+		mi, _ = m.Update(agentConfirmMsg{action: "edit_file", detail: "FIRST-LINE\n" + strings.Repeat("- old\n", 60) + "LAST-LINE"})
+		m = mi.(agentChatModel)
+		check("tall approval", "LAST-LINE", "y = approve")
+		for range 30 {
+			mi, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+			m = mi.(agentChatModel)
+			if strings.Contains(m.View(), "FIRST-LINE") {
+				break
+			}
+		}
+		check("scrolled up", "FIRST-LINE", "y = approve")
+	}
+}
+
+func TestTUITypingDoesNotScroll(t *testing.T) {
+	m := newTestTUIModel()
+	for range 60 {
+		m.appendBlock("block")
+	}
+	m.refresh()
+	for _, r := range "bukd f" {
+		mi, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = mi.(agentChatModel)
+	}
+	if !m.viewport.AtBottom() {
+		t.Error("typing letters scrolled the transcript")
 	}
 }
