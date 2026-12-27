@@ -8,7 +8,7 @@ max_tokens: 1024
 temperature: 0.7
 stream: true
 confirm_commands: true
-shell: /bin/zsh
+# shell: /bin/bash  # default: $SHELL, else sh; on Windows Git Bash, else PowerShell
 
 # Default role (system-prompt preset) applied when no --role is given
 default_role: ""

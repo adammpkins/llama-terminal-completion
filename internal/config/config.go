@@ -48,7 +48,7 @@ func DefaultConfig() *Config {
 		Temperature:          0.7,
 		Stream:               true,
 		ConfirmCommands:      true,
-		Shell:                "/bin/zsh",
+		Shell:                "", // found by shellrun.ResolveShell
 		StructuredOutputMode: "auto",
 		EmbeddingModel:       "nomic-embed-text",
 		RepoMap:              true,

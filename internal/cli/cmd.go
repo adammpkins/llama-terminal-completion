@@ -59,7 +59,7 @@ func runCmd(cmd *cobra.Command, args []string) error {
 Rules:
 - Output ONLY the command, nothing else
 - No explanations, no markdown, no code blocks
-- Use common Unix/Linux commands
+- The command runs in ` + shellrun.Describe(cfg.Shell) + `: use its syntax and common commands
 - Prefer simple, safe commands
 - If multiple commands are needed, chain them with && or pipes`
 

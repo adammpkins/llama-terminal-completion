@@ -15,7 +15,7 @@ type runCommandTool struct{ ws *Workspace }
 
 func (t *runCommandTool) Name() string { return "run_command" }
 func (t *runCommandTool) Description() string {
-	return "Run a shell command and return its combined stdout and stderr."
+	return "Run a shell command and return its combined stdout and stderr. The shell is " + shellrun.Describe(t.ws.Shell) + "."
 }
 func (t *runCommandTool) Risk() RiskLevel { return RiskExec }
 func (t *runCommandTool) Parameters() json.RawMessage {
