@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -37,6 +36,7 @@ func setupTestConfig(serverURL string) {
 		Stream:          false, // Disable streaming for easier testing
 		ConfirmCommands: false,
 		Shell:           "/bin/sh",
+		ContextWindow:   100000, // known, so agent runs do not probe the mock server
 	}
 }
 
@@ -437,9 +437,6 @@ func TestRunCmdWithConfirmation(t *testing.T) {
 }
 
 func TestExecuteCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Skipping shell test on Windows")
-	}
 	setupTestConfig("http://unused")
 	cfg.Shell = "/bin/sh"
 
@@ -1568,9 +1565,6 @@ func TestSaveHistoryManyEntries(t *testing.T) {
 }
 
 func TestExecuteCommandVariations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Skipping shell test on Windows")
-	}
 	setupTestConfig("http://unused")
 	cfg.Shell = "/bin/sh"
 

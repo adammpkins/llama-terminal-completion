@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
@@ -20,6 +22,8 @@ var (
 	agentYes          bool
 	agentAllowOutside bool
 	agentTools        []string
+	agentPlan         bool
+	agentFromPlan     string
 )
 
 var agentCmd = &cobra.Command{
@@ -36,7 +40,9 @@ the current working directory unless --allow-outside is set.
 Examples:
   lt agent "create a hello.txt file containing 'hi', then read it back"
   lt agent --yes "list the Go files under internal and summarize them"
-  lt do "fix the failing test in cmd.go"`,
+  lt do "fix the failing test in cmd.go"
+  lt agent --plan "add a retry flag to the fetcher"   # investigate, save a plan
+  lt agent --from-plan last                            # carry the saved plan out`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runAgent,
 }
@@ -46,33 +52,33 @@ func init() {
 	agentCmd.Flags().BoolVarP(&agentYes, "yes", "y", false, "Skip confirmation prompts for write/exec tools")
 	agentCmd.Flags().BoolVar(&agentAllowOutside, "allow-outside", false, "Allow file access outside the working directory")
 	agentCmd.Flags().StringSliceVar(&agentTools, "tools", nil, "Restrict to a comma-separated subset of tools")
+	agentCmd.Flags().BoolVar(&agentPlan, "plan", false, "Investigate with read-only tools and save a plan instead of acting")
+	agentCmd.Flags().StringVar(&agentFromPlan, "from-plan", "", "Carry out a saved plan (name or \"last\") instead of a new task")
 	agentCmd.Flags().StringVar(&sessionName, "session", "", "Reuse and extend a named session for context")
 	rootCmd.AddCommand(agentCmd)
 }
 
 func runAgent(cmd *cobra.Command, args []string) error {
-	task, err := getQuestion(args)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(task) == "" {
-		return fmt.Errorf("no task provided")
-	}
-	if task, err = expandReferences(task); err != nil {
-		return err
-	}
-
-	_, registry, cleanup, err := buildAgentRuntime()
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if len(agentTools) > 0 && len(registry.List()) == 0 {
-		return fmt.Errorf("no known tools matched --tools %v", agentTools)
+	if agentPlan && agentFromPlan != "" {
+		return fmt.Errorf("--plan and --from-plan cannot be combined")
 	}
 	ctx := context.Background()
 
-	apiClient := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	// Settle the task first: starting servers and asking for the context
+	// window is pointless when there is nothing to do.
+	rawTask, task, err := agentTask(args)
+	if err != nil {
+		return err
+	}
+
+	rt, err := newAgentRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer rt.cleanup()
+	if len(agentTools) > 0 && len(rt.full.List()) == 0 {
+		return fmt.Errorf("no known tools matched --tools %v", agentTools)
+	}
 
 	// Count tool invocations so we can warn if the endpoint silently ignored
 	// the tools parameter (i.e. doesn't support function calling).
@@ -87,21 +93,19 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	// Checkpoint manager (best-effort; nil disables checkpointing). The
 	// emitter takes the snapshot lazily, just before the first mutating tool
-	// of the run, so users can undo mutations.
+	// of the run, so users can undo mutations. It gets the FULL registry so
+	// it also sees writes made through subagents.
 	cpMgr, _ := newCheckpointManager()
-	tr := newCheckpointEmitter(plainAgentPrinter(os.Stdout), registry, cpMgr)
+	tr := newCheckpointEmitter(plainAgentPrinter(os.Stdout), rt.full, cpMgr)
 
-	a := &agent.Agent{
-		Client:        apiClient,
-		Registry:      registry,
-		MaxIterations: agentMaxIter,
-		MaxTokens:     cfg.MaxTokens,
-		Temperature:   cfg.Temperature,
-		SystemPrompt:  agentSystemPrompt(),
-		Emit:          tr.emit,
-		Confirm:       agentConfirmFunc(),
-		Audit:         audit,
-		Stream:        cfg.Stream,
+	a := rt.newAgent()
+	a.Emit = tr.emit
+	a.Confirm = agentConfirmFunc()
+	a.Audit = audit
+	rt.setPlanMode(a, agentPlan)
+	base := agentSystemPrompt()
+	if agentPlan {
+		base += planModePrompt
 	}
 
 	var result string
@@ -112,10 +116,13 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			return lerr
 		}
 		if len(prior) == 0 {
-			prior = []client.ChatMessage{{Role: "system", Content: agentSystemPrompt()}}
+			prior = []client.ChatMessage{{Role: "system", Content: base}}
+		} else if agentPlan {
+			// A resumed session keeps the system message it was started with.
+			task = planModePrompt + "\n" + task
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
-		updated, out, rerr := a.RunTurn(ctx, prior)
+		updated, out, rerr := a.RunTurn(ctx, rt.withRepoMap(ctx, prior))
 		tr.finish()
 		if rerr != nil {
 			return rerr
@@ -125,7 +132,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			printWarning("Could not save session: %v", serr)
 		}
 	} else {
-		out, rerr := a.Run(ctx, task)
+		a.SystemPrompt = base
+		first := rt.withRepoMap(ctx, []client.ChatMessage{{Role: "user", Content: task}})
+		out, rerr := a.Run(ctx, first[0].Content)
 		tr.finish()
 		if rerr != nil {
 			return rerr
@@ -133,12 +142,77 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		result = out
 	}
 
+	if agentPlan {
+		notice, serr := savePlan(rawTask, result)
+		if serr != nil {
+			return serr
+		}
+		printSuccess("\n%s", notice)
+		return nil
+	}
+
+	// Carrying a plan out without tools is as wrong as any other task without
+	// them; only planning may need none.
 	if toolCalls == 0 {
 		printWarning("\n⚠️  The model did not call any tools. If your endpoint doesn't support function calling, the agent cannot act (and may describe actions it didn't take). Use a tool-capable model/endpoint.")
 	} else if strings.TrimSpace(result) == "" {
 		printSuccess("\n✓ Done")
 	}
 	return nil
+}
+
+// agentTask returns what the user asked for: raw as typed (the name a saved
+// plan gets), and task as it is sent, with references expanded or, with
+// --from-plan, built from the plan.
+func agentTask(args []string) (raw, task string, err error) {
+	if agentFromPlan == "" {
+		if raw, err = getQuestion(args); err != nil {
+			return "", "", err
+		}
+		if strings.TrimSpace(raw) == "" {
+			return "", "", fmt.Errorf("no task provided")
+		}
+		task, err = expandReferences(raw)
+		return raw, task, err
+	}
+
+	p, err := plans.Load(agentFromPlan)
+	if err != nil {
+		return "", "", err
+	}
+	extra := ""
+	if len(args) > 0 {
+		if extra, err = expandReferences(args[0]); err != nil {
+			return "", "", err
+		}
+	}
+	printInfo("Running plan %s\n", p.Name)
+	if cwd, cerr := os.Getwd(); cerr == nil && p.CWD != "" && !samePath(p.CWD, cwd) {
+		printWarning("Plan %s was made in %s, not in this folder.", p.Name, p.CWD)
+	}
+	return p.Task, composePlanTask(p, extra), nil
+}
+
+// samePath compares two folders; Windows ignores case.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
+}
+
+// composePlanTask turns a saved plan into the task text for carrying it out:
+// the original task, the plan itself, and an instruction to execute it
+// against the current state of the files.
+func composePlanTask(p plans.Plan, extra string) string {
+	var b strings.Builder
+	b.WriteString(p.Task)
+	b.WriteString("\n\n# Plan\n")
+	b.WriteString(p.Body)
+	b.WriteString("\n\nCarry out this plan. Check the current files first, in case they changed since the plan was written.")
+	if strings.TrimSpace(extra) != "" {
+		b.WriteString("\n\nAdditional instructions: ")
+		b.WriteString(extra)
+	}
+	return b.String()
 }
 
 // agentSystemPrompt returns the system prompt for the agent. Roles override it

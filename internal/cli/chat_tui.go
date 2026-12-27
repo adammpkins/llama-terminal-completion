@@ -215,6 +215,7 @@ func newChatModel(sessionMsgs []client.ChatMessage) chatModel {
 	)
 
 	vp := viewport.New(80, 20)
+	vp.KeyMap = scrollKeys
 	vp.SetContent("")
 
 	// Create list delegate with custom styling

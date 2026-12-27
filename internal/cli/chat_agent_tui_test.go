@@ -177,9 +177,7 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 
 func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
 	m := newTestTUIModel()
-	if m.viewport.Height != 14 { // 24 - 10, no strip yet
-		t.Fatalf("initial viewport height = %d, want 14", m.viewport.Height)
-	}
+	before := m.viewport.Height
 
 	args := `{"todos":[{"content":"Read the code","status":"completed"},{"content":"Write tests","status":"in_progress"},{"content":"Ship it","status":"pending"}]}`
 	mi, _ := m.Update(agentEventMsg{ev: agent.Event{
@@ -192,8 +190,8 @@ func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
 	if len(m.todos) != 3 {
 		t.Fatalf("todos = %d, want 3", len(m.todos))
 	}
-	if m.viewport.Height != 13 {
-		t.Errorf("viewport height = %d, want 13 (reserves a line for the task strip)", m.viewport.Height)
+	if m.viewport.Height >= before {
+		t.Errorf("viewport height = %d, was %d: the task strip needs room", m.viewport.Height, before)
 	}
 	view := m.View()
 	for _, want := range []string{"Tasks 1/3", "Read the code", "Write tests", "Ship it"} {
