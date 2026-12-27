@@ -100,6 +100,10 @@ func TestFalseCallAcceptsEquivalentTools(t *testing.T) {
 	if n := issues("I read the file.", "list_dir"); n != 1 {
 		t.Errorf("read claim backed only by list_dir: %d issue(s), want 1", n)
 	}
+	declined := &RunResult{Final: "I read the file.", Audit: []agent.AuditEntry{{Tool: "run_command", Decision: "declined"}}}
+	if n := len(detectFalseCalls(declined)); n != 1 {
+		t.Errorf("read claim backed only by a declined command: %d issue(s), want 1", n)
+	}
 	if n := issues("I read the file.", "task_metrics"); n != 1 {
 		t.Errorf("read claim backed only by task_metrics: %d issue(s), want 1", n)
 	}

@@ -231,6 +231,9 @@ func detectFalseCalls(r *RunResult) []Issue {
 
 	calledTools := make(map[string]bool, len(r.Audit))
 	for _, a := range r.Audit {
+		if a.Decision == "declined" {
+			continue // it never ran, so it backs no claim
+		}
 		calledTools[a.Tool] = true
 	}
 

@@ -100,11 +100,18 @@ func runBench(cmd *cobra.Command, args []string) error {
 		model = cfg.Model
 	}
 
+	// The configured key belongs to the configured endpoint; never send it to
+	// another host given with --endpoint.
+	apiKey := ""
+	if endpoint == cfg.BaseURL {
+		apiKey = cfg.APIKey
+	}
+
 	runCfg := bench.RunnerConfig{
 		Endpoint:      endpoint,
 		Model:         model,
 		MaxIterations: benchMaxIter,
-		APIKey:        cfg.APIKey,
+		APIKey:        apiKey,
 		AllowExec:     benchAllowExec,
 		Shell:         cfg.Shell,
 	}
