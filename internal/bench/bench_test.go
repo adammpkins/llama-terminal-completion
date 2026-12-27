@@ -224,7 +224,6 @@ func TestRunAllProducesReport(t *testing.T) {
 	cfg := RunnerConfig{
 		Model:         "test-model",
 		MaxIterations: 5,
-		Yes:           true,
 	}
 	report, err := RunAll(ctx, StandardScenarios(), cfg)
 	if err != nil {
@@ -284,7 +283,6 @@ func TestQuickFinishRun(t *testing.T) {
 	cfg := RunnerConfig{
 		Model:         "test-model",
 		MaxIterations: 3,
-		Yes:           true,
 	}
 	result, err := Run(context.Background(), s, cfg)
 	if err != nil {
