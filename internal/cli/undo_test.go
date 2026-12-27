@@ -77,87 +77,131 @@ func TestSessionIDForCheckpoints(t *testing.T) {
 	}
 }
 
-// TestCheckpointEmitterTracksMutation verifies that the emitter correctly
-// flags a turn as mutated when a RiskWrite tool is invoked.
-func TestCheckpointEmitterTracksMutation(t *testing.T) {
-	reg := defaultToolRegistryForTest()
-	emit := &bytesWriter{}
-	inner := plainAgentPrinter(emit)
-	tr := &checkpointEmitter{inner: inner, registry: reg, turn: 1}
+// checkpointCount returns how many checkpoints the manager lists.
+func checkpointCount(t *testing.T, mgr *checkpoint.Manager) int {
+	t.Helper()
+	cps, err := mgr.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	return len(cps)
+}
 
-	// Simulate an EventToolRequested for write_file (RiskWrite).
+// TestCheckpointEmitterCapturesLazily verifies that a read-only turn takes no
+// snapshot at all, and that the snapshot is taken once, before the first
+// mutating tool is announced to the frontend (and so before it runs).
+func TestCheckpointEmitterCapturesLazily(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("v0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := checkpoint.NewManager(dir, "default")
+	var seen []int // number of checkpoints at the moment each event is forwarded
+	tr := newCheckpointEmitter(func(agent.Event) {
+		seen = append(seen, checkpointCount(t, mgr))
+	}, defaultToolRegistryForTest(), mgr)
+
+	tr.emit(agentEvent(agent.EventToolRequested, "read_file", nil))
+	tr.emit(agentEvent(agent.EventToolRequested, "no_such_tool", nil))
 	tr.emit(agentEvent(agent.EventToolRequested, "write_file", nil))
+	tr.emit(agentEvent(agent.EventToolRequested, "run_command", nil))
+	tr.finish()
 
-	if !tr.mutated {
-		t.Error("expected turn to be marked as mutated for write_file")
+	want := []int{0, 0, 1, 1}
+	if len(seen) != len(want) {
+		t.Fatalf("forwarded %d events, want %d", len(seen), len(want))
 	}
-
-	// Simulate an EventToolRequested for read_file (RiskRead).
-	tr2 := &checkpointEmitter{inner: plainAgentPrinter(&bytesWriter{}), registry: reg, turn: 2}
-	tr2.emit(agentEvent(agent.EventToolRequested, "read_file", nil))
-	if tr2.mutated {
-		t.Error("expected turn to NOT be marked as mutated for read_file")
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Errorf("checkpoints at event %d = %d, want %d", i, seen[i], want[i])
+		}
 	}
-}
-
-// TestMaybeKeepDeletesNonMutating verifies that a non-mutating turn's
-// checkpoint is deleted.
-func TestMaybeKeepDeletesNonMutating(t *testing.T) {
-	dir := t.TempDir()
-	old, _ := os.Getwd()
-	defer func() { _ = os.Chdir(old) }()
-	_ = os.Chdir(dir)
-
-	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("v0"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	mgr := checkpoint.NewManager(dir, "default")
-	cp, err := mgr.Capture()
-	if err != nil {
-		t.Fatalf("Capture: %v", err)
-	}
-
-	// Non-mutating turn: Delete should remove the checkpoint.
-	tr := &checkpointEmitter{inner: nil, registry: defaultToolRegistryForTest(), turn: cp.Turn}
-	maybeKeep(tr, mgr)
-
-	cps, _ := mgr.List()
-	if len(cps) != 0 {
-		t.Errorf("expected 0 checkpoints after delete, got %d", len(cps))
+	if got := checkpointCount(t, mgr); got != 1 {
+		t.Errorf("checkpoints after finish = %d, want 1", got)
 	}
 }
 
-// TestMaybeKeepPrunesMutating verifies that a mutating turn triggers pruning
-// (keeping the checkpoint).
-func TestMaybeKeepPrunesMutating(t *testing.T) {
-	dir := t.TempDir()
-	old, _ := os.Getwd()
-	defer func() { _ = os.Chdir(old) }()
-	_ = os.Chdir(dir)
+// TestCheckpointEmitterWithoutManager verifies checkpointing is best-effort.
+func TestCheckpointEmitterWithoutManager(t *testing.T) {
+	forwarded := 0
+	tr := newCheckpointEmitter(func(agent.Event) { forwarded++ }, defaultToolRegistryForTest(), nil)
+	tr.emit(agentEvent(agent.EventToolRequested, "write_file", nil))
+	tr.finish()
+	if forwarded != 1 {
+		t.Errorf("forwarded = %d, want 1", forwarded)
+	}
+	newCheckpointEmitter(nil, defaultToolRegistryForTest(), nil).emit(agentEvent(agent.EventStarted, "", nil))
+}
 
-	if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte("v0"), 0o644); err != nil {
+// TestUndoRestoreIsUndoable verifies that restoring first saves the current
+// state, so the restore itself can be undone.
+func TestUndoRestoreIsUndoable(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	path := filepath.Join(dir, "f.txt")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(s string) {
+		t.Helper()
+		if got, _ := os.ReadFile(path); string(got) != s {
+			t.Errorf("f.txt = %q, want %q", got, s)
+		}
+	}
+	write("v0")
+	mgr := checkpoint.NewManager(dir, "default")
+	if _, err := mgr.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	write("agent")
+	if err := runUndoRestore(undoRestoreCmd, []string{"last"}); err != nil {
+		t.Fatal(err)
+	}
+	expect("v0")
+	if got := checkpointCount(t, mgr); got != 2 {
+		t.Fatalf("checkpoints = %d, want 2 (the turn and the pre-restore state)", got)
+	}
+	if err := runUndoRestore(undoRestoreCmd, []string{"2"}); err != nil {
+		t.Fatal(err)
+	}
+	expect("agent")
+}
 
+// A restore that cannot find its target must not leave a stray checkpoint.
+func TestUndoRestoreUnknownTurn(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
 	mgr := checkpoint.NewManager(dir, "default")
-	cp, err := mgr.Capture()
-	if err != nil {
-		t.Fatalf("Capture: %v", err)
+	if _, err := mgr.Capture(); err != nil {
+		t.Fatal(err)
 	}
-
-	// Mutating turn: checkpoint should be kept.
-	tr := &checkpointEmitter{
-		inner:    nil,
-		registry: defaultToolRegistryForTest(),
-		turn:     cp.Turn,
-		mutated:  true,
+	if err := runUndoRestore(undoRestoreCmd, []string{"99"}); err == nil {
+		t.Fatal("expected an error for an unknown turn")
 	}
-	maybeKeep(tr, mgr)
+	if got := checkpointCount(t, mgr); got != 1 {
+		t.Errorf("checkpoints = %d, want 1", got)
+	}
+}
 
-	cps, _ := mgr.List()
-	if len(cps) != 1 {
-		t.Errorf("expected 1 checkpoint after keep, got %d", len(cps))
+func TestUndoRestoreHelpWarnsAboutNewFiles(t *testing.T) {
+	help := strings.ToLower(undoRestoreCmd.Long)
+	for _, want := range []string{"delete", "created after", "history", "undo restore"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("undo restore help does not mention %q:\n%s", want, undoRestoreCmd.Long)
+		}
+	}
+}
+
+// The per-task metrics row is not a tool call: counting it would hide the
+// "model did not call any tools" warning.
+func TestIsToolInvocation(t *testing.T) {
+	if isToolInvocation(agent.AuditEntry{Tool: "task_metrics", Decision: "executed"}) {
+		t.Error("task_metrics counted as a tool call")
+	}
+	if !isToolInvocation(agent.AuditEntry{Tool: "read_file", Decision: "executed"}) {
+		t.Error("read_file not counted as a tool call")
 	}
 }
 
