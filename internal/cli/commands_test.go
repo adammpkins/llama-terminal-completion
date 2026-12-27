@@ -37,6 +37,7 @@ func setupTestConfig(serverURL string) {
 		Stream:          false, // Disable streaming for easier testing
 		ConfirmCommands: false,
 		Shell:           "/bin/sh",
+		ContextWindow:   100000, // known, so agent runs do not probe the mock server
 	}
 }
 
