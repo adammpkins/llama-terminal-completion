@@ -274,10 +274,10 @@ func TestReportString(t *testing.T) {
 // tool calls converges cleanly with no detected issues.
 func TestQuickFinishRun(t *testing.T) {
 	s := Scenario{
-		Name:        "quick_finish",
-		Task:        "do nothing",
-		Responses:   []string{FinalResp("done")},
-		Expect:      Expect{Converged: true},
+		Name:      "quick_finish",
+		Task:      "do nothing",
+		Responses: []string{FinalResp("done")},
+		Expect:    Expect{Converged: true},
 	}
 
 	cfg := RunnerConfig{
