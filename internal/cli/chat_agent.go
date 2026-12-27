@@ -11,7 +11,6 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
@@ -51,8 +50,6 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		return err
 	}
 	defer rt.cleanup()
-
-	cwd, _ := os.Getwd()
 
 	// Checkpoint manager so each mutating turn is snapshotted.
 	cpMgr, _ := newCheckpointManager()
@@ -99,13 +96,13 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}()
 	}
 
-	planMode := false
+	planMode, havePlan := false, false
 
 	_, _ = fmt.Fprintln(output)
-	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
-	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
+	_, _ = fmt.Fprintln(output, "╭────────────────────────────────────────────────────╮")
+	_, _ = fmt.Fprintln(output, "│           LlamaTerm Agentic Chat (tools)           │")
 	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools · /undo · /plan │")
-	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
+	_, _ = fmt.Fprintln(output, "╰────────────────────────────────────────────────────╯")
 	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(rt.full.List()))
 	if sessionName != "" {
 		_, _ = fmt.Fprintf(output, "  Session: %s\n", sessionName)
@@ -134,6 +131,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			return nil
 		case input == "/clear":
 			messages = nil
+			havePlan = false
 			sysReady = false
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
 			send = false
@@ -162,10 +160,16 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 				_, _ = fmt.Fprintln(output, "Plan mode off.")
 				send = false
 			case "run":
+				if !havePlan {
+					_, _ = fmt.Fprintln(output, "No plan yet. Turn plan mode on with /plan and describe the task.")
+					send = false
+					break
+				}
 				// End plan mode and carry the plan out.
+				havePlan = false
 				planMode = false
 				rt.setPlanMode(a, false)
-				input = "The plan is approved. Carry it out."
+				input = planRunPrompt
 			default:
 				_, _ = fmt.Fprintln(output, "Usage: /plan · /plan off · /plan run")
 				send = false
@@ -222,11 +226,12 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}
 		messages = updated
 		if planMode {
-			if saved, serr := plans.Save(plans.Plan{Task: rawInput, CWD: cwd, Model: cfg.Model, Body: out}); serr == nil {
-				_, _ = fmt.Fprintf(output, "Plan saved as %s\n", saved.Name)
-			} else {
-				_, _ = fmt.Fprintf(output, "Could not save plan: %v\n", serr)
+			notice, serr := savePlan(rawInput, out)
+			if serr != nil {
+				notice = "Could not save it: " + serr.Error()
 			}
+			havePlan = strings.TrimSpace(out) != ""
+			_, _ = fmt.Fprintln(output, notice+"\nOr continue here with /plan run")
 		}
 		_, _ = fmt.Fprintln(output) // blank line between turns (EventDone already added one)
 	}
@@ -263,8 +268,7 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 				_, _ = fmt.Fprint(w, "  (declined by user)\n")
 			} else if e.Err != nil {
 				// A hook blocked the call; show its reason next to the line.
-				msg := e.Err.Error()
-				if strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ") {
+				if msg := e.Err.Error(); isHookBlock(msg) {
 					_, _ = fmt.Fprintf(w, "  (%s)\n", msg)
 				}
 			}
@@ -287,6 +291,12 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			}
 		}
 	}
+}
+
+// isHookBlock reports whether a tool error is a hook refusing the call. Other
+// tool errors are for the model, which can react to them.
+func isHookBlock(msg string) bool {
+	return strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ")
 }
 
 // replConfirm returns a ConfirmFunc that reads y/n from the REPL's reader so it

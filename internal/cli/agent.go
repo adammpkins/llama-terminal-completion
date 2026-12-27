@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -63,6 +64,13 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	}
 	ctx := context.Background()
 
+	// Settle the task first: starting servers and asking for the context
+	// window is pointless when there is nothing to do.
+	rawTask, task, err := agentTask(args)
+	if err != nil {
+		return err
+	}
+
 	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
@@ -70,36 +78,6 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	defer rt.cleanup()
 	if len(agentTools) > 0 && len(rt.full.List()) == 0 {
 		return fmt.Errorf("no known tools matched --tools %v", agentTools)
-	}
-
-	// planRun marks runs that may legitimately use no tools at all (planning
-	// and carrying a plan out), so the "did not call any tools" warning is
-	// suppressed for them.
-	planRun := agentPlan || agentFromPlan != ""
-	var rawTask, task string
-	if agentFromPlan != "" {
-		p, lerr := plans.Load(agentFromPlan)
-		if lerr != nil {
-			return lerr
-		}
-		printInfo("Running plan %s\n", p.Name)
-		if cwd, cerr := os.Getwd(); cerr == nil && p.CWD != "" && p.CWD != cwd {
-			printWarning("Plan %s was made in %s, not in this folder.", p.Name, p.CWD)
-		}
-		rawTask = p.Task
-		task = composePlanTask(p, extraInstructions(args))
-	} else {
-		task, err = getQuestion(args)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(task) == "" {
-			return fmt.Errorf("no task provided")
-		}
-		rawTask = task
-		if task, err = expandReferences(task); err != nil {
-			return err
-		}
 	}
 
 	// Count tool invocations so we can warn if the endpoint silently ignored
@@ -124,15 +102,10 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	a.Emit = tr.emit
 	a.Confirm = agentConfirmFunc()
 	a.Audit = audit
+	rt.setPlanMode(a, agentPlan)
 	base := agentSystemPrompt()
 	if agentPlan {
 		base += planModePrompt
-	}
-	// Built once per conversation start, so the server's prompt cache stays
-	// valid; a resumed session keeps the system message it already has.
-	a.SystemPrompt = rt.systemPrompt(ctx, base, task)
-	if agentPlan {
-		rt.setPlanMode(a, true)
 	}
 
 	var result string
@@ -143,7 +116,10 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			return lerr
 		}
 		if len(prior) == 0 {
-			prior = []client.ChatMessage{{Role: "system", Content: a.SystemPrompt}}
+			prior = []client.ChatMessage{{Role: "system", Content: rt.systemPrompt(ctx, base, task)}}
+		} else if agentPlan {
+			// A resumed session keeps the system message it was started with.
+			task = planModePrompt + "\n" + task
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
 		updated, out, rerr := a.RunTurn(ctx, prior)
@@ -156,6 +132,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			printWarning("Could not save session: %v", serr)
 		}
 	} else {
+		a.SystemPrompt = rt.systemPrompt(ctx, base, task)
 		out, rerr := a.Run(ctx, task)
 		tr.finish()
 		if rerr != nil {
@@ -165,38 +142,60 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	}
 
 	if agentPlan {
-		if strings.TrimSpace(result) == "" {
-			printWarning("No plan was produced.")
-		} else {
-			cwd, _ := os.Getwd()
-			saved, serr := plans.Save(plans.Plan{Task: rawTask, CWD: cwd, Model: cfg.Model, Body: result})
-			if serr != nil {
-				printWarning("Could not save plan: %v", serr)
-			} else {
-				printSuccess("Plan saved as %s", saved.Name)
-			}
+		notice, serr := savePlan(rawTask, result)
+		if serr != nil {
+			return serr
 		}
+		printSuccess("\n%s", notice)
+		return nil
 	}
 
-	if toolCalls == 0 && !planRun {
+	// Carrying a plan out without tools is as wrong as any other task without
+	// them; only planning may need none.
+	if toolCalls == 0 {
 		printWarning("\n⚠️  The model did not call any tools. If your endpoint doesn't support function calling, the agent cannot act (and may describe actions it didn't take). Use a tool-capable model/endpoint.")
-	} else if !planRun && strings.TrimSpace(result) == "" {
+	} else if strings.TrimSpace(result) == "" {
 		printSuccess("\n✓ Done")
 	}
 	return nil
 }
 
-// extraInstructions returns the optional extra task argument of a --from-plan
-// run, with @file references expanded like the main task.
-func extraInstructions(args []string) string {
-	if len(args) == 0 {
-		return ""
+// agentTask returns what the user asked for: raw as typed (the name a saved
+// plan gets), and task as it is sent, with references expanded or, with
+// --from-plan, built from the plan.
+func agentTask(args []string) (raw, task string, err error) {
+	if agentFromPlan == "" {
+		if raw, err = getQuestion(args); err != nil {
+			return "", "", err
+		}
+		if strings.TrimSpace(raw) == "" {
+			return "", "", fmt.Errorf("no task provided")
+		}
+		task, err = expandReferences(raw)
+		return raw, task, err
 	}
-	extra, err := expandReferences(args[0])
+
+	p, err := plans.Load(agentFromPlan)
 	if err != nil {
-		return args[0]
+		return "", "", err
 	}
-	return extra
+	extra := ""
+	if len(args) > 0 {
+		if extra, err = expandReferences(args[0]); err != nil {
+			return "", "", err
+		}
+	}
+	printInfo("Running plan %s\n", p.Name)
+	if cwd, cerr := os.Getwd(); cerr == nil && p.CWD != "" && !samePath(p.CWD, cwd) {
+		printWarning("Plan %s was made in %s, not in this folder.", p.Name, p.CWD)
+	}
+	return p.Task, composePlanTask(p, extra), nil
+}
+
+// samePath compares two folders; Windows ignores case.
+func samePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
 }
 
 // composePlanTask turns a saved plan into the task text for carrying it out:
@@ -205,7 +204,7 @@ func extraInstructions(args []string) string {
 func composePlanTask(p plans.Plan, extra string) string {
 	var b strings.Builder
 	b.WriteString(p.Task)
-	b.WriteString("\n\n")
+	b.WriteString("\n\n# Plan\n")
 	b.WriteString(p.Body)
 	b.WriteString("\n\nCarry out this plan. Check the current files first, in case they changed since the plan was written.")
 	if strings.TrimSpace(extra) != "" {

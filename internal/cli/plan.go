@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
@@ -48,6 +49,21 @@ func init() {
 	rootCmd.AddCommand(planCmd)
 }
 
+// planRunPrompt is what /plan run sends: the plan is already in the
+// conversation.
+const planRunPrompt = "The plan is approved. Carry it out."
+
+// savePlan stores the answer of a planning turn and returns the line that
+// tells the user how to use it.
+func savePlan(task, body string) (string, error) {
+	cwd, _ := os.Getwd() // only used to warn later; a plan without it is fine
+	p, err := plans.Save(plans.Plan{Task: task, CWD: cwd, Model: cfg.Model, Body: body})
+	if err != nil {
+		return "", fmt.Errorf("the plan was not saved: %w", err)
+	}
+	return fmt.Sprintf("Plan saved as %s. Run it with: lt agent --from-plan %s", p.Name, p.Name), nil
+}
+
 // runPlanList prints every saved plan, newest first: name, date, and the
 // first line of the task it was written for.
 func runPlanList(cmd *cobra.Command, _ []string) error {
@@ -65,7 +81,7 @@ func runPlanList(cmd *cobra.Command, _ []string) error {
 		if i := strings.IndexByte(task, '\n'); i >= 0 {
 			task = task[:i]
 		}
-		_, _ = fmt.Fprintf(w, "%s  %s  %s\n", p.Name, p.Created.Format("2006-01-02 15:04"), task)
+		_, _ = fmt.Fprintf(w, "%s  %s  %s\n", p.Name, p.Created.Local().Format("2006-01-02 15:04"), task)
 	}
 	return nil
 }
