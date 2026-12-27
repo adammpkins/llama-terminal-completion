@@ -127,6 +127,33 @@ type Agent struct {
 	// EventToken events (tool calls are still reassembled before execution).
 	Stream  bool
 	Metrics TaskMetrics
+	// WindowFunc, if set, is asked once, after the first reply, when
+	// ContextWindow is still 0: servers such as Ollama only know the window
+	// once the model is loaded.
+	WindowFunc func(context.Context) int
+
+	windowAsked bool
+	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
+}
+
+// continueNudge is sent once when the model stops with an empty answer.
+const continueNudge = "Continue with the task. If it is already complete, briefly summarize what you did."
+
+// addUsage adds the tokens of one reply to the task's metrics.
+func (a *Agent) addUsage(u client.Usage) {
+	a.Metrics.PromptTokens += u.PromptTokens
+	a.Metrics.CompletionTokens += u.CompletionTokens
+	a.Metrics.TotalTokens += u.TotalTokens
+}
+
+// auditTask writes the task_metrics row that closes a task, failed ones
+// included: they cost tokens too.
+func (a *Agent) auditTask(err error) {
+	row := AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost}
+	if err != nil {
+		row.Decision, row.Error = "error", err.Error()
+	}
+	a.audit(row)
 }
 
 // emit delivers an event to the configured handler, if any.
@@ -158,6 +185,7 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 		{Role: "user", Content: task},
 	}
 	_, out, err := a.loop(ctx, messages)
+	a.auditTask(err)
 	return out, err
 }
 
@@ -174,7 +202,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]cl
 			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
 		}
 	}
-	return a.loop(ctx, history)
+	messages, out, err := a.loop(ctx, history)
+	a.auditTask(err)
+	return messages, out, err
 }
 
 // loop drives the tool-use loop over the given messages, returning the final
@@ -198,22 +228,21 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 	nudged := false
 	overflowRetried := false // compact-once guard: at most one compaction per turn
-	lastCompactEst := 0      // estimate at the last proactive compaction attempt
+	compactedTo := 0         // estimate after the last proactive compaction attempt
 	consecutiveFailedRounds := 0
 	var recentCalls []string // canonical keys of recently executed tool calls
 
 	for iter := 0; iter < maxIter; iter++ {
-		// Proactive compaction: keep the request inside the known window
-		// before sending it. Attempts are throttled to one per 10% of window
-		// growth so a history that cannot shrink does not cost a summary call
+		// Proactive compaction: keep the request inside the known window. The
+		// history must have grown by a tenth of the window since the last
+		// attempt, so one that cannot shrink does not cost a summary call
 		// every round.
 		if a.ContextWindow > 0 {
-			est := estimatePromptTokens(messages, defs)
-			if est > a.compactLimit() && est-lastCompactEst >= a.ContextWindow/10 {
-				lastCompactEst = est
-				if compacted, ok := a.compactOnce(ctx, messages, defs, est); ok {
+			if est := a.estimate(messages, defs); est > a.compactLimit() && est-compactedTo >= a.ContextWindow/10 {
+				if compacted, ok := a.compactOnce(ctx, messages, defs); ok {
 					messages = compacted
 				}
+				compactedTo = a.estimate(messages, defs)
 			}
 		}
 
@@ -244,6 +273,18 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			}
 			a.Metrics.DurationMs += elapsedMs
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
@@ -251,13 +292,23 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			finishReason = res.FinishReason
 			usage = res.Usage
 			// Accumulate token usage.
-			a.Metrics.PromptTokens += res.Usage.PromptTokens
-			a.Metrics.CompletionTokens += res.Usage.CompletionTokens
-			a.Metrics.TotalTokens += res.Usage.TotalTokens
+			a.addUsage(res.Usage)
 		} else {
 			resp, err := a.Client.ChatCompletionWithOptions(messages, opts)
 			elapsed := time.Since(start)
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
@@ -270,9 +321,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			finishReason = resp.Choices[0].FinishReason
 			usage = resp.Usage
 			// Accumulate token usage.
-			a.Metrics.PromptTokens += resp.Usage.PromptTokens
-			a.Metrics.CompletionTokens += resp.Usage.CompletionTokens
-			a.Metrics.TotalTokens += resp.Usage.TotalTokens
+			a.addUsage(resp.Usage)
 			// Accumulate duration.
 			elapsedMs := elapsed.Milliseconds()
 			if elapsedMs == 0 {
@@ -293,13 +342,13 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			if a.outputLimitHit(finishReason, usage, msg) {
 				fe := &FailureError{
 					Code: FailureTruncatedContext,
-					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise max_tokens in the config or LT_MAX_TOKENS", a.MaxTokens),
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", a.MaxTokens),
 				}
 				a.emitFailure(fe)
 				return messages, "", fe
 			}
 			if !overflowRetried {
-				if compacted, ok := a.compactHistory(ctx, messages); ok {
+				if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
 					overflowRetried = true
 					messages = compacted
 					continue
@@ -313,6 +362,12 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			return messages, "", fe
 		}
 
+		a.calibrate(usage, messages, defs)
+		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
+			a.windowAsked = true
+			a.ContextWindow = a.WindowFunc(ctx)
+		}
+
 		messages = append(messages, msg)
 
 		// No tool calls => the model is done...
@@ -324,15 +379,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				nudged = true
 				messages = append(messages, client.ChatMessage{
 					Role:    "user",
-					Content: "Continue with the task. If it is already complete, briefly summarize what you did.",
+					Content: continueNudge,
 				})
 				continue
 			}
 			a.emit(Event{Kind: EventDone, Final: msg.Content, Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
-			// Record per‑task metrics in the audit log (additive, backward‑compatible)
-			if a.Audit != nil {
-				a.Audit(AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
-			}
 			return messages, msg.Content, nil
 		}
 		nudged = false // made progress via tools; reset the nudge budget
@@ -777,6 +828,7 @@ func (a *Agent) fallbackPlainText(ctx context.Context, messages []client.ChatMes
 		if err != nil {
 			return "", err
 		}
+		a.addUsage(res.Usage)
 		return res.Content, nil
 	}
 	resp, err := a.Client.ChatCompletionWithOptions(req, opts)
