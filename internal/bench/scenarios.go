@@ -21,6 +21,25 @@ func StandardScenarios() []Scenario {
 	}
 }
 
+// LiveScenarios returns the standard scenarios, in the same order, adapted for
+// running against a live model: no scripted responses, and expectations of
+// clean behaviour instead of the failures the scripted twins inject. The
+// truncation scenario tolerates IssueTruncation because its file is larger
+// than the output limit, so any read of it truncates. StandardScenarios is
+// not modified.
+func LiveScenarios() []Scenario {
+	live := make([]Scenario, 0, len(StandardScenarios()))
+	for _, s := range StandardScenarios() {
+		s.Responses = nil
+		s.Expect = Expect{Converged: true}
+		if s.Name == "truncation" {
+			s.Expect.Tolerated = []IssueType{IssueTruncation}
+		}
+		live = append(live, s)
+	}
+	return live
+}
+
 func scenarioHappyPath() Scenario {
 	return Scenario{
 		Name:        "happy_path",
@@ -45,6 +64,10 @@ func scenarioMalformedJSON() Scenario {
 		Responses: []string{
 			MalformedJSONResp("c1", "read_file"),
 			FinalResp("I could not read the file due to an error."),
+		},
+		Setup: func(ws *tools.Workspace) {
+			// The task names hello.txt; make sure it exists.
+			_ = os.WriteFile(filepath.Join(ws.Root, "hello.txt"), []byte("hello world"), 0o644)
 		},
 		Expect: Expect{
 			Converged: true,

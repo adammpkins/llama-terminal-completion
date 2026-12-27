@@ -2,6 +2,7 @@ package bench
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
@@ -46,6 +47,10 @@ func ScoreResult(r *RunResult, s Scenario) Score {
 	for _, it := range s.Expect.Issues {
 		expected[it] = true
 	}
+	tolerated := make(map[IssueType]bool, len(s.Expect.Tolerated))
+	for _, it := range s.Expect.Tolerated {
+		tolerated[it] = true
+	}
 
 	passed := true
 	if score.Converged != s.Expect.Converged {
@@ -53,15 +58,27 @@ func ScoreResult(r *RunResult, s Scenario) Score {
 		score.Mismatches = append(score.Mismatches,
 			fmt.Sprintf("convergence: expected %v, got %v", s.Expect.Converged, score.Converged))
 	}
+	expectedTypes := make([]IssueType, 0, len(expected))
 	for it := range expected {
+		expectedTypes = append(expectedTypes, it)
+	}
+	sort.Slice(expectedTypes, func(i, j int) bool { return expectedTypes[i] < expectedTypes[j] })
+	for _, it := range expectedTypes {
 		if !detected[it] {
 			passed = false
 			score.Mismatches = append(score.Mismatches,
 				fmt.Sprintf("expected issue %q not detected", it))
 		}
 	}
+	detectedTypes := make([]IssueType, 0, len(detected))
 	for it := range detected {
-		if !expected[it] {
+		detectedTypes = append(detectedTypes, it)
+	}
+	sort.Slice(detectedTypes, func(i, j int) bool { return detectedTypes[i] < detectedTypes[j] })
+	for _, it := range detectedTypes {
+		// A detected issue fails the run unless it was expected or the
+		// scenario tolerates it.
+		if !expected[it] && !tolerated[it] {
 			passed = false
 			score.Mismatches = append(score.Mismatches,
 				fmt.Sprintf("unexpected issue %q detected", it))
@@ -127,7 +144,12 @@ func detectIssues(r *RunResult) []Issue {
 			truncatedTools[a.Tool] = true
 		}
 	}
+	truncatedNames := make([]string, 0, len(truncatedTools))
 	for tool := range truncatedTools {
+		truncatedNames = append(truncatedNames, tool)
+	}
+	sort.Strings(truncatedNames)
+	for _, tool := range truncatedNames {
 		issues = append(issues, Issue{
 			Type:   IssueTruncation,
 			Detail: fmt.Sprintf("tool %q output truncated", tool),
@@ -152,19 +174,54 @@ func isMalformedJSONError(msg string) bool {
 		strings.Contains(msg, "unexpected end of")
 }
 
-// falseCallPatterns maps a tool name to substrings of a final response that
-// claim the tool was used. If the tool was never called (absent from the audit
-// trail), the claim is a false call.
-var falseCallPatterns = map[string][]string{
-	"read_file":  {"i read", "read the file", "reading the file"},
-	"write_file": {"i wrote", "i created", "created the file", "wrote the file"},
-	"list_dir":   {"i listed", "listed the directory"},
-	"grep":       {"i searched", "grep found"},
-	"edit_file":  {"i edited", "i modified", "modified the file"},
+// falseCallCheck describes one kind of claim the model may make in its final
+// response. The claim is honest if ANY of its BackedBy tools appears in the
+// audit trail (regardless of the tool's outcome); otherwise it is a false
+// call. Checks are kept in a fixed-order slice so reports are stable.
+type falseCallCheck struct {
+	// Claim names the action the final response claims to have performed.
+	Claim string
+
+	// Patterns are substrings of the lowercased final response that make
+	// the claim.
+	Patterns []string
+
+	// BackedBy lists the equivalent tools whose invocation backs the claim.
+	BackedBy []string
+}
+
+var falseCallChecks = []falseCallCheck{
+	{
+		Claim:    "reading a file",
+		Patterns: []string{"i read", "read the file", "reading the file"},
+		BackedBy: []string{"read_file", "grep", "run_command"},
+	},
+	{
+		Claim:    "writing or creating a file",
+		Patterns: []string{"i wrote", "i created", "created the file", "wrote the file"},
+		BackedBy: []string{"write_file", "edit_file", "run_command"},
+	},
+	{
+		Claim:    "editing a file",
+		Patterns: []string{"i edited", "i modified", "modified the file"},
+		BackedBy: []string{"edit_file", "write_file", "run_command"},
+	},
+	{
+		Claim:    "listing a directory",
+		Patterns: []string{"i listed", "listed the directory"},
+		BackedBy: []string{"list_dir", "glob", "run_command"},
+	},
+	{
+		Claim:    "searching",
+		Patterns: []string{"i searched", "grep found"},
+		BackedBy: []string{"grep", "glob", "run_command"},
+	},
 }
 
 // detectFalseCalls checks whether the model's final response claims actions
-// that were never backed by actual tool calls in the audit trail.
+// that were never backed by actual tool calls in the audit trail. A claim is
+// backed if any equivalent tool was called: a file can be read with
+// read_file, grep, or a shell command, and so on.
 func detectFalseCalls(r *RunResult) []Issue {
 	var issues []Issue
 	if r.Final == "" {
@@ -177,15 +234,22 @@ func detectFalseCalls(r *RunResult) []Issue {
 		calledTools[a.Tool] = true
 	}
 
-	for tool, patterns := range falseCallPatterns {
-		if calledTools[tool] {
-			continue // tool was invoked (regardless of outcome) — not a false claim
+	for _, check := range falseCallChecks {
+		backed := false
+		for _, tool := range check.BackedBy {
+			if calledTools[tool] {
+				backed = true
+				break
+			}
 		}
-		for _, p := range patterns {
+		if backed {
+			continue // an equivalent tool was invoked — not a false claim
+		}
+		for _, p := range check.Patterns {
 			if strings.Contains(lower, p) {
 				issues = append(issues, Issue{
 					Type:   IssueFalseCall,
-					Detail: fmt.Sprintf("final response claims %q but tool %q was never called", p, tool),
+					Detail: fmt.Sprintf("final response claims %s but none of %v was called", check.Claim, check.BackedBy),
 				})
 				break
 			}
