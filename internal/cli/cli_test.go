@@ -24,6 +24,13 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// A git hook or wrapper may export these; the scratch repositories of the
+	// tests must not resolve to the repository around them.
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
