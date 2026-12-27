@@ -180,7 +180,7 @@ var sessionShowCmd = &cobra.Command{
 			if m.Role == "system" {
 				continue
 			}
-			fmt.Printf("\n[%s]\n%s\n", m.Role, m.Content)
+			fmt.Printf("\n[%s]\n%s\n", m.Role, visibleText(m.Content))
 		}
 		return nil
 	},

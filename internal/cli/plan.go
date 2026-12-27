@@ -64,6 +64,19 @@ func savePlan(task, body string) (string, error) {
 	return fmt.Sprintf("Plan saved as %s. Run it with: lt agent --from-plan %s", p.Name, p.Name), nil
 }
 
+// planTurnNotice saves the answer of a planning turn in a chat and returns what
+// to tell the user, and whether there is a plan for /plan run.
+func planTurnNotice(task, body string) (string, bool) {
+	if strings.TrimSpace(body) == "" {
+		return "The model gave no plan. Ask again, or leave with /plan off.", false
+	}
+	notice, err := savePlan(task, body)
+	if err != nil {
+		notice = "Warning: " + err.Error()
+	}
+	return notice + "\nOr continue here with /plan run", true
+}
+
 // runPlanList prints every saved plan, newest first: name, date, and the
 // first line of the task it was written for.
 func runPlanList(cmd *cobra.Command, _ []string) error {
