@@ -67,8 +67,11 @@ func toolHistory(n, size int) []client.ChatMessage {
 	return msgs
 }
 
-// bareAgent has no tools, so only the messages count toward the window.
+// bareAgent has no tools, so only the messages count toward the window,
+// and runs in an empty folder, so no AGENTS.md is added to the system prompt.
 func bareAgent(t *testing.T, url string, window int) (*Agent, *[]Event) {
+	t.Helper()
+	t.Chdir(t.TempDir())
 	a, _ := newAgent(t, url)
 	a.Registry = a.Registry.Filter(nil)
 	a.ContextWindow = window
