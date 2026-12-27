@@ -22,9 +22,13 @@ type RunnerConfig struct {
 	// MaxIterations bounds the agent loop (defaults to agent.DefaultMaxIterations).
 	MaxIterations int
 
-	// Yes auto-approves write/exec tools. The bench runner always auto-approves
-	// since it runs headless.
-	Yes bool
+	// APIKey is the key passed to the client. Empty means "k", which is fine
+	// for local endpoints that ignore it.
+	APIKey string
+
+	// AllowExec lets the agent run shell commands (RiskExec tools). When false,
+	// exec tools are declined even though the bench runs headless.
+	AllowExec bool
 
 	// Shell is the shell binary used by the run_command tool. Defaults to
 	// "/bin/sh" when empty.
@@ -66,7 +70,11 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 	}
 
 	reg := tools.DefaultRegistry(ws, nil)
-	apiClient := client.NewClient(endpoint, "k", cfg.Model)
+	key := cfg.APIKey
+	if key == "" {
+		key = "k"
+	}
+	apiClient := client.NewClient(endpoint, key, cfg.Model)
 
 	maxIter := cfg.MaxIterations
 	if maxIter <= 0 {
@@ -75,13 +83,27 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 
 	result := &RunResult{Scenario: s.Name}
 
+	// The bench runs headless, so Confirm approves automatically: any tool
+	// below exec risk, and exec-risk tools only when AllowExec is set. A tool
+	// name that is not in the registry is declined.
+	confirm := func(toolName string, _ string) (bool, error) {
+		t, ok := reg.Get(toolName)
+		if !ok {
+			return false, nil
+		}
+		if t.Risk() < tools.RiskExec {
+			return true, nil
+		}
+		return t.Risk() == tools.RiskExec && cfg.AllowExec, nil
+	}
+
 	a := &agent.Agent{
 		Client:        apiClient,
 		Registry:      reg,
 		MaxIterations: maxIter,
-		// Auto-approve all tools for automated benching; the bench runs headless.
-		Audit: func(e agent.AuditEntry) { result.Audit = append(result.Audit, e) },
-		Emit:  func(e agent.Event) { result.Events = append(result.Events, e) },
+		Confirm:       confirm,
+		Audit:         func(e agent.AuditEntry) { result.Audit = append(result.Audit, e) },
+		Emit:          func(e agent.Event) { result.Events = append(result.Events, e) },
 	}
 
 	out, err := a.Run(ctx, s.Task)

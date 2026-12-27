@@ -32,7 +32,6 @@ func TestStandardScenariosEndToEnd(t *testing.T) {
 			cfg := RunnerConfig{
 				Model:         "test-model",
 				MaxIterations: 5,
-				Yes:           true,
 			}
 			result, err := Run(context.Background(), s, cfg)
 			if err != nil {
@@ -225,7 +224,6 @@ func TestRunAllProducesReport(t *testing.T) {
 	cfg := RunnerConfig{
 		Model:         "test-model",
 		MaxIterations: 5,
-		Yes:           true,
 	}
 	report, err := RunAll(ctx, StandardScenarios(), cfg)
 	if err != nil {
@@ -276,16 +274,15 @@ func TestReportString(t *testing.T) {
 // tool calls converges cleanly with no detected issues.
 func TestQuickFinishRun(t *testing.T) {
 	s := Scenario{
-		Name:        "quick_finish",
-		Task:        "do nothing",
-		Responses:   []string{FinalResp("done")},
-		Expect:      Expect{Converged: true},
+		Name:      "quick_finish",
+		Task:      "do nothing",
+		Responses: []string{FinalResp("done")},
+		Expect:    Expect{Converged: true},
 	}
 
 	cfg := RunnerConfig{
 		Model:         "test-model",
 		MaxIterations: 3,
-		Yes:           true,
 	}
 	result, err := Run(context.Background(), s, cfg)
 	if err != nil {
