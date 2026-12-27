@@ -159,6 +159,9 @@ func renderStats(w io.Writer, s usageStats) {
 	_, _ = fmt.Fprintf(w, "tasks       %s\n", tasks)
 	_, _ = fmt.Fprintf(w, "tokens      in %s  out %s  total %s\n", formatThousands(s.PromptTokens), formatThousands(s.CompletionTokens), formatThousands(s.TotalTokens))
 	_, _ = fmt.Fprintf(w, "model time  %s\n", time.Duration(s.DurationMs)*time.Millisecond)
+	if len(s.Tools) == 0 {
+		return
+	}
 	_, _ = fmt.Fprintln(w)
 
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
