@@ -79,12 +79,17 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	logAudit := auditLogger()
 	var toolCalls int
 	audit := func(e agent.AuditEntry) {
-		toolCalls++
+		if isToolInvocation(e) {
+			toolCalls++
+		}
 		logAudit(e)
 	}
 
-	// Capture a pre-turn checkpoint (best-effort) so users can undo mutations.
-	tr, cpMgr, _ := capturePreTurn(registry, plainAgentPrinter(os.Stdout))
+	// Checkpoint manager (best-effort; nil disables checkpointing). The
+	// emitter takes the snapshot lazily, just before the first mutating tool
+	// of the run, so users can undo mutations.
+	cpMgr, _ := newCheckpointManager()
+	tr := newCheckpointEmitter(plainAgentPrinter(os.Stdout), registry, cpMgr)
 
 	a := &agent.Agent{
 		Client:        apiClient,
@@ -111,7 +116,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
 		updated, out, rerr := a.RunTurn(ctx, prior)
-		maybeKeep(tr, cpMgr)
+		tr.finish()
 		if rerr != nil {
 			return rerr
 		}
@@ -121,7 +126,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		out, rerr := a.Run(ctx, task)
-		maybeKeep(tr, cpMgr)
+		tr.finish()
 		if rerr != nil {
 			return rerr
 		}
@@ -151,6 +156,13 @@ func auditLogPath() string {
 		return filepath.Join(dir, "lt", "agent-audit.jsonl")
 	}
 	return filepath.Join(".", ".lt-agent-audit.jsonl")
+}
+
+// isToolInvocation reports whether an audit row records an actual tool call.
+// The per-task "task_metrics" row carries usage accounting and must not be
+// counted, or the "model did not call any tools" warning would never appear.
+func isToolInvocation(e agent.AuditEntry) bool {
+	return e.Tool != "task_metrics"
 }
 
 // auditLogger returns a hook that appends each tool invocation as a JSON line.

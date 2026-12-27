@@ -60,13 +60,18 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	// Checkpoint manager so each mutating turn is snapshotted.
 	cpMgr, _ := newCheckpointManager()
 
+	// The printer renders the event stream; every turn gets a fresh
+	// checkpoint emitter wrapped around this same printer, so wrappers never
+	// pile up across turns.
+	printer := plainAgentPrinter(output)
+
 	a := &agent.Agent{
 		Client:        apiClient,
 		Registry:      registry,
 		MaxIterations: agentMaxIter,
 		MaxTokens:     cfg.MaxTokens,
 		Temperature:   cfg.Temperature,
-		Emit:          plainAgentPrinter(output),
+		Emit:          printer,
 		Confirm:       replConfirm(reader, output),
 		Audit:         auditLogger(),
 		Stream:        cfg.Stream,
@@ -144,18 +149,16 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			input = expanded
 		}
 
-		// Pre-turn checkpoint (best-effort). The emit wrapper tracks mutating
-		// tool calls; maybeKeep decides whether to keep or discard after.
-		tr := &checkpointEmitter{inner: a.Emit, registry: registry}
-		if cp, _ := cpMgr.Capture(); cp != nil {
-			tr.turn = cp.Turn
-		}
+		// A fresh checkpoint emitter per turn, around the same printer. It
+		// takes the snapshot lazily, just before the first mutating tool of
+		// the turn.
+		tr := newCheckpointEmitter(printer, registry, cpMgr)
 		a.Emit = tr.emit
 
 		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		updated, out, rerr := a.RunTurn(context.Background(), messages)
-		maybeKeep(tr, cpMgr)
+		tr.finish()
 		if rerr != nil {
 			// Structured agent failures are rendered in-band by the printer
 			// (code banner); anything else is a plain error.
