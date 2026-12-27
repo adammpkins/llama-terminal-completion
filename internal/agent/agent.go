@@ -1,14 +1,18 @@
 // Package agent implements a bounded, confirmation-gated tool-use loop on top
 // of the OpenAI-compatible client. It is intentionally not a fully autonomous
 // coding agent: write/exec tools require confirmation, iterations are capped,
-// and tool output is truncated.
+// tool output is truncated, and — when the model's context window is known —
+// the prompt is kept under it by shortening old tool output and summarizing
+// history before each request.
 //
 // Honest-failure contract: every model response is validated before its tool
 // calls are executed (JSON parse, argument schema, registered-tool check),
-// server-side context truncation is detected and never reported as success,
-// and failures surface as structured agent.FailureError values with distinct
-// codes (see failure.go) so frontends can render a specific diagnosis and the
-// headless CLI can exit with a distinct, scriptable code.
+// context overflow and output-limit truncation are detected and never
+// reported as success (a reply cut by its own max_tokens is reported as such,
+// since compaction cannot help it), and failures surface as structured
+// agent.FailureError values with distinct codes (see failure.go) so frontends
+// can render a specific diagnosis and the headless CLI can exit with a
+// distinct, scriptable code.
 package agent
 
 import (
@@ -81,8 +85,12 @@ type Agent struct {
 	// min(MaxIterations, HardMaxIterations).
 	HardMaxIterations int
 	MaxTokens         int
-	Temperature       float64
-	SystemPrompt      string
+	// ContextWindow is the number of tokens the serving model accepts; 0
+	// means unknown, in which case no proactive compaction happens (only the
+	// react-to-overflow path applies).
+	ContextWindow int
+	Temperature   float64
+	SystemPrompt  string
 	// Confirm is called before executing any tool whose Risk is >= RiskWrite.
 	// It blocks the calling goroutine until the user decides; frontends choose
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
@@ -169,10 +177,25 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 	nudged := false
 	overflowRetried := false // compact-once guard: at most one compaction per turn
+	lastCompactEst := 0      // estimate at the last proactive compaction attempt
 	consecutiveFailedRounds := 0
 	var recentCalls []string // canonical keys of recently executed tool calls
 
 	for iter := 0; iter < maxIter; iter++ {
+		// Proactive compaction: keep the request inside the known window
+		// before sending it. Attempts are throttled to one per 10% of window
+		// growth so a history that cannot shrink does not cost a summary call
+		// every round.
+		if a.ContextWindow > 0 {
+			est := estimatePromptTokens(messages, defs)
+			if est > a.compactLimit() && est-lastCompactEst >= a.ContextWindow/10 {
+				lastCompactEst = est
+				if compacted, ok := a.compactOnce(ctx, messages, defs, est); ok {
+					messages = compacted
+				}
+			}
+		}
+
 		opts := client.CompletionOptions{
 			MaxTokens:   a.MaxTokens,
 			Temperature: a.Temperature,
@@ -192,7 +215,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				a.emit(Event{Kind: EventToken, Token: s})
 			})
 			elapsed := time.Since(start)
-			// Update duration; no token usage info from streaming.
+			// Accumulate duration; token usage is reported by servers such as
+			// Ollama in the final stream chunk and added below.
 			elapsedMs := elapsed.Milliseconds()
 			if elapsedMs == 0 {
 				elapsedMs = 1
@@ -205,6 +229,10 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			msg = client.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls}
 			finishReason = res.FinishReason
 			usage = res.Usage
+			// Accumulate token usage.
+			a.Metrics.PromptTokens += res.Usage.PromptTokens
+			a.Metrics.CompletionTokens += res.Usage.CompletionTokens
+			a.Metrics.TotalTokens += res.Usage.TotalTokens
 		} else {
 			resp, err := a.Client.ChatCompletionWithOptions(messages, opts)
 			elapsed := time.Since(start)
@@ -235,10 +263,20 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			}
 		}
 
-		// Truncation check: the server did not process the full prompt. Such a
-		// response is never accepted as a final answer. First overflow gets one
+		// Truncation check: the server did not process the full prompt, or the
+		// answer itself ran out of its output budget. Such a response is never
+		// accepted as a final answer. A reply cut by its own max_tokens cannot
+		// be fixed by compaction and fails at once; a prompt overflow gets one
 		// compaction-and-retry; anything after that fails honestly.
 		if responseTruncated(finishReason, usage, messages, defs) {
+			if a.outputLimitHit(finishReason, usage, msg) {
+				fe := &FailureError{
+					Code: FailureTruncatedContext,
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise max_tokens in the config or LT_MAX_TOKENS", a.MaxTokens),
+				}
+				a.emitFailure(fe)
+				return messages, "", fe
+			}
 			if !overflowRetried {
 				if compacted, ok := a.compactHistory(ctx, messages); ok {
 					overflowRetried = true
@@ -593,8 +631,9 @@ func countRecent(calls []string, key string) int {
 // responseTruncated reports whether the server clearly did not process the
 // full prompt we sent. Two signals:
 //
-//   - finish_reason "length": the completion was cut short (output limit hit,
-//     or input silently clipped by servers without overflow handling);
+//   - finish_reason "length": the completion was cut short because the input
+//     was silently clipped by a server without overflow handling (a reply cut
+//     by its own max_tokens is detected separately by outputLimitHit);
 //   - Ollama/llama.cpp report prompt_eval_count: when the server evaluated far
 //     fewer prompt tokens than the size of what we sent, it truncated the
 //     context to fit its window.
@@ -615,6 +654,28 @@ func responseTruncated(finishReason string, usage client.Usage, messages []clien
 	return false
 }
 
+// outputLimitHit reports whether a "length" finish reason was caused by the
+// reply exhausting MaxTokens rather than the prompt overflowing the window:
+// the answer was cut mid-flight, and compacting the history cannot help it.
+func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg client.ChatMessage) bool {
+	if finishReason != "length" || a.MaxTokens <= 0 {
+		return false
+	}
+	if usage.CompletionTokens >= a.MaxTokens {
+		return true
+	}
+	// Servers that report no usage at all: fall back to the reply's size in
+	// bytes (content plus tool arguments, ~4 bytes per token).
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+		bytes := len(msg.Content)
+		for _, tc := range msg.ToolCalls {
+			bytes += len(tc.Function.Arguments)
+		}
+		return bytes/4 >= a.MaxTokens*80/100
+	}
+	return false
+}
+
 // estimatePromptTokens approximates the token size of a request as characters
 // divided by four over message contents plus serialized tool definitions.
 func estimatePromptTokens(messages []client.ChatMessage, defs []client.Tool) int {
@@ -631,71 +692,6 @@ func estimatePromptTokens(messages []client.ChatMessage, defs []client.Tool) int
 		}
 	}
 	return chars / 4
-}
-
-// compactHistory summarizes the middle of the conversation so the loop can
-// retry inside the server's context window. It keeps the leading system
-// message(s) and a recent tail, choosing a split point that keeps assistant
-// tool_call / tool-result pairs intact: the tail never starts with a
-// role:"tool" message, and an assistant message with pending tool calls is
-// moved into the tail rather than summarized away. It returns false when there
-// is nothing safe to compact (short history, or the summarizer failed).
-func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessage) ([]client.ChatMessage, bool) {
-	head := 0
-	for head < len(messages) && messages[head].Role == "system" {
-		head++
-	}
-	tailStart := len(messages) - 4
-	if tailStart < head {
-		tailStart = head
-	}
-	// The tail must not begin with an orphaned tool result...
-	for tailStart < len(messages) && messages[tailStart].Role == "tool" {
-		tailStart++
-	}
-	// ...and the summarized part must not end with an assistant message whose
-	// tool calls would be answered in the tail.
-	if tailStart > head && tailStart < len(messages) &&
-		messages[tailStart-1].Role == "assistant" && len(messages[tailStart-1].ToolCalls) > 0 {
-		tailStart++
-	}
-	middle := messages[head:tailStart]
-	if len(middle) < 2 {
-		return nil, false
-	}
-
-	var transcript strings.Builder
-	for _, m := range middle {
-		if m.Role == "tool" {
-			fmt.Fprintf(&transcript, "tool_result(%s): %s\n", m.Name, m.Content)
-			continue
-		}
-		fmt.Fprintf(&transcript, "%s: %s\n", m.Role, m.Content)
-		for _, tc := range m.ToolCalls {
-			fmt.Fprintf(&transcript, "%s -> tool_call %s(%s)\n", m.Role, tc.Function.Name, tc.Function.Arguments)
-		}
-	}
-
-	resp, err := a.Client.ChatCompletionWithOptions([]client.ChatMessage{
-		{Role: "system", Content: "You faithfully summarize conversations."},
-		{Role: "user", Content: "Summarize the following conversation segment concisely but completely: preserve the user's goal, decisions made, file paths, commands run, and their outcomes.\n\n" + transcript.String()},
-	}, client.CompletionOptions{MaxTokens: a.MaxTokens, Temperature: a.Temperature})
-	if err != nil || len(resp.Choices) == 0 {
-		return nil, false
-	}
-	summary := strings.TrimSpace(resp.Choices[0].Message.Content)
-	if summary == "" {
-		return nil, false
-	}
-
-	compacted := make([]client.ChatMessage, 0, len(messages)-len(middle)+1)
-	compacted = append(compacted, messages[:head]...)
-	compacted = append(compacted, client.ChatMessage{
-		Role:    "user",
-		Content: "[Summary of earlier conversation]\n" + summary,
-	})
-	compacted = append(compacted, messages[tailStart:]...)
-	return compacted, true
 }
 
 // fallbackPlainText makes one final request with tools stripped, asking the
