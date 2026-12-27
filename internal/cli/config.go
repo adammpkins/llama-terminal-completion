@@ -30,7 +30,9 @@ var configShowCmd = &cobra.Command{
 		fmt.Println("─────────────────────────")
 		fmt.Printf("  Base URL:     %s\n", cfg.BaseURL)
 		fmt.Printf("  Model:        %s\n", cfg.Model)
-		if cfg.APIKey != "" {
+		if n := len(cfg.APIKey); n > 0 && n < 12 {
+			fmt.Printf("  API Key:      (set)\n") // too short to show a part of
+		} else if n > 0 {
 			fmt.Printf("  API Key:      %s...%s\n", cfg.APIKey[:4], cfg.APIKey[len(cfg.APIKey)-4:])
 		} else {
 			fmt.Printf("  API Key:      (not set)\n")
