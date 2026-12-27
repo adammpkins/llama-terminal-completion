@@ -1,14 +1,18 @@
 // Package agent implements a bounded, confirmation-gated tool-use loop on top
 // of the OpenAI-compatible client. It is intentionally not a fully autonomous
 // coding agent: write/exec tools require confirmation, iterations are capped,
-// and tool output is truncated.
+// tool output is truncated, and — when the model's context window is known —
+// the prompt is kept under it by shortening old tool output and summarizing
+// history before each request.
 //
 // Honest-failure contract: every model response is validated before its tool
 // calls are executed (JSON parse, argument schema, registered-tool check),
-// server-side context truncation is detected and never reported as success,
-// and failures surface as structured agent.FailureError values with distinct
-// codes (see failure.go) so frontends can render a specific diagnosis and the
-// headless CLI can exit with a distinct, scriptable code.
+// context overflow and output-limit truncation are detected and never
+// reported as success (a reply cut by its own max_tokens is reported as such,
+// since compaction cannot help it), and failures surface as structured
+// agent.FailureError values with distinct codes (see failure.go) so frontends
+// can render a specific diagnosis and the headless CLI can exit with a
+// distinct, scriptable code.
 package agent
 
 import (
@@ -62,6 +66,17 @@ When the task is complete, stop calling tools and give a short summary of what y
 // or a diff preview). It returns true to proceed.
 type ConfirmFunc func(action, detail string) (bool, error)
 
+// ToolCall describes a single tool invocation as seen by the PreTool and
+// PostTool hooks. Result and Err are populated only for PostTool (after the
+// tool has run); PreTool sees them zero-valued.
+type ToolCall struct {
+	Tool   string
+	Args   json.RawMessage
+	Risk   tools.RiskLevel
+	Result string
+	Err    error
+}
+
 // TaskMetrics aggregates token usage, duration, and cost for a task.
 type TaskMetrics struct {
 	PromptTokens     int
@@ -81,13 +96,27 @@ type Agent struct {
 	// min(MaxIterations, HardMaxIterations).
 	HardMaxIterations int
 	MaxTokens         int
-	Temperature       float64
-	SystemPrompt      string
+	// ContextWindow is the number of tokens the serving model accepts; 0
+	// means unknown, in which case no proactive compaction happens (only the
+	// react-to-overflow path applies).
+	ContextWindow int
+	Temperature   float64
+	SystemPrompt  string
 	// Confirm is called before executing any tool whose Risk is >= RiskWrite.
 	// It blocks the calling goroutine until the user decides; frontends choose
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
 	// If nil, such tools are auto-approved.
 	Confirm ConfirmFunc
+	// PreTool, when non-nil, is called before confirmation and execution of
+	// every tool call. Returning an error blocks the call: the tool does not
+	// run, the model is told not to retry it unchanged, and the call counts
+	// toward the repetition guard.
+	PreTool func(context.Context, ToolCall) error
+	// PostTool, when non-nil, is called after every tool call that executed
+	// (including ones that returned an error). Non-empty return text is
+	// appended to the tool result the model sees, after a blank line. The
+	// emitted EventToolResult keeps the tool's own result.
+	PostTool func(context.Context, ToolCall) string
 	// Emit receives structured events as the turn progresses. The core never
 	// writes to stdout directly — frontends render these. If nil, events are
 	// dropped (headless use).
@@ -98,6 +127,33 @@ type Agent struct {
 	// EventToken events (tool calls are still reassembled before execution).
 	Stream  bool
 	Metrics TaskMetrics
+	// WindowFunc, if set, is asked once, after the first reply, when
+	// ContextWindow is still 0: servers such as Ollama only know the window
+	// once the model is loaded.
+	WindowFunc func(context.Context) int
+
+	windowAsked bool
+	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
+}
+
+// continueNudge is sent once when the model stops with an empty answer.
+const continueNudge = "Continue with the task. If it is already complete, briefly summarize what you did."
+
+// addUsage adds the tokens of one reply to the task's metrics.
+func (a *Agent) addUsage(u client.Usage) {
+	a.Metrics.PromptTokens += u.PromptTokens
+	a.Metrics.CompletionTokens += u.CompletionTokens
+	a.Metrics.TotalTokens += u.TotalTokens
+}
+
+// auditTask writes the task_metrics row that closes a task, failed ones
+// included: they cost tokens too.
+func (a *Agent) auditTask(err error) {
+	row := AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost}
+	if err != nil {
+		row.Decision, row.Error = "error", err.Error()
+	}
+	a.audit(row)
 }
 
 // emit delivers an event to the configured handler, if any.
@@ -129,6 +185,7 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 		{Role: "user", Content: task},
 	}
 	_, out, err := a.loop(ctx, messages)
+	a.auditTask(err)
 	return out, err
 }
 
@@ -145,7 +202,9 @@ func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]cl
 			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
 		}
 	}
-	return a.loop(ctx, history)
+	messages, out, err := a.loop(ctx, history)
+	a.auditTask(err)
+	return messages, out, err
 }
 
 // loop drives the tool-use loop over the given messages, returning the final
@@ -169,10 +228,24 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 	nudged := false
 	overflowRetried := false // compact-once guard: at most one compaction per turn
+	compactedTo := 0         // estimate after the last proactive compaction attempt
 	consecutiveFailedRounds := 0
 	var recentCalls []string // canonical keys of recently executed tool calls
 
 	for iter := 0; iter < maxIter; iter++ {
+		// Proactive compaction: keep the request inside the known window. The
+		// history must have grown by a tenth of the window since the last
+		// attempt, so one that cannot shrink does not cost a summary call
+		// every round.
+		if a.ContextWindow > 0 {
+			if est := a.estimate(messages, defs); est > a.compactLimit() && est-compactedTo >= a.ContextWindow/10 {
+				if compacted, ok := a.compactOnce(ctx, messages, defs); ok {
+					messages = compacted
+				}
+				compactedTo = a.estimate(messages, defs)
+			}
+		}
+
 		opts := client.CompletionOptions{
 			MaxTokens:   a.MaxTokens,
 			Temperature: a.Temperature,
@@ -192,23 +265,50 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				a.emit(Event{Kind: EventToken, Token: s})
 			})
 			elapsed := time.Since(start)
-			// Update duration; no token usage info from streaming.
+			// Accumulate duration; token usage is reported by servers such as
+			// Ollama in the final stream chunk and added below.
 			elapsedMs := elapsed.Milliseconds()
 			if elapsedMs == 0 {
 				elapsedMs = 1
 			}
 			a.Metrics.DurationMs += elapsedMs
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
 			msg = client.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls}
 			finishReason = res.FinishReason
 			usage = res.Usage
+			// Accumulate token usage.
+			a.addUsage(res.Usage)
 		} else {
 			resp, err := a.Client.ChatCompletionWithOptions(messages, opts)
 			elapsed := time.Since(start)
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
@@ -221,9 +321,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			finishReason = resp.Choices[0].FinishReason
 			usage = resp.Usage
 			// Accumulate token usage.
-			a.Metrics.PromptTokens += resp.Usage.PromptTokens
-			a.Metrics.CompletionTokens += resp.Usage.CompletionTokens
-			a.Metrics.TotalTokens += resp.Usage.TotalTokens
+			a.addUsage(resp.Usage)
 			// Accumulate duration.
 			elapsedMs := elapsed.Milliseconds()
 			if elapsedMs == 0 {
@@ -235,12 +333,22 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			}
 		}
 
-		// Truncation check: the server did not process the full prompt. Such a
-		// response is never accepted as a final answer. First overflow gets one
+		// Truncation check: the server did not process the full prompt, or the
+		// answer itself ran out of its output budget. Such a response is never
+		// accepted as a final answer. A reply cut by its own max_tokens cannot
+		// be fixed by compaction and fails at once; a prompt overflow gets one
 		// compaction-and-retry; anything after that fails honestly.
 		if responseTruncated(finishReason, usage, messages, defs) {
+			if a.outputLimitHit(finishReason, usage, msg) {
+				fe := &FailureError{
+					Code: FailureTruncatedContext,
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", a.MaxTokens),
+				}
+				a.emitFailure(fe)
+				return messages, "", fe
+			}
 			if !overflowRetried {
-				if compacted, ok := a.compactHistory(ctx, messages); ok {
+				if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
 					overflowRetried = true
 					messages = compacted
 					continue
@@ -254,6 +362,12 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			return messages, "", fe
 		}
 
+		a.calibrate(usage, messages, defs)
+		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
+			a.windowAsked = true
+			a.ContextWindow = a.WindowFunc(ctx)
+		}
+
 		messages = append(messages, msg)
 
 		// No tool calls => the model is done...
@@ -265,15 +379,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				nudged = true
 				messages = append(messages, client.ChatMessage{
 					Role:    "user",
-					Content: "Continue with the task. If it is already complete, briefly summarize what you did.",
+					Content: continueNudge,
 				})
 				continue
 			}
 			a.emit(Event{Kind: EventDone, Final: msg.Content, Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
-			// Record per‑task metrics in the audit log (additive, backward‑compatible)
-			if a.Audit != nil {
-				a.Audit(AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
-			}
 			return messages, msg.Content, nil
 		}
 		nudged = false // made progress via tools; reset the nudge budget
@@ -292,6 +402,17 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			name := call.Function.Name
 			tool, ok := a.Registry.Get(name)
 			if !ok {
+				if a.Registry.Hidden(name) {
+					// Read-only mode: the tool exists but is hidden. Feed back
+					// an explanation (like a schema violation) instead of
+					// failing terminally.
+					roundFailed = true
+					prepared = append(prepared, preparedCall{
+						call:     call,
+						feedback: fmt.Sprintf("tool %q is not available in read-only mode; describe the change instead of making it", name),
+					})
+					continue
+				}
 				// Terminal: an unregistered tool can never become valid, so no
 				// retry is attempted.
 				a.audit(AuditEntry{
@@ -401,12 +522,15 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 type AuditEntry struct {
 	Tool       string       `json:"tool"`
 	Args       string       `json:"args"`
-	Decision   string       `json:"decision"` // "executed" | "declined" | "error" | "unknown_tool"
+	Decision   string       `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
 	Result     string       `json:"result,omitempty"`
 	Error      string       `json:"error,omitempty"`
 	Usage      client.Usage `json:"usage,omitempty"`
 	DurationMs int64        `json:"duration_ms,omitempty"`
 	Cost       float64      `json:"cost,omitempty"`
+	// Agent labels rows written by a delegated subagent ("subagent"); empty
+	// for the main agent.
+	Agent string `json:"agent,omitempty"`
 }
 
 // executeToolCall confirms (if needed) and executes an already-resolved and
@@ -421,6 +545,19 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 
 	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments), RawArgs: args})
 
+	// PreTool hook: may block the call before confirmation or execution.
+	if a.PreTool != nil {
+		hookErr := a.PreTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk()})
+		if hookErr != nil {
+			entry.Decision = "blocked"
+			entry.Error = hookErr.Error()
+			a.audit(entry)
+			a.emit(Event{Kind: EventToolResult, Tool: name, Result: hookErr.Error(), Err: hookErr, RawArgs: args})
+			// executed=true so a repeated identical call trips the guard.
+			return fmt.Sprintf("This call was blocked by a rule the user set: %v. Do not get the same effect another way, such as through a shell command. If the task needs it, stop and tell the user what was blocked.", hookErr), true
+		}
+	}
+
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
 		ok, err := a.Confirm(name, confirmDetail(name, args))
 		if err != nil {
@@ -434,27 +571,42 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 			entry.Decision = "declined"
 			a.audit(entry)
 			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
-			return "The user declined to run this tool. Consider an alternative approach or ask for clarification.", false
+			return "The user declined this call. Do not get the same effect another way. Continue with what does not need it, or stop and ask the user what they want.", false
 		}
 	}
 
 	out, err := tool.Execute(ctx, args)
+	toolOut := out // preserve the tool's own output for the event and audit
+
+	// PostTool hook: runs after the tool executed (success or failure). Its
+	// note is appended to the model-facing result; the event keeps the tool's
+	// own output.
+	if a.PostTool != nil {
+		note := a.PostTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk(), Result: toolOut, Err: err})
+		if note != "" {
+			if toolOut != "" {
+				out = toolOut + "\n\n" + note
+			} else {
+				out = note
+			}
+		}
+	}
+
 	if err != nil {
 		entry.Decision = "error"
 		entry.Error = err.Error()
-		entry.Result = truncateAudit(out)
+		entry.Result = truncateAudit(toolOut)
 		a.audit(entry)
-		a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, Err: err, RawArgs: args})
-		// Include any partial output the tool returned.
+		a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, Err: err, RawArgs: args})
 		if out != "" {
 			return fmt.Sprintf("Error: %v\nOutput:\n%s", err, out), true
 		}
 		return fmt.Sprintf("Error: %v", err), true
 	}
 	entry.Decision = "executed"
-	entry.Result = truncateAudit(out)
+	entry.Result = truncateAudit(toolOut)
 	a.audit(entry)
-	a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, RawArgs: args})
+	a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, RawArgs: args})
 	return out, true
 }
 
@@ -593,8 +745,9 @@ func countRecent(calls []string, key string) int {
 // responseTruncated reports whether the server clearly did not process the
 // full prompt we sent. Two signals:
 //
-//   - finish_reason "length": the completion was cut short (output limit hit,
-//     or input silently clipped by servers without overflow handling);
+//   - finish_reason "length": the completion was cut short because the input
+//     was silently clipped by a server without overflow handling (a reply cut
+//     by its own max_tokens is detected separately by outputLimitHit);
 //   - Ollama/llama.cpp report prompt_eval_count: when the server evaluated far
 //     fewer prompt tokens than the size of what we sent, it truncated the
 //     context to fit its window.
@@ -611,6 +764,28 @@ func responseTruncated(finishReason string, usage client.Usage, messages []clien
 		if float64(usage.PromptEvalCount) < 0.75*float64(est) && est-usage.PromptEvalCount > 64 {
 			return true
 		}
+	}
+	return false
+}
+
+// outputLimitHit reports whether a "length" finish reason was caused by the
+// reply exhausting MaxTokens rather than the prompt overflowing the window:
+// the answer was cut mid-flight, and compacting the history cannot help it.
+func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg client.ChatMessage) bool {
+	if finishReason != "length" || a.MaxTokens <= 0 {
+		return false
+	}
+	if usage.CompletionTokens >= a.MaxTokens {
+		return true
+	}
+	// Servers that report no usage at all: fall back to the reply's size in
+	// bytes (content plus tool arguments, ~4 bytes per token).
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+		bytes := len(msg.Content)
+		for _, tc := range msg.ToolCalls {
+			bytes += len(tc.Function.Arguments)
+		}
+		return bytes/4 >= a.MaxTokens*80/100
 	}
 	return false
 }
@@ -633,71 +808,6 @@ func estimatePromptTokens(messages []client.ChatMessage, defs []client.Tool) int
 	return chars / 4
 }
 
-// compactHistory summarizes the middle of the conversation so the loop can
-// retry inside the server's context window. It keeps the leading system
-// message(s) and a recent tail, choosing a split point that keeps assistant
-// tool_call / tool-result pairs intact: the tail never starts with a
-// role:"tool" message, and an assistant message with pending tool calls is
-// moved into the tail rather than summarized away. It returns false when there
-// is nothing safe to compact (short history, or the summarizer failed).
-func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessage) ([]client.ChatMessage, bool) {
-	head := 0
-	for head < len(messages) && messages[head].Role == "system" {
-		head++
-	}
-	tailStart := len(messages) - 4
-	if tailStart < head {
-		tailStart = head
-	}
-	// The tail must not begin with an orphaned tool result...
-	for tailStart < len(messages) && messages[tailStart].Role == "tool" {
-		tailStart++
-	}
-	// ...and the summarized part must not end with an assistant message whose
-	// tool calls would be answered in the tail.
-	if tailStart > head && tailStart < len(messages) &&
-		messages[tailStart-1].Role == "assistant" && len(messages[tailStart-1].ToolCalls) > 0 {
-		tailStart++
-	}
-	middle := messages[head:tailStart]
-	if len(middle) < 2 {
-		return nil, false
-	}
-
-	var transcript strings.Builder
-	for _, m := range middle {
-		if m.Role == "tool" {
-			fmt.Fprintf(&transcript, "tool_result(%s): %s\n", m.Name, m.Content)
-			continue
-		}
-		fmt.Fprintf(&transcript, "%s: %s\n", m.Role, m.Content)
-		for _, tc := range m.ToolCalls {
-			fmt.Fprintf(&transcript, "%s -> tool_call %s(%s)\n", m.Role, tc.Function.Name, tc.Function.Arguments)
-		}
-	}
-
-	resp, err := a.Client.ChatCompletionWithOptions([]client.ChatMessage{
-		{Role: "system", Content: "You faithfully summarize conversations."},
-		{Role: "user", Content: "Summarize the following conversation segment concisely but completely: preserve the user's goal, decisions made, file paths, commands run, and their outcomes.\n\n" + transcript.String()},
-	}, client.CompletionOptions{MaxTokens: a.MaxTokens, Temperature: a.Temperature})
-	if err != nil || len(resp.Choices) == 0 {
-		return nil, false
-	}
-	summary := strings.TrimSpace(resp.Choices[0].Message.Content)
-	if summary == "" {
-		return nil, false
-	}
-
-	compacted := make([]client.ChatMessage, 0, len(messages)-len(middle)+1)
-	compacted = append(compacted, messages[:head]...)
-	compacted = append(compacted, client.ChatMessage{
-		Role:    "user",
-		Content: "[Summary of earlier conversation]\n" + summary,
-	})
-	compacted = append(compacted, messages[tailStart:]...)
-	return compacted, true
-}
-
 // fallbackPlainText makes one final request with tools stripped, asking the
 // model to answer in plain text. It is the honest-failure fallback used when
 // the model keeps producing unusable tool calls: the run still ends coded
@@ -718,6 +828,7 @@ func (a *Agent) fallbackPlainText(ctx context.Context, messages []client.ChatMes
 		if err != nil {
 			return "", err
 		}
+		a.addUsage(res.Usage)
 		return res.Content, nil
 	}
 	resp, err := a.Client.ChatCompletionWithOptions(req, opts)

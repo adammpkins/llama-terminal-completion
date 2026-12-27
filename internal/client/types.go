@@ -132,6 +132,13 @@ type JSONSchemaSpec struct {
 	Strict bool            `json:"strict,omitempty"`
 }
 
+// StreamOptions controls streaming behaviour. IncludeUsage asks the server to
+// emit a final chunk carrying token usage; OpenAI-compatible servers such as
+// vLLM only report usage in a stream when this is set.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 // ChatCompletionRequest represents an OpenAI-compatible chat completion request
 type ChatCompletionRequest struct {
 	Model               string          `json:"model"`
@@ -140,6 +147,7 @@ type ChatCompletionRequest struct {
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64        `json:"temperature,omitempty"`
 	Stream              bool            `json:"stream"`
+	StreamOptions       *StreamOptions  `json:"stream_options,omitempty"`
 	Tools               []Tool          `json:"tools,omitempty"`
 	ToolChoice          any             `json:"tool_choice,omitempty"`
 	ResponseFormat      *ResponseFormat `json:"response_format,omitempty"`

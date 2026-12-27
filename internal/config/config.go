@@ -28,6 +28,14 @@ type Config struct {
 
 	// RAG / embeddings
 	EmbeddingModel string `mapstructure:"embedding_model"`
+
+	// Agent. ContextWindow is the number of tokens the server accepts; 0 asks
+	// the server. AgentMaxTokens limits one agent answer; 0 picks a size that
+	// fits the window, because MaxTokens is too small for writing files.
+	ContextWindow  int  `mapstructure:"context_window"`
+	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
+	RepoMap        bool `mapstructure:"repo_map"`
+	Subagents      bool `mapstructure:"subagents"`
 }
 
 // DefaultConfig returns the default configuration
@@ -40,9 +48,11 @@ func DefaultConfig() *Config {
 		Temperature:          0.7,
 		Stream:               true,
 		ConfirmCommands:      true,
-		Shell:                "/bin/zsh",
+		Shell:                "", // found by shellrun.ResolveShell
 		StructuredOutputMode: "auto",
 		EmbeddingModel:       "nomic-embed-text",
+		RepoMap:              true,
+		Subagents:            true,
 	}
 }
 
@@ -85,6 +95,10 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("default_role", "LT_DEFAULT_ROLE")
 	_ = viper.BindEnv("structured_output_mode", "LT_STRUCTURED_OUTPUT_MODE")
 	_ = viper.BindEnv("embedding_model", "LT_EMBEDDING_MODEL")
+	_ = viper.BindEnv("context_window", "LT_CONTEXT_WINDOW")
+	_ = viper.BindEnv("agent_max_tokens", "LT_AGENT_MAX_TOKENS")
+	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
+	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
 
 	// Read config file (ignore if not found)
 	if err := viper.ReadInConfig(); err != nil {
