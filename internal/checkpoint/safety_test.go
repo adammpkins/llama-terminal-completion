@@ -291,3 +291,39 @@ func TestSidecarRestoreKeepsFileMode(t *testing.T) {
 		t.Errorf("mode = %v, want 0755", info.Mode().Perm())
 	}
 }
+
+// A read-only file must not abort a restore halfway, and stays read-only.
+func TestSidecarRestoreHandlesReadOnlyFiles(t *testing.T) {
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "a-locked.txt")
+	other := filepath.Join(dir, "b.txt")
+	for _, p := range []string{locked, other} {
+		if err := os.WriteFile(p, []byte("before"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o644) })
+	m := NewManager(dir, "s")
+	cp, err := m.Capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("after"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(cp.Turn); err != nil {
+		t.Fatal(err)
+	}
+	mustExist(t, dir, "a-locked.txt", "before")
+	mustExist(t, dir, "b.txt", "before")
+	info, err := os.Stat(locked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o200 != 0 {
+		t.Errorf("mode = %v, want read-only", info.Mode().Perm())
+	}
+}

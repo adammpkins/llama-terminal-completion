@@ -137,6 +137,11 @@ func (m *Manager) restoreSidecar(ref string) error {
 	for _, f := range manifest.Files {
 		src := filepath.Join(filesDir, f.Path)
 		dst := filepath.Join(root, f.Path)
+		// A read-only target cannot be rewritten, so make it writable first; the
+		// recorded mode is applied below.
+		if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o200 == 0 {
+			_ = os.Chmod(dst, 0o644)
+		}
 		if err := copyFile(src, dst); err != nil {
 			return fmt.Errorf("restore %s: %w", f.Path, err)
 		}
