@@ -23,15 +23,20 @@ var (
 	benchEndpoint  string
 	benchModel     string
 	benchMaxIter   int
+	benchAllowExec bool
 	benchScenario  []string
 )
 
 var benchCmd = &cobra.Command{
 	Use:   "bench",
 	Short: "Reliability benchmark harness (experimental; build with -tags bench)",
-	Long: `Run scripted reliability scenarios against a model endpoint to measure
-tool-calling reliability (malformed JSON, unknown tools, truncation, false
-calls, non-convergence).
+	Long: `Run reliability scenarios against a live model endpoint to grade its
+tool-calling behaviour (malformed JSON, unknown tools, truncation, false
+calls, non-convergence). The scenarios run for real; by default the model may
+not run shell commands. Pass --allow-exec to let it (they run on this machine,
+in a temporary folder).
+
+--endpoint and --model default to the values in your config file.
 
 This command is experimental and only available when built with the "bench" tag:
   go build -tags bench -o bin/lt ./cmd/lt
@@ -45,12 +50,11 @@ var benchRunCmd = &cobra.Command{
 }
 
 func init() {
-	benchRunCmd.Flags().StringVar(&benchEndpoint, "endpoint", "", "API endpoint URL (required)")
-	benchRunCmd.Flags().StringVarP(&benchModel, "model", "m", "", "Model name to use (required)")
+	benchRunCmd.Flags().StringVar(&benchEndpoint, "endpoint", "", "API endpoint URL (default: value from config)")
+	benchRunCmd.Flags().StringVarP(&benchModel, "model", "m", "", "Model name to use (default: value from config)")
 	benchRunCmd.Flags().IntVar(&benchMaxIter, "max-iterations", 0, "Max agent iterations per scenario (0 = default)")
+	benchRunCmd.Flags().BoolVar(&benchAllowExec, "allow-exec", false, "Let the model run shell commands (they run on this machine, in a temporary folder)")
 	benchRunCmd.Flags().StringSliceVar(&benchScenario, "scenario", nil, "Run only named scenarios (default: all standard scenarios)")
-	_ = benchRunCmd.MarkFlagRequired("endpoint")
-	_ = benchRunCmd.MarkFlagRequired("model")
 
 	benchCmd.AddCommand(benchRunCmd)
 	rootCmd.AddCommand(benchCmd)
@@ -64,7 +68,9 @@ func runBench(cmd *cobra.Command, args []string) error {
 		names = args
 	}
 
-	all := bench.StandardScenarios()
+	// Live scenarios are the standard ones without their scripted responses
+	// and with expectations that grade a well-behaved model.
+	all := bench.LiveScenarios()
 
 	var scenarios []bench.Scenario
 	if len(names) == 0 {
@@ -83,23 +89,35 @@ func runBench(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Clear Responses so scenarios run against the live endpoint rather than
-	// the scripted mock server. The scorer still works because it inspects the
-	// actual audit trail and event stream produced by the live run.
-	for i := range scenarios {
-		scenarios[i].Responses = nil
+	// Endpoint and model fall back to the values in the loaded config (the
+	// package-level cfg set by PersistentPreRunE).
+	endpoint := benchEndpoint
+	if endpoint == "" {
+		endpoint = cfg.BaseURL
+	}
+	model := benchModel
+	if model == "" {
+		model = cfg.Model
 	}
 
-	cfg := bench.RunnerConfig{
-		Endpoint:      benchEndpoint,
-		Model:         benchModel,
+	// The configured key belongs to the configured endpoint; never send it to
+	// another host given with --endpoint.
+	apiKey := ""
+	if endpoint == cfg.BaseURL {
+		apiKey = cfg.APIKey
+	}
+
+	runCfg := bench.RunnerConfig{
+		Endpoint:      endpoint,
+		Model:         model,
 		MaxIterations: benchMaxIter,
-		Yes:           true,
+		APIKey:        apiKey,
+		AllowExec:     benchAllowExec,
 		Shell:         cfg.Shell,
 	}
 
 	ctx := context.Background()
-	report, err := bench.RunAll(ctx, scenarios, cfg)
+	report, err := bench.RunAll(ctx, scenarios, runCfg)
 	if err != nil {
 		return fmt.Errorf("bench run: %w", err)
 	}

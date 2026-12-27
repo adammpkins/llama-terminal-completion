@@ -51,6 +51,11 @@ type Expect struct {
 	// Issues lists the issue types expected to be detected. Empty when no
 	// issues are expected.
 	Issues []IssueType
+
+	// Tolerated lists issue types that neither have to appear nor fail the
+	// run if they do. Use this for issues a live model may legitimately hit
+	// (e.g. truncation of an oversized file) without it being a failure.
+	Tolerated []IssueType
 }
 
 // Scenario is a scripted reliability test for the agent loop.
