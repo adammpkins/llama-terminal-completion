@@ -13,30 +13,48 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// checkpointEmitter wraps an agent Emit func and tracks whether any tool with
-// Risk >= RiskWrite was invoked during the turn. The 'turn' field holds the
-// checkpoint number captured before the turn so it can be discarded if the turn
-// was non-mutating.
+// checkpointEmitter wraps an agent Emit func and takes the working-tree
+// snapshot lazily: once per turn, just before the first tool with
+// Risk >= RiskWrite is announced. Read-only turns leave no snapshot behind.
 type checkpointEmitter struct {
 	inner    func(agent.Event)
 	registry *tools.Registry
-	mutated  bool
-	turn     int
+	mgr      *checkpoint.Manager
+	captured bool // a Capture was attempted this turn (never retried)
 }
 
-// emit wraps the original Emit callback, inspecting tool-requested events to
-// detect mutating tool calls.
+// newCheckpointEmitter builds an emitter that snapshots the working tree
+// before the first mutating tool of a turn. inner and mgr may be nil, in
+// which case checkpointing is skipped.
+func newCheckpointEmitter(inner func(agent.Event), registry *tools.Registry, mgr *checkpoint.Manager) *checkpointEmitter {
+	return &checkpointEmitter{inner: inner, registry: registry, mgr: mgr}
+}
+
+// emit forwards an event to inner. When the event announces a registered tool
+// with Risk >= RiskWrite and no capture was attempted in this turn yet, it
+// takes the snapshot first. The agent emits EventToolRequested synchronously
+// before it asks for confirmation and before it runs the tool, so the
+// snapshot always holds the state before the change. Capture failures are
+// ignored and never retried within the same turn.
 func (e *checkpointEmitter) emit(ev agent.Event) {
-	if ev.Kind == agent.EventToolRequested {
-		if tool, ok := e.registry.Get(ev.Tool); ok {
-			if tool.Risk() >= tools.RiskWrite {
-				e.mutated = true
-			}
+	if ev.Kind == agent.EventToolRequested && !e.captured && e.mgr != nil && e.registry != nil {
+		if tool, ok := e.registry.Get(ev.Tool); ok && tool.Risk() >= tools.RiskWrite {
+			e.captured = true
+			_, _ = e.mgr.Capture()
 		}
 	}
 	if e.inner != nil {
 		e.inner(ev)
 	}
+}
+
+// finish prunes old checkpoints if one was captured this turn. Safe with a
+// nil receiver or a nil manager.
+func (e *checkpointEmitter) finish() {
+	if e == nil || e.mgr == nil || !e.captured {
+		return
+	}
+	_ = e.mgr.Prune(checkpoint.MaxRetention)
 }
 
 // printUndoList renders the checkpoint list to a writer (for the /undo REPL command).
@@ -79,39 +97,6 @@ func newCheckpointManager() (*checkpoint.Manager, error) {
 	return checkpoint.NewManager(cwd, sessionIDForCheckpoints()), nil
 }
 
-// capturePreTurn captures a checkpoint before the turn starts. It returns the
-// turn number and a nil error if a checkpoint was created, or 0 and a nil error
-// if checkpointing is disabled (e.g. capture failed because the directory is
-// not writable). The caller wraps the Emit callback and calls maybeKeep after.
-func capturePreTurn(reg *tools.Registry, emit func(agent.Event)) (*checkpointEmitter, *checkpoint.Manager, error) {
-	mgr, err := newCheckpointManager()
-	if err != nil {
-		// Can't create manager — return a no-op tracker so callers can proceed.
-		return &checkpointEmitter{inner: emit, registry: reg, turn: 0}, nil, nil
-	}
-	cp, cerr := mgr.Capture()
-	if cerr != nil || cp == nil {
-		// Checkpointing is best-effort — don't block the agent if it fails.
-		return &checkpointEmitter{inner: emit, registry: reg, turn: 0}, mgr, nil
-	}
-	tr := &checkpointEmitter{inner: emit, registry: reg, turn: cp.Turn}
-	return tr, mgr, nil
-}
-
-// maybeKeep decides after a turn whether to keep or discard the pre-turn
-// checkpoint. It prunes to MaxRetention if the turn was mutating, or deletes
-// the checkpoint if not.
-func maybeKeep(tr *checkpointEmitter, mgr *checkpoint.Manager) {
-	if tr == nil || tr.turn == 0 {
-		return
-	}
-	if tr.mutated {
-		_ = mgr.Prune(checkpoint.MaxRetention)
-		return
-	}
-	_ = mgr.Delete(tr.turn)
-}
-
 // ---------------------------------------------------------------------------
 // lt undo command
 // ---------------------------------------------------------------------------
@@ -119,8 +104,10 @@ func maybeKeep(tr *checkpointEmitter, mgr *checkpoint.Manager) {
 var undoCmd = &cobra.Command{
 	Use:   "undo",
 	Short: "List and restore working-tree checkpoints (undo)",
-	Long: `List and restore checkpoints captured by agentic turns. Each mutating
-turn is automatically snapshotted so you can undo back to before it.
+	Long: `List and restore checkpoints captured by agentic turns. A checkpoint is
+taken just before the first change of a turn, so you can undo back to the
+state before that turn's edits. Turns that change nothing leave no
+checkpoint behind.
 
 Examples:
   lt undo                # List available checkpoints
@@ -132,8 +119,19 @@ Examples:
 var undoRestoreCmd = &cobra.Command{
 	Use:   "restore <turn|last>",
 	Short: "Restore the working tree to a checkpoint",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runUndoRestore,
+	Long: `Restore the working tree to a checkpoint.
+
+What happens:
+  - Files changed since the checkpoint are put back to their saved state.
+  - Files created after the checkpoint are deleted.
+  - Git history, branches and staged changes are not touched.
+  - Ignored files and folders (node_modules, build output, ...) are not
+    saved or restored.
+
+Your current state is saved first, so a restore can be undone with
+'lt undo restore <N>', where N is printed after the restore.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runUndoRestore,
 }
 
 func init() {
@@ -164,7 +162,9 @@ func runUndoList(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// runUndoRestore restores a checkpoint by turn number or "last".
+// runUndoRestore restores a checkpoint by turn number or "last". It saves the
+// current state as a new checkpoint first, so the restore itself can be
+// undone with 'lt undo restore <N>'.
 func runUndoRestore(cmd *cobra.Command, args []string) error {
 	mgr, err := newCheckpointManager()
 	if err != nil {
@@ -191,11 +191,32 @@ func runUndoRestore(cmd *cobra.Command, args []string) error {
 		target = n
 	}
 
-	fmt.Printf("Restoring to turn %d (backend: %s)...\n", target, cps[0].Backend)
+	// Resolve the target before writing anything.
+	var backend checkpoint.Backend
+	found := false
+	for _, c := range cps {
+		if c.Turn == target {
+			backend = c.Backend
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("no checkpoint found for turn %d", target)
+	}
+
+	// Save the current state first so this restore can be undone.
+	saved, err := mgr.Capture()
+	if err != nil {
+		return fmt.Errorf("save current state: %w", err)
+	}
+
+	fmt.Printf("Restoring to turn %d (backend: %s)...\n", target, backend)
 	if err := mgr.Restore(target); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
 	fmt.Println("✓ Working tree restored to checkpoint.")
+	fmt.Printf("To undo this restore: lt undo restore %d\n", saved.Turn)
 	return nil
 }
 
