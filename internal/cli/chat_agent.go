@@ -66,11 +66,9 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	base := agentSystemPrompt()
 
-	// The system prompt (with the repo map) is built when the first message
-	// is sent, with that message as the task focus; /clear starts over. A
-	// resumed conversation keeps the system message it was started with.
-	messages := []client.ChatMessage{}
-	sysReady := false
+	// The first message of a run, or after /clear, carries the repository map.
+	messages := []client.ChatMessage{{Role: "system", Content: base}}
+	mapReady := false
 
 	// Resume from a named session if --session was given.
 	if sessionName != "" {
@@ -85,7 +83,6 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			}
 			if len(sess.Messages) > 0 {
 				messages = ensureSystemMessage(base, sess.Messages)
-				sysReady = true
 			}
 		}
 		// Persist the session when the loop exits.
@@ -130,9 +127,9 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			_, _ = fmt.Fprintln(output, "\nGoodbye! 👋")
 			return nil
 		case input == "/clear":
-			messages = nil
+			messages = []client.ChatMessage{{Role: "system", Content: base}}
 			havePlan = false
-			sysReady = false
+			mapReady = false
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
 			send = false
 		case input == "/tools":
@@ -166,7 +163,6 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 					break
 				}
 				// End plan mode and carry the plan out.
-				havePlan = false
 				planMode = false
 				rt.setPlanMode(a, false)
 				input = planRunPrompt
@@ -185,11 +181,6 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			input = expanded
 		}
 
-		if !sysReady {
-			messages = append([]client.ChatMessage{{Role: "system", Content: rt.systemPrompt(ctx, base, input)}}, messages...)
-			sysReady = true
-		}
-
 		sent := input
 		if planMode {
 			sent = planModePrompt + "\n" + input
@@ -203,7 +194,11 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 		messages = append(messages, client.ChatMessage{Role: "user", Content: sent})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
-		updated, out, rerr := a.RunTurn(context.Background(), messages)
+		history := messages
+		if !mapReady {
+			history = rt.withRepoMap(ctx, messages)
+		}
+		updated, out, rerr := a.RunTurn(ctx, history)
 		tr.finish()
 		if rerr != nil {
 			// Structured agent failures are rendered in-band by the printer
@@ -216,6 +211,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			// history rather than dropping the turn.
 			if fe != nil && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(out) != "" {
 				messages = updated
+				mapReady = true
 				_, _ = fmt.Fprintln(output)
 				continue
 			}
@@ -225,13 +221,13 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			continue
 		}
 		messages = updated
+		mapReady = true
 		if planMode {
-			notice, serr := savePlan(rawInput, out)
-			if serr != nil {
-				notice = "Could not save it: " + serr.Error()
-			}
-			havePlan = strings.TrimSpace(out) != ""
-			_, _ = fmt.Fprintln(output, notice+"\nOr continue here with /plan run")
+			var notice string
+			notice, havePlan = planTurnNotice(rawInput, out)
+			_, _ = fmt.Fprintln(output, notice)
+		} else if rawInput == planRunPrompt {
+			havePlan = false // carried out; a failed run can be repeated
 		}
 		_, _ = fmt.Fprintln(output) // blank line between turns (EventDone already added one)
 	}

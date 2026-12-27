@@ -73,6 +73,9 @@ func TestTUIPlanMode(t *testing.T) {
 		if !strings.Contains(strings.ToLower(m.View()), "plan mode") {
 			t.Errorf("the screen must show plan mode:\n%s", m.View())
 		}
+		if m.textarea.Value() != "" {
+			t.Error("/plan must leave an empty input box")
+		}
 		m = say(t, m, "add a flag")
 		m = say(t, m, "/plan run")
 		if strings.Contains(strings.ToLower(m.View()), "plan mode") {
@@ -146,5 +149,29 @@ func TestTUIFooterCountsTokens(t *testing.T) {
 	}
 	if !strings.Contains(m.View(), "13,000 tokens") {
 		t.Errorf("the status line must show the session's 13,000 tokens:\n%s", m.View())
+	}
+}
+
+func TestTUIQuitMidTurnSavesOnlyAnsweredQuestions(t *testing.T) {
+	agentSandbox(t, answer("FIRST"), answer("late"))
+	sessionName = "cut"
+	t.Cleanup(func() { sessionName = "" })
+	driveTUI(t, func(m agentChatModel) agentChatModel {
+		m = say(t, m, "one")
+		m.textarea.SetValue("two")
+		mi, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m = mi.(agentChatModel)
+		for { // let the worker finish, but quit before the screen hears of it
+			if _, done := waitForAgentMsg(m.events)().(agentTurnDoneMsg); done {
+				return m
+			}
+		}
+	})
+	sess, err := loadSessionFull("cut")
+	if err != nil || sess == nil {
+		t.Fatalf("session %v, %v", sess, err)
+	}
+	if last := sess.Messages[len(sess.Messages)-1]; last.Role != "assistant" || last.Content != "FIRST" {
+		t.Errorf("last saved message = %+v", last)
 	}
 }

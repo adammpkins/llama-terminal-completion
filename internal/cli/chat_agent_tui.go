@@ -36,10 +36,7 @@ type agentConfirmMsg struct{ action, detail string }
 type agentTurnDoneMsg struct {
 	messages []client.ChatMessage
 	final    string
-	// sys is the system message built for this turn (first turn only), so a
-	// failed first turn can keep it in the history.
-	sys client.ChatMessage
-	err error
+	err      error
 }
 
 // runTUIProgramFunc runs the Bubble Tea program. Tests swap in a scripted
@@ -72,13 +69,9 @@ type agentChatModel struct {
 	toolCount int
 	todos     []todoRow // last accepted task list from todo_write
 
-	// baseSys is the system prompt without the repository map. The map is
-	// added when the first message is sent, with that message as the task;
-	// sysReady stays false until that turn has started, so the prompt is
-	// built exactly once. A resumed session already carries its system
-	// message and starts with sysReady true.
-	baseSys  string
-	sysReady bool
+	// mapReady is set once a turn of this run has succeeded; until then a turn
+	// adds or refreshes the repository map.
+	mapReady bool
 
 	// Plan mode: read-only tools while on. havePlan marks that a planning
 	// answer arrived in this chat, so /plan run can carry it out.
@@ -159,6 +152,7 @@ func (m *agentChatModel) handleUndo(input string) {
 // bool is false and no turn starts. The status line is the feedback for
 // toggling: it shows "Plan mode" while it is on.
 func (m *agentChatModel) handlePlan(input string) (string, bool) {
+	m.textarea.Reset()
 	rest := strings.TrimSpace(strings.TrimPrefix(input, "/plan"))
 	switch rest {
 	case "":
@@ -173,7 +167,6 @@ func (m *agentChatModel) handlePlan(input string) (string, bool) {
 			return "", false
 		}
 		// End plan mode and carry the plan out.
-		m.havePlan = false
 		m.planMode = false
 		m.rt.setPlanMode(m.ag, false)
 		return planRunPrompt, true
@@ -257,7 +250,7 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.running = true
 			m.turnIsPlan = m.planMode
 			m.pendingTask = input
-			m.startTurn(input)
+			m.startTurn()
 			m.refresh()
 			cmds = append(cmds, m.spinner.Tick)
 			return m, tea.Batch(cmds...)
@@ -279,7 +272,6 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case agentTurnDoneMsg:
 		m.flushStream()
 		m.running = false
-		m.sysReady = true
 		wasPlan := m.turnIsPlan
 		m.turnIsPlan = false
 		if msg.err != nil {
@@ -289,22 +281,20 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// A retries-exhausted fallback produced a real answer: keep it
 				// in history rather than dropping the turn.
 				m.messages = msg.messages
+				m.mapReady = true
 			} else {
 				// Drop the failed user turn so history stays consistent.
 				m.messages = m.messages[:len(m.messages)-1]
-				if msg.sys.Role != "" {
-					m.messages = append([]client.ChatMessage{msg.sys}, m.messages...)
-				}
 			}
 		} else {
 			m.messages = msg.messages
+			m.mapReady = true
 			if wasPlan {
-				notice, serr := savePlan(m.pendingTask, msg.final)
-				if serr != nil {
-					notice = "Could not save it: " + serr.Error()
-				}
-				m.havePlan = strings.TrimSpace(msg.final) != ""
-				m.appendBlock(helpStyle.Render(notice + "\nOr continue here with /plan run"))
+				var notice string
+				notice, m.havePlan = planTurnNotice(m.pendingTask, msg.final)
+				m.appendBlock(helpStyle.Render(notice))
+			} else if m.pendingTask == planRunPrompt {
+				m.havePlan = false // carried out; a failed run can be repeated
 			}
 		}
 		// The turn's checkpoint emitter pruned to retention when it finished
@@ -344,10 +334,10 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // startTurn launches the agent for the current message history in a goroutine.
 // It does not issue a new waitForAgentMsg — exactly one is already outstanding.
-func (m *agentChatModel) startTurn(task string) {
+func (m *agentChatModel) startTurn() {
 	history := make([]client.ChatMessage, len(m.messages))
 	copy(history, m.messages)
-	needSys := !m.sysReady && m.rt != nil
+	needMap := !m.mapReady && m.rt != nil
 
 	// Wrap the model's original Emit with a fresh checkpoint emitter for this
 	// turn (never wrap a wrapper). It snapshots lazily, just before the first
@@ -365,16 +355,14 @@ func (m *agentChatModel) startTurn(task string) {
 	m.ag.Emit = tr.emit
 
 	go func() {
-		var sys client.ChatMessage
-		if needSys {
-			// Building the repository map can take up to 3 seconds; do it
-			// here, in the worker, so the screen never freezes.
-			sys = client.ChatMessage{Role: "system", Content: m.rt.systemPrompt(context.Background(), m.baseSys, task)}
-			history = append([]client.ChatMessage{sys}, history...)
+		if needMap {
+			// Building the map can take up to 3 seconds; do it here, in the
+			// worker, so the screen never freezes.
+			history = m.rt.withRepoMap(context.Background(), history)
 		}
 		updated, final, err := m.ag.RunTurn(context.Background(), history)
 		tr.finish()
-		m.events <- agentTurnDoneMsg{messages: updated, final: final, sys: sys, err: err}
+		m.events <- agentTurnDoneMsg{messages: updated, final: final, err: err}
 	}()
 }
 
@@ -588,8 +576,7 @@ func runAgenticChatTUI() error {
 
 	// Load session history if --session was given. A resumed conversation
 	// keeps the system message it was started with.
-	var initialMessages []client.ChatMessage
-	sysReady := false
+	initialMessages := []client.ChatMessage{{Role: "system", Content: base}}
 	if sessionName != "" {
 		sess, lerr := loadSessionFull(sessionName)
 		if lerr != nil {
@@ -601,7 +588,6 @@ func runAgenticChatTUI() error {
 			}
 			if len(sess.Messages) > 0 {
 				initialMessages = ensureSystemMessage(base, sess.Messages)
-				sysReady = true
 			}
 		}
 	}
@@ -637,8 +623,6 @@ func runAgenticChatTUI() error {
 		rt:       rt,
 		model:    cfg.Model,
 		messages: initialMessages,
-		baseSys:  base,
-		sysReady: sysReady,
 		events:   events,
 		decision: decision,
 		textarea: ta,
@@ -653,7 +637,7 @@ func runAgenticChatTUI() error {
 		case "system":
 			continue
 		case "user":
-			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(msg.Content))
+			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(visibleText(msg.Content)))
 		case "assistant":
 			if strings.TrimSpace(msg.Content) == "" {
 				continue // tool-call-only replies have no text to show
@@ -663,11 +647,13 @@ func runAgenticChatTUI() error {
 	}
 
 	final, perr := runTUIProgramFunc(m)
-	fm := final.(agentChatModel)
 
-	// Persist session state on exit. A turn in flight is not in fm.messages
-	// yet, so quitting mid-turn saves the messages from before that turn.
-	if sessionName != "" {
+	// Persist session state on exit.
+	if fm, ok := final.(agentChatModel); ok && sessionName != "" {
+		if fm.running {
+			// Quit in the middle of a turn: its question has no answer yet.
+			fm.messages = fm.messages[:len(fm.messages)-1]
+		}
 		if serr := saveSession(sessionName, cfg.Model, fm.messages); serr != nil {
 			return serr
 		}

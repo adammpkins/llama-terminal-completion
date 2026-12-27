@@ -185,7 +185,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 
 	prompt := "Summarize the following conversation segment in at most 400 words. Preserve the user's goal, decisions made, files changed, commands run and their results, and what is left to do.\n\n"
 	if hoist {
-		prompt += "The current task (kept verbatim in the conversation, not part of this segment):\n" + truncateTo(messages[keptUser].Content, 4000) + "\n\n"
+		prompt += "The current task (kept verbatim in the conversation, not part of this segment):\n" + cutMiddle(messages[keptUser].Content, 4000) + "\n\n"
 	}
 	prompt += "Segment:\n" + transcriptStr
 
@@ -268,7 +268,12 @@ func appendTranscript(b *strings.Builder, m client.ChatMessage) {
 		_, _ = fmt.Fprintf(b, "tool_result(%s): %s\n", m.Name, truncateTo(m.Content, 2000))
 		return
 	}
-	_, _ = fmt.Fprintf(b, "%s: %s\n", m.Role, truncateTo(m.Content, 2000))
+	text := truncateTo(m.Content, 2000)
+	if m.Role == "user" {
+		// Context such as a repository map comes first, the request last.
+		text = cutMiddle(m.Content, 2000)
+	}
+	_, _ = fmt.Fprintf(b, "%s: %s\n", m.Role, text)
 	for _, tc := range m.ToolCalls {
 		_, _ = fmt.Fprintf(b, "%s -> tool_call %s(%s)\n", m.Role, tc.Function.Name, truncateTo(tc.Function.Arguments, 2000))
 	}

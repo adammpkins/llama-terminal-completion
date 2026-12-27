@@ -139,24 +139,62 @@ func (rt *agentRuntime) setPlanMode(a *agent.Agent, on bool) {
 	}
 }
 
-// systemPrompt returns the conversation's system prompt: base plus, when
-// cfg.RepoMap is on, a snapshot map of the repository. It is built once when
-// a conversation starts so the server's prompt cache stays valid; any failure
-// or timeout leaves base unchanged.
-func (rt *agentRuntime) systemPrompt(ctx context.Context, base, task string) string {
-	if !cfg.RepoMap {
-		return base
+// The repository map travels at the head of a user message, between these
+// markers, so it can be refreshed in place and left out of what people see.
+const (
+	repoMapOpen  = "<repository_map>\nA snapshot of the most used definitions in this repository; use the tools for details.\n"
+	repoMapClose = "\n</repository_map>\n\n"
+)
+
+// splitRepoMap separates a message into its repository map block (empty when
+// it has none) and what was asked.
+func splitRepoMap(content string) (block, rest string) {
+	if strings.HasPrefix(content, repoMapOpen) {
+		if i := strings.Index(content, repoMapClose); i >= 0 {
+			i += len(repoMapClose)
+			return content[:i], content[i:]
+		}
+	}
+	return "", content
+}
+
+// visibleText is what the user typed: a message without the repository map
+// and the plan mode instructions sent along with it.
+func visibleText(content string) string {
+	_, rest := splitRepoMap(content)
+	return strings.TrimPrefix(rest, planModePrompt+"\n")
+}
+
+// withRepoMap returns messages with a repository map in them, for the first
+// turn of a run. A map the conversation already has is rebuilt in place, and
+// thus only changes (and only then costs the server its prompt cache) when the
+// repository did; otherwise the newest message, which must be the user's, gets
+// one. A separate message would put two user messages in a row, which some
+// models refuse. Any failure or timeout leaves messages as they are.
+func (rt *agentRuntime) withRepoMap(ctx context.Context, messages []client.ChatMessage) []client.ChatMessage {
+	if !cfg.RepoMap || len(messages) == 0 {
+		return messages
 	}
 	if rt.window > 0 && rt.window < 8192 {
-		return base // a map this small would cost more than it is worth
+		return messages // a map this small would cost more than it is worth
+	}
+	at := len(messages) - 1
+	for i, m := range messages {
+		if block, _ := splitRepoMap(m.Content); m.Role == "user" && block != "" {
+			at = i
+			break
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, mapBudget)
 	defer cancel()
-	m, ok := rt.repoMap(ctx, task)
+	m, ok := rt.repoMap(ctx, visibleText(messages[at].Content))
 	if !ok {
-		return base
+		return messages
 	}
-	return base + "\n\n# Repository map\nA snapshot taken at the start of this conversation, listing the most used definitions; use the tools for details.\n" + m
+	out := append([]client.ChatMessage(nil), messages...)
+	_, rest := splitRepoMap(out[at].Content)
+	out[at].Content = repoMapOpen + strings.TrimSpace(m) + repoMapClose + rest
+	return out
 }
 
 // repoMap builds the repository map for the working directory. It only runs

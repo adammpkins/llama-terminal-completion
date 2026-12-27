@@ -116,13 +116,13 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			return lerr
 		}
 		if len(prior) == 0 {
-			prior = []client.ChatMessage{{Role: "system", Content: rt.systemPrompt(ctx, base, task)}}
+			prior = []client.ChatMessage{{Role: "system", Content: base}}
 		} else if agentPlan {
 			// A resumed session keeps the system message it was started with.
 			task = planModePrompt + "\n" + task
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
-		updated, out, rerr := a.RunTurn(ctx, prior)
+		updated, out, rerr := a.RunTurn(ctx, rt.withRepoMap(ctx, prior))
 		tr.finish()
 		if rerr != nil {
 			return rerr
@@ -132,8 +132,9 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			printWarning("Could not save session: %v", serr)
 		}
 	} else {
-		a.SystemPrompt = rt.systemPrompt(ctx, base, task)
-		out, rerr := a.Run(ctx, task)
+		a.SystemPrompt = base
+		first := rt.withRepoMap(ctx, []client.ChatMessage{{Role: "user", Content: task}})
+		out, rerr := a.Run(ctx, first[0].Content)
 		tr.finish()
 		if rerr != nil {
 			return rerr
