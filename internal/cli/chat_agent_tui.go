@@ -10,7 +10,6 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
-	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -57,11 +56,11 @@ type agentChatModel struct {
 	toolCount int
 	todos     []todoRow // last accepted task list from todo_write
 
-	// Checkpoint tracking: each turn is pre-snapshotted; non-mutating turns
-	// are discarded after completion.
-	cpMgr   *checkpoint.Manager
-	cpTurn  int
-	turnMut bool
+	// Checkpointing: each turn's emitter snapshots lazily, just before the
+	// turn's first mutating tool. baseEmit keeps the model's original Emit so
+	// every turn wraps it fresh instead of wrapping a wrapper.
+	cpMgr    *checkpoint.Manager
+	baseEmit func(agent.Event)
 
 	events   chan tea.Msg
 	decision chan bool
@@ -207,16 +206,8 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.messages = msg.messages
 		}
-		// Checkpoint post-turn: keep if mutating (and prune to retention),
-		// delete the pre-turn snapshot if the turn was non-mutating.
-		if m.cpMgr != nil && m.cpTurn > 0 {
-			if m.turnMut {
-				_ = m.cpMgr.Prune(checkpoint.MaxRetention)
-			} else {
-				_ = m.cpMgr.Delete(m.cpTurn)
-			}
-			m.cpTurn = 0
-		}
+		// The turn's checkpoint emitter pruned to retention when it finished
+		// in the worker goroutine; nothing to do here.
 		m.refresh()
 		return m, waitForAgentMsg(m.events)
 
@@ -256,18 +247,18 @@ func (m *agentChatModel) startTurn() {
 	history := make([]client.ChatMessage, len(m.messages))
 	copy(history, m.messages)
 
-	// Pre-turn checkpoint (best-effort). turnMut tracks whether any mutating
-	// tool was invoked; maybeKeep decides after the turn completes.
-	m.turnMut = false
-	m.cpTurn = 0
-	if m.cpMgr != nil {
-		if cp, _ := m.cpMgr.Capture(); cp != nil {
-			m.cpTurn = cp.Turn
-		}
+	// Wrap the model's original Emit with a fresh checkpoint emitter for this
+	// turn (never wrap a wrapper). It snapshots lazily, just before the first
+	// mutating tool, so the worker's Emit calls flow through it.
+	if m.baseEmit == nil {
+		m.baseEmit = m.ag.Emit
 	}
+	tr := newCheckpointEmitter(m.baseEmit, m.ag.Registry, m.cpMgr)
+	m.ag.Emit = tr.emit
 
 	go func() {
 		updated, _, err := m.ag.RunTurn(context.Background(), history)
+		tr.finish()
 		m.events <- agentTurnDoneMsg{messages: updated, err: err}
 	}()
 }
@@ -286,12 +277,6 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 		m.flushStream()
 		m.toolCount++
 		m.appendBlock(toolLineStyle.Render(fmt.Sprintf("→ %s %s", e.Tool, e.Args)))
-		// Track mutation for checkpoint management.
-		if m.cpMgr != nil && m.cpTurn > 0 {
-			if tool, ok := m.ag.Registry.Get(e.Tool); ok && tool.Risk() >= tools.RiskWrite {
-				m.turnMut = true
-			}
-		}
 	case agent.EventToolResult:
 		if e.Declined {
 			m.appendBlock(helpStyle.Render("  (declined)"))
