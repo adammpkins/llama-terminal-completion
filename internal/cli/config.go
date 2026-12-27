@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -38,7 +39,7 @@ var configShowCmd = &cobra.Command{
 		fmt.Printf("  Temperature:  %.1f\n", cfg.Temperature)
 		fmt.Printf("  Streaming:    %t\n", cfg.Stream)
 		fmt.Printf("  Confirm Cmds: %t\n", cfg.ConfirmCommands)
-		fmt.Printf("  Shell:        %s\n", cfg.Shell)
+		fmt.Printf("  Shell:        %s\n", shellrun.ResolveShell(cfg.Shell))
 		fmt.Println()
 		return nil
 	},
@@ -101,7 +102,7 @@ temperature: 0.7
 # Behavior
 stream: true
 confirm_commands: true
-shell: /bin/zsh
+# shell: /bin/bash  # default: $SHELL, else sh; on Windows Git Bash, else PowerShell
 default_role: ""
 
 # Structured output: auto | native | prompt
