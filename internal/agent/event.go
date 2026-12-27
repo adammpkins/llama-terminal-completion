@@ -31,6 +31,10 @@ const (
 type Event struct {
 	Kind EventKind
 
+	// Agent labels events emitted by a delegated subagent ("subagent"); empty
+	// for the main agent.
+	Agent string
+
 	// Token holds assistant text for EventToken.
 	Token string
 
