@@ -110,6 +110,12 @@ structured_output_mode: auto
 # Embedding model used by lt rag
 embedding_model: nomic-embed-text
 
+# Agent (lt agent, lt chat --agent)
+context_window: 0     # tokens the server accepts; 0 = ask the server
+agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the window
+repo_map: true        # show the model a map of the git repository
+subagents: true       # let the model hand side tasks to a subagent
+
 # ─────────────────────────────────────────────────────
 # Provider Examples:
 # ─────────────────────────────────────────────────────
