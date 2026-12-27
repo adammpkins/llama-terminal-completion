@@ -149,7 +149,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if err != nil {
 		// Return any partial report as output alongside the error so the
 		// parent's executeToolCall can surface both.
-		return report, fmt.Errorf("delegate_task failed: %w", err)
+		return truncateReport(report), fmt.Errorf("delegate_task failed: %w", err)
 	}
 	if strings.TrimSpace(report) == "" {
 		return "", errors.New("delegate_task: subagent returned an empty report")
