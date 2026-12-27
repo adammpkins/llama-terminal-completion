@@ -212,23 +212,23 @@ var langSpecs = [langCount]langSpec{
 	}, "\n")},
 }
 
-// langBox lazily builds one language's parser and tagger.
+// langBox is one language's parser and tagger. Neither may be used by two
+// goroutines at once.
 type langBox struct {
-	once   sync.Once
 	parser *ts.Parser
 	tagger *ts.Tagger
 }
 
-var langBoxes [langCount]langBox
+// langPools keeps idle boxes: building one means compiling its query.
+var langPools [langCount]sync.Pool
 
-// ready builds the parser and tagger once. A query that fails to compile
-// leaves the tagger nil, so the language simply yields no tags.
-func (b *langBox) ready(i int) {
-	b.once.Do(func() {
-		spec := &langSpecs[i]
-		b.parser = ts.NewParser(spec.l())
-		b.tagger, _ = ts.NewTagger(spec.l(), spec.q)
-	})
+// newLangBox builds a box. A query that does not compile leaves the tagger
+// nil, so the language simply yields no tags.
+func newLangBox(i int) *langBox {
+	spec := &langSpecs[i]
+	b := &langBox{parser: ts.NewParser(spec.l())}
+	b.tagger, _ = ts.NewTagger(spec.l(), spec.q)
+	return b
 }
 
 // tags parses src and returns its tags. A grammar panic on one odd file
@@ -236,8 +236,7 @@ func (b *langBox) ready(i int) {
 // as having no tags. Files with syntax errors still yield whatever tags
 // were found: a partial tree is tagged directly, and only when parsing
 // fails outright does the lenient strict path re-parse the source.
-func (b *langBox) tags(i int, src []byte) (out []ts.Tag) {
-	b.ready(i)
+func (b *langBox) tags(src []byte) (out []ts.Tag) {
 	if b.tagger == nil || b.parser == nil {
 		return nil
 	}
@@ -256,7 +255,12 @@ func (b *langBox) tags(i int, src []byte) (out []ts.Tag) {
 
 // tagFile extracts the definitions and reference counts of one file.
 func tagFile(i int, src []byte) ([]fileDef, map[string]int) {
-	tags := langBoxes[i].tags(i, src)
+	box, ok := langPools[i].Get().(*langBox)
+	if !ok {
+		box = newLangBox(i)
+	}
+	tags := box.tags(src)
+	langPools[i].Put(box)
 	var defs []ts.Tag
 	refs := map[string]int{}
 	for _, t := range tags {
