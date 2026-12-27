@@ -62,6 +62,17 @@ When the task is complete, stop calling tools and give a short summary of what y
 // or a diff preview). It returns true to proceed.
 type ConfirmFunc func(action, detail string) (bool, error)
 
+// ToolCall describes a single tool invocation as seen by the PreTool and
+// PostTool hooks. Result and Err are populated only for PostTool (after the
+// tool has run); PreTool sees them zero-valued.
+type ToolCall struct {
+	Tool   string
+	Args   json.RawMessage
+	Risk   tools.RiskLevel
+	Result string
+	Err    error
+}
+
 // TaskMetrics aggregates token usage, duration, and cost for a task.
 type TaskMetrics struct {
 	PromptTokens     int
@@ -88,6 +99,16 @@ type Agent struct {
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
 	// If nil, such tools are auto-approved.
 	Confirm ConfirmFunc
+	// PreTool, when non-nil, is called before confirmation and execution of
+	// every tool call. Returning an error blocks the call: the tool does not
+	// run, the model is told not to retry it unchanged, and the call counts
+	// toward the repetition guard.
+	PreTool func(context.Context, ToolCall) error
+	// PostTool, when non-nil, is called after every tool call that executed
+	// (including ones that returned an error). Non-empty return text is
+	// appended to the tool result the model sees, after a blank line. The
+	// emitted EventToolResult keeps the tool's own result.
+	PostTool func(context.Context, ToolCall) string
 	// Emit receives structured events as the turn progresses. The core never
 	// writes to stdout directly — frontends render these. If nil, events are
 	// dropped (headless use).
@@ -292,6 +313,17 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			name := call.Function.Name
 			tool, ok := a.Registry.Get(name)
 			if !ok {
+				if a.Registry.Hidden(name) {
+					// Read-only mode: the tool exists but is hidden. Feed back
+					// an explanation (like a schema violation) instead of
+					// failing terminally.
+					roundFailed = true
+					prepared = append(prepared, preparedCall{
+						call:     call,
+						feedback: fmt.Sprintf("tool %q is not available in read-only mode; describe the change instead of making it", name),
+					})
+					continue
+				}
 				// Terminal: an unregistered tool can never become valid, so no
 				// retry is attempted.
 				a.audit(AuditEntry{
@@ -401,12 +433,15 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 type AuditEntry struct {
 	Tool       string       `json:"tool"`
 	Args       string       `json:"args"`
-	Decision   string       `json:"decision"` // "executed" | "declined" | "error" | "unknown_tool"
+	Decision   string       `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
 	Result     string       `json:"result,omitempty"`
 	Error      string       `json:"error,omitempty"`
 	Usage      client.Usage `json:"usage,omitempty"`
 	DurationMs int64        `json:"duration_ms,omitempty"`
 	Cost       float64      `json:"cost,omitempty"`
+	// Agent labels rows written by a delegated subagent ("subagent"); empty
+	// for the main agent.
+	Agent string `json:"agent,omitempty"`
 }
 
 // executeToolCall confirms (if needed) and executes an already-resolved and
@@ -420,6 +455,19 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 	entry := AuditEntry{Tool: name, Args: call.Function.Arguments}
 
 	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments), RawArgs: args})
+
+	// PreTool hook: may block the call before confirmation or execution.
+	if a.PreTool != nil {
+		hookErr := a.PreTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk()})
+		if hookErr != nil {
+			entry.Decision = "blocked"
+			entry.Error = hookErr.Error()
+			a.audit(entry)
+			a.emit(Event{Kind: EventToolResult, Tool: name, Result: hookErr.Error(), Err: hookErr, RawArgs: args})
+			// executed=true so a repeated identical call trips the guard.
+			return fmt.Sprintf("This call was blocked: %v. Do not retry it unchanged; use another approach.", hookErr), true
+		}
+	}
 
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
 		ok, err := a.Confirm(name, confirmDetail(name, args))
@@ -439,22 +487,37 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 	}
 
 	out, err := tool.Execute(ctx, args)
+	toolOut := out // preserve the tool's own output for the event and audit
+
+	// PostTool hook: runs after the tool executed (success or failure). Its
+	// note is appended to the model-facing result; the event keeps the tool's
+	// own output.
+	if a.PostTool != nil {
+		note := a.PostTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk(), Result: toolOut, Err: err})
+		if note != "" {
+			if toolOut != "" {
+				out = toolOut + "\n\n" + note
+			} else {
+				out = note
+			}
+		}
+	}
+
 	if err != nil {
 		entry.Decision = "error"
 		entry.Error = err.Error()
-		entry.Result = truncateAudit(out)
+		entry.Result = truncateAudit(toolOut)
 		a.audit(entry)
-		a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, Err: err, RawArgs: args})
-		// Include any partial output the tool returned.
+		a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, Err: err, RawArgs: args})
 		if out != "" {
 			return fmt.Sprintf("Error: %v\nOutput:\n%s", err, out), true
 		}
 		return fmt.Sprintf("Error: %v", err), true
 	}
 	entry.Decision = "executed"
-	entry.Result = truncateAudit(out)
+	entry.Result = truncateAudit(toolOut)
 	a.audit(entry)
-	a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, RawArgs: args})
+	a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, RawArgs: args})
 	return out, true
 }
 
