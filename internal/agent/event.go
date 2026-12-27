@@ -23,6 +23,10 @@ const (
 	EventError
 	// EventDone is emitted once when the turn completes, with the final content.
 	EventDone
+	// EventCompacted is emitted once when the agent proactively shrinks the
+	// conversation (shortening old tool output and/or summarizing) before a
+	// request; TokensBefore/TokensAfter carry the estimated prompt size.
+	EventCompacted
 )
 
 // Event is a structured signal emitted by the agent core. Frontends (the plain
@@ -72,4 +76,9 @@ type Event struct {
 	// when the turn ended via the retries-exhausted fallback. Empty for
 	// ordinary events. Frontends render it (e.g. "error [unknown_tool]: ...").
 	Code string
+
+	// TokensBefore and TokensAfter report the estimated prompt size in tokens
+	// around an EventCompacted.
+	TokensBefore int
+	TokensAfter  int
 }
