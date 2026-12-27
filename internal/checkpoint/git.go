@@ -2,34 +2,94 @@ package checkpoint
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// buildTreeIndex creates a temporary index outside the repository that holds
+// the complete current working tree, and returns the repository top level,
+// the absolute path of the temporary index, and a cleanup function that
+// removes the temporary directory. Callers must invoke the cleanup function
+// (typically with defer) before returning.
+//
+// The user's own index is never written: it is only copied into the
+// temporary index (when it exists) so that git add -A sees the same
+// tracked/untracked state. In a fresh repository the user's index does not
+// exist yet, so the temporary index starts out absent and git creates it.
+func buildTreeIndex(root string) (topLevel, indexPath string, cleanup func(), err error) {
+	topLevel, err = execGitFunc(root, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", nil, fmt.Errorf("git rev-parse --show-toplevel: %w", err)
+	}
+	topLevel = strings.TrimSpace(topLevel)
+	tmpDir, err := os.MkdirTemp("", "lt-index-*")
+	if err != nil {
+		return "", "", nil, fmt.Errorf("create temp index dir: %w", err)
+	}
+	cleanup = func() { _ = removeAllFunc(tmpDir) }
+	indexPath = filepath.Join(tmpDir, "index")
+	// Seed the temporary index from the user's index, if it exists. The
+	// path from --git-path may be relative to the directory git ran in.
+	gitIndexPath, err := execGitFunc(root, "rev-parse", "--git-path", "index")
+	if err != nil {
+		cleanup()
+		return "", "", nil, fmt.Errorf("git rev-parse --git-path index: %w", err)
+	}
+	gitIndexPath = strings.TrimSpace(gitIndexPath)
+	if !filepath.IsAbs(gitIndexPath) {
+		gitIndexPath = filepath.Join(root, gitIndexPath)
+	}
+	data, rerr := readFileFunc(gitIndexPath)
+	switch {
+	case rerr == nil:
+		if werr := writeFileFunc(indexPath, data, 0o644); werr != nil {
+			cleanup()
+			return "", "", nil, fmt.Errorf("seed temp index: %w", werr)
+		}
+	case !os.IsNotExist(rerr):
+		cleanup()
+		return "", "", nil, fmt.Errorf("read user index: %w", rerr)
+	}
+	// Stage the complete working tree into the temporary index.
+	if _, err := execGitEnvFunc(topLevel, []string{"GIT_INDEX_FILE=" + indexPath}, "add", "-A"); err != nil {
+		cleanup()
+		return "", "", nil, fmt.Errorf("git add -A: %w", err)
+	}
+	return topLevel, indexPath, cleanup, nil
+}
+
 // captureGit creates a shadow-ref commit capturing the full working tree.
-// It stages all changes, writes a tree object, commits it, and stores the
-// commit hash in refs/lt/checkpoints/<session>/turn-<n>.
+// All index work happens in a temporary index outside the repository, so the
+// user's HEAD, branches, and index are never touched. The commit is stored
+// in refs/lt/checkpoints/<session>/turn-<n>.
 func (m *Manager) captureGit(turn int, ts time.Time) (string, error) {
 	root := m.Root
 	if root == "" {
 		root = "."
 	}
-	// Stage everything so the tree reflects the current working state.
-	if _, err := execGitFunc(root, "add", "-A"); err != nil {
-		return "", fmt.Errorf("git add -A: %w", err)
+	topLevel, indexPath, cleanup, err := buildTreeIndex(root)
+	if err != nil {
+		return "", err
 	}
-	// Write a tree object from the current index.
-	treeHash, err := execGitFunc(root, "write-tree")
+	defer cleanup()
+	env := []string{"GIT_INDEX_FILE=" + indexPath}
+	// Write a tree object from the temporary index.
+	treeHash, err := execGitEnvFunc(topLevel, env, "write-tree")
 	if err != nil {
 		return "", fmt.Errorf("git write-tree: %w", err)
 	}
 	if strings.TrimSpace(treeHash) == "" {
 		return "", fmt.Errorf("git write-tree returned empty")
 	}
-	// Commit the tree so we can restore it later.
+	// Commit the tree so we can restore it later. The explicit identity
+	// keeps captures working for users without a configured git identity.
 	commitMsg := fmt.Sprintf("lt checkpoint: session=%s turn=%d", m.SessionID, turn)
-	commitHash, err := execGitFunc(root, "commit-tree", treeHash, "-m", commitMsg)
+	commitHash, err := execGitEnvFunc(topLevel, env,
+		"-c", "user.name=lt", "-c", "user.email=lt@localhost",
+		"commit-tree", treeHash, "-m", commitMsg)
 	if err != nil {
 		return "", fmt.Errorf("git commit-tree: %w", err)
 	}
@@ -45,23 +105,26 @@ func (m *Manager) captureGit(turn int, ts time.Time) (string, error) {
 	return commitHash, nil
 }
 
-// restoreGit checks out the tree recorded by a shadow-ref commit, handling
-// modified, new, and deleted files. It resets the working tree + index and
-// then removes any untracked files that weren't part of the checkpoint.
+// restoreGit brings the working tree back to the tree recorded by a
+// shadow-ref commit. All index work happens in a temporary index that first
+// mirrors the current working tree, so git read-tree --reset -u rewrites
+// changed files, re-creates deleted ones, and removes only files that were
+// captured and are absent from the checkpoint. The user's HEAD, branches,
+// and index are never touched, and ignored files are left alone.
 func (m *Manager) restoreGit(commitHash string) error {
 	root := m.Root
 	if root == "" {
 		root = "."
 	}
 	commitHash = strings.TrimSpace(commitHash)
-	// reset --hard brings the working tree and index back to the commit,
-	// restoring modified and deleted tracked files.
-	if _, err := execGitFunc(root, "reset", "--hard", commitHash); err != nil {
-		return fmt.Errorf("git reset --hard: %w", err)
+	topLevel, indexPath, cleanup, err := buildTreeIndex(root)
+	if err != nil {
+		return err
 	}
-	// Remove untracked files (new files created after the checkpoint).
-	if _, err := execGitFunc(root, "clean", "-fd"); err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+	defer cleanup()
+	if _, err := execGitEnvFunc(topLevel, []string{"GIT_INDEX_FILE=" + indexPath},
+		"read-tree", "--reset", "-u", commitHash); err != nil {
+		return fmt.Errorf("git read-tree: %w", err)
 	}
 	return nil
 }
