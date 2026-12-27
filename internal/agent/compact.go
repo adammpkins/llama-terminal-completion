@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -44,38 +46,79 @@ func newestRoundStart(messages []client.ChatMessage) int {
 }
 
 // compactOnce proactively shrinks messages so the next request fits the known
-// context window. est is the caller's estimate of messages, already over the
-// limit. It first shortens oversized tool results oldest-first, then
-// summarizes the middle if that is not enough; if the summary fails it keeps
-// whatever the shortening achieved. It emits one EventCompacted for the whole
-// step when the result is smaller and returns it.
-func (a *Agent) compactOnce(ctx context.Context, messages []client.ChatMessage, defs []client.Tool, est int) ([]client.ChatMessage, bool) {
+// context window. In this order, stopping when it is enough: shorten old tool
+// results, shorten the newest ones too (a single huge file must not end the
+// run), summarize the middle. If the summary fails it keeps what shortening
+// achieved. It emits one EventCompacted when the result is smaller.
+func (a *Agent) compactOnce(ctx context.Context, messages []client.ChatMessage, defs []client.Tool) ([]client.ChatMessage, bool) {
 	limit := a.compactLimit()
-	before := est
+	before := a.estimate(messages, defs)
+	fits := func(m []client.ChatMessage, max int) bool { return a.estimate(m, defs) <= max }
 
-	// Shorten on a copy: the caller's history must stay untouched.
-	shortened := make([]client.ChatMessage, len(messages))
-	copy(shortened, messages)
-	protected := newestRoundStart(messages)
-	estAfter := est
-	for i := 0; i < protected && estAfter > limit; i++ {
-		if shortened[i].Role != "tool" || len(shortened[i].Content) <= 2000 {
-			continue
-		}
-		shortened[i].Content = trimMiddle(shortened[i].Content, 1000, 500)
-		estAfter = estimatePromptTokens(shortened, defs)
+	// Go some way below the limit, or the next round would be over it again
+	// and every round would invalidate the server's prompt cache.
+	out := shortenResults(messages, 0, newestRoundStart(messages), 1500, func(m []client.ChatMessage) bool { return fits(m, limit*2/3) })
+	if !fits(out, limit) {
+		out = shortenNewestRound(out, limit*4/2)
 	}
-	if estAfter > limit {
-		if compacted, ok := a.compactHistory(ctx, shortened); ok {
-			shortened = compacted
-			estAfter = estimatePromptTokens(compacted, defs)
+	if !fits(out, limit) {
+		if compacted, ok := a.compactHistory(ctx, out); ok {
+			out = compacted
 		}
 	}
-	if estAfter >= before {
+	after := a.estimate(out, defs)
+	if after >= before {
 		return messages, false
 	}
-	a.emit(Event{Kind: EventCompacted, TokensBefore: before, TokensAfter: estAfter})
-	return shortened, true
+	a.emit(Event{Kind: EventCompacted, TokensBefore: before, TokensAfter: after})
+	return out, true
+}
+
+// compactAfterOverflow shrinks messages after the server refused or cut the
+// prompt. The estimate said it would fit, so it is not consulted: every long
+// tool result is shortened and the middle summarized.
+func (a *Agent) compactAfterOverflow(ctx context.Context, messages []client.ChatMessage, defs []client.Tool) ([]client.ChatMessage, bool) {
+	before := a.estimate(messages, defs)
+	never := func([]client.ChatMessage) bool { return false }
+	out := shortenResults(messages, 0, newestRoundStart(messages), 1500, never)
+	out = shortenNewestRound(out, 12000)
+	if compacted, ok := a.compactHistory(ctx, out); ok {
+		out = compacted
+	} else if a.estimate(out, defs) >= before {
+		return messages, false
+	}
+	a.emit(Event{Kind: EventCompacted, TokensBefore: before, TokensAfter: a.estimate(out, defs)})
+	return out, true
+}
+
+// shortenResults returns a copy of messages in which the tool results between
+// from and to are cut to about keep bytes, oldest first, until enough says so.
+// The caller's messages are never changed.
+func shortenResults(messages []client.ChatMessage, from, to, keep int, enough func([]client.ChatMessage) bool) []client.ChatMessage {
+	out := append([]client.ChatMessage(nil), messages...)
+	for i := from; i < to && !enough(out); i++ {
+		// The margin leaves already shortened results alone.
+		if out[i].Role == "tool" && len(out[i].Content) > keep+500 {
+			out[i].Content = trimMiddle(out[i].Content, keep*2/3, keep/3)
+		}
+	}
+	return out
+}
+
+// shortenNewestRound cuts the results of the newest round so that together
+// they take about budget bytes at most, but keeps 1500 bytes of each.
+func shortenNewestRound(messages []client.ChatMessage, budget int) []client.ChatMessage {
+	from, n := newestRoundStart(messages), 0
+	for _, m := range messages[from:] {
+		if m.Role == "tool" {
+			n++
+		}
+	}
+	if n == 0 {
+		return messages
+	}
+	keep := max(budget/n, 1500)
+	return shortenResults(messages, from, len(messages), keep, func([]client.ChatMessage) bool { return false })
 }
 
 // compactHistory summarizes the middle of the conversation so the loop can
@@ -98,7 +141,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 	// The newest real user message must survive verbatim.
 	keptUser := -1
 	for i := len(messages) - 1; i >= head; i-- {
-		if messages[i].Role == "user" && !strings.HasPrefix(messages[i].Content, summaryPrefix) {
+		if messages[i].Role == "user" && messages[i].Content != continueNudge && !strings.HasPrefix(messages[i].Content, summaryPrefix) {
 			keptUser = i
 			break
 		}
@@ -142,7 +185,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 
 	prompt := "Summarize the following conversation segment in at most 400 words. Preserve the user's goal, decisions made, files changed, commands run and their results, and what is left to do.\n\n"
 	if hoist {
-		prompt += "The current task (kept verbatim in the conversation, not part of this segment):\n" + messages[keptUser].Content + "\n\n"
+		prompt += "The current task (kept verbatim in the conversation, not part of this segment):\n" + truncateTo(messages[keptUser].Content, 4000) + "\n\n"
 	}
 	prompt += "Segment:\n" + transcriptStr
 
@@ -163,9 +206,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 		return nil, false
 	}
 	// Count the summary call in the task metrics like any other request.
-	a.Metrics.PromptTokens += resp.Usage.PromptTokens
-	a.Metrics.CompletionTokens += resp.Usage.CompletionTokens
-	a.Metrics.TotalTokens += resp.Usage.TotalTokens
+	a.addUsage(resp.Usage)
 	elapsedMs := time.Since(start).Milliseconds()
 	if elapsedMs == 0 {
 		elapsedMs = 1
@@ -216,7 +257,7 @@ func tailFits(a *Agent, messages []client.ChatMessage, head, keptUser, tailStart
 		probe = append(probe, messages[keptUser])
 	}
 	probe = append(probe, messages[tailStart:]...)
-	return estimatePromptTokens(probe, nil) <= a.compactLimit()
+	return a.estimate(probe, nil) <= a.compactLimit()
 }
 
 // appendTranscript renders one message for the summarizer's transcript,
@@ -240,14 +281,7 @@ func trimMiddle(s string, head, tail int) string {
 	if len(s) <= head+tail {
 		return s
 	}
-	hs := s[:head]
-	for len(hs) > 0 && !utf8.RuneStart(hs[len(hs)-1]) {
-		hs = hs[:len(hs)-1]
-	}
-	ts := s[len(s)-tail:]
-	for len(ts) > 0 && !utf8.RuneStart(ts[0]) {
-		ts = ts[1:]
-	}
+	hs, ts := cutHead(s, head), cutTail(s, tail)
 	return hs + fmt.Sprintf("\n... [%d bytes omitted to save context] ...\n", len(s)-len(hs)-len(ts)) + ts
 }
 
@@ -256,11 +290,30 @@ func truncateTo(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	cut := s[:n]
-	for len(cut) > 0 && !utf8.RuneStart(cut[len(cut)-1]) {
-		cut = cut[:len(cut)-1]
+	return cutHead(s, n) + "…"
+}
+
+// cutHead returns at most the first n bytes of s, ending on a rune boundary.
+func cutHead(s string, n int) string {
+	if n >= len(s) {
+		return s
 	}
-	return cut + "…"
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+// cutTail returns at most the last n bytes of s, starting on a rune boundary.
+func cutTail(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 // cutMiddle trims a transcript to at most maxBytes, keeping its beginning and
@@ -276,13 +329,45 @@ func cutMiddle(s string, maxBytes int) string {
 		return truncateTo(s, maxBytes)
 	}
 	half := budget / 2
-	hs := s[:half]
-	for len(hs) > 0 && !utf8.RuneStart(hs[len(hs)-1]) {
-		hs = hs[:len(hs)-1]
+	return cutHead(s, half) + marker + cutTail(s, budget-half)
+}
+
+// estimate is estimatePromptTokens corrected by how far that was off for the
+// last request the server counted: code and other languages take many more
+// tokens than prose.
+func (a *Agent) estimate(messages []client.ChatMessage, defs []client.Tool) int {
+	est := estimatePromptTokens(messages, defs)
+	if a.tokenScale > 0 {
+		return int(float64(est) * a.tokenScale)
 	}
-	ts := s[len(s)-(budget-half):]
-	for len(ts) > 0 && !utf8.RuneStart(ts[0]) {
-		ts = ts[1:]
+	return est
+}
+
+// calibrate learns tokenScale from the prompt size the server reported.
+func (a *Agent) calibrate(usage client.Usage, messages []client.ChatMessage, defs []client.Tool) {
+	if rough := estimatePromptTokens(messages, defs); usage.PromptTokens > 0 && rough > 200 {
+		a.tokenScale = min(max(float64(usage.PromptTokens)/float64(rough), 0.5), 4)
 	}
-	return hs + marker + ts
+}
+
+// statedWindow finds the window in errors such as "This model's maximum
+// context length is 32768 tokens" (OpenAI, vLLM).
+var statedWindow = regexp.MustCompile(`(?i)maximum context length (?:is|of) (\d+)`)
+
+// contextOverflow reports whether the server refused the request because the
+// prompt does not fit, and remembers the window when the message names it.
+func (a *Agent) contextOverflow(err error) bool {
+	msg := strings.ToLower(err.Error())
+	if m := statedWindow.FindStringSubmatch(msg); m != nil {
+		if n, convErr := strconv.Atoi(m[1]); convErr == nil && n > 0 {
+			a.ContextWindow = n
+		}
+		return true
+	}
+	for _, sign := range []string{"context_length_exceeded", "context length exceeded", "exceeds the available context size", "exceed_context_size"} {
+		if strings.Contains(msg, sign) {
+			return true
+		}
+	}
+	return false
 }

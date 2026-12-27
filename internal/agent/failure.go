@@ -22,8 +22,9 @@ const (
 	FailureUnknownTool FailureCode = "unknown_tool"
 
 	// FailureTruncatedContext marks a response in which the server clearly
-	// did not see the full prompt (finish_reason "length", or Ollama/
-	// llama.cpp reporting a prompt_eval_count far below the size sent). The
+	// did not see the full prompt (a context-length error, finish_reason
+	// "length", or Ollama/llama.cpp reporting a prompt_eval_count far below
+	// the size sent), or an answer cut by its own output limit. The
 	// loop compacts the history once and retries; a second truncation, or an
 	// uncompactable history, ends the run here. A truncated run never reports
 	// success.

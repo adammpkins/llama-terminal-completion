@@ -477,8 +477,9 @@ func TestAgentUnknownToolIsTerminal(t *testing.T) {
 	if fe.Code.ExitCode() != 4 {
 		t.Errorf("expected exit code 4, got %d", fe.Code.ExitCode())
 	}
-	if len(decisions) != 1 || decisions[0] != "unknown_tool" {
-		t.Errorf("expected audit decision unknown_tool, got %v", decisions)
+	// The second row is the task_metrics row: failed tasks cost tokens too.
+	if len(decisions) != 2 || decisions[0] != "unknown_tool" || decisions[1] != "error" {
+		t.Errorf("expected audit decisions unknown_tool, error; got %v", decisions)
 	}
 }
 
