@@ -32,7 +32,6 @@ func TestStandardScenariosEndToEnd(t *testing.T) {
 			cfg := RunnerConfig{
 				Model:         "test-model",
 				MaxIterations: 5,
-				Yes:           true,
 			}
 			result, err := Run(context.Background(), s, cfg)
 			if err != nil {
