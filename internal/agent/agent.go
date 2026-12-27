@@ -554,7 +554,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 			a.audit(entry)
 			a.emit(Event{Kind: EventToolResult, Tool: name, Result: hookErr.Error(), Err: hookErr, RawArgs: args})
 			// executed=true so a repeated identical call trips the guard.
-			return fmt.Sprintf("This call was blocked: %v. Do not retry it unchanged; use another approach.", hookErr), true
+			return fmt.Sprintf("This call was blocked by a rule the user set: %v. Do not get the same effect another way, such as through a shell command. If the task needs it, stop and tell the user what was blocked.", hookErr), true
 		}
 	}
 
@@ -571,7 +571,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 			entry.Decision = "declined"
 			a.audit(entry)
 			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
-			return "The user declined to run this tool. Consider an alternative approach or ask for clarification.", false
+			return "The user declined this call. Do not get the same effect another way. Continue with what does not need it, or stop and ask the user what they want.", false
 		}
 	}
 

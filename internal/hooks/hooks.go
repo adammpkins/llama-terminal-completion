@@ -41,7 +41,8 @@ type Hook struct {
 	// the program's base name at load time.
 	Name string `yaml:"name"`
 	// Tools lists glob patterns (path.Match syntax) of tools the hook
-	// applies to; empty means every tool.
+	// applies to; empty means every tool. A hook that guards files should
+	// name run_command too: a shell command can write any file.
 	Tools []string `yaml:"tools"`
 	// Command is the argv to run directly, never through a shell.
 	Command []string `yaml:"command"`
