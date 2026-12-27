@@ -18,6 +18,10 @@ import (
 // stdout. Overridable in tests to avoid requiring a real git binary.
 var execGitFunc = defaultExecGit
 
+// execGitEnvFunc runs a git command in the given directory with extra
+// environment variables and returns trimmed stdout.
+var execGitEnvFunc = defaultExecGitEnv
+
 // Injectable file-system seams (mirror the pattern in sessions.go, rag, etc.).
 var (
 	mkdirAllFunc  = os.MkdirAll
@@ -32,8 +36,17 @@ var (
 // defaultExecGit runs git with explicit arguments (no shell) so it works
 // cross-platform, including Windows via Git for Windows.
 func defaultExecGit(dir string, args ...string) (string, error) {
+	return defaultExecGitEnv(dir, nil, args...)
+}
+
+// defaultExecGitEnv runs git in dir with explicit arguments (no shell) and,
+// when env is not empty, the process environment plus the given variables.
+func defaultExecGitEnv(dir string, env []string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := ""

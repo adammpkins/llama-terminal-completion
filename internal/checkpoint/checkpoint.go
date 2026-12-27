@@ -33,11 +33,15 @@ type Checkpoint struct {
 }
 
 // Manifest is the sidecar checkpoint metadata stored as manifest.json.
+// Skipped lists paths that exist but were not captured (non-regular files
+// such as symlinks, files that could not be hashed or copied, and
+// directories that could not be read); a restore must leave them alone.
 type Manifest struct {
 	SessionID string         `json:"session_id"`
 	Turn      int            `json:"turn"`
 	Timestamp time.Time      `json:"timestamp"`
 	Files     []ManifestFile `json:"files"`
+	Skipped   []string       `json:"skipped,omitempty"`
 }
 
 // ManifestFile records one captured file.
@@ -45,6 +49,7 @@ type ManifestFile struct {
 	Path string `json:"path"` // path relative to the working root
 	Hash string `json:"hash"` // SHA-256 hex of file content
 	Size int64  `json:"size"` // byte length
+	Mode uint32 `json:"mode,omitempty"` // permission bits (0 = old manifest)
 }
 
 // defaultIgnoreDirs is the set of directory/file names to skip when walking

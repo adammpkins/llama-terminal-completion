@@ -11,7 +11,11 @@ import (
 
 // captureSidecar walks the working root and copies file contents into a
 // per-turn checkpoint directory, writing a manifest.json that records the
-// relative path, SHA-256 hash, and size of each file.
+// relative path, SHA-256 hash, size, and permission bits of each captured
+// file. Paths that exist but cannot be captured (non-regular files such as
+// symlinks, files that could not be hashed or copied, directories that could
+// not be read) are recorded in Manifest.Skipped instead of failing the
+// capture; a restore must leave them alone.
 func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 	root := m.Root
 	if root == "" {
@@ -22,10 +26,21 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 	filesDir := filepath.Join(dir, "files")
 
 	entries := []ManifestFile{}
+	skipped := []string{}
+	recordSkipped := func(rel string) {
+		for _, s := range skipped {
+			if s == rel {
+				return
+			}
+		}
+		skipped = append(skipped, rel)
+	}
 	walkRoot := strings.TrimRight(root, string(filepath.Separator))
 	err := walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(root, path)
 		if err != nil {
-			// Skip files we can't access (permissions, symlinks, etc.)
+			// Record what we cannot read so a restore leaves it alone.
+			recordSkipped(rel)
 			return nil
 		}
 		if d.IsDir() {
@@ -41,30 +56,30 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		if shouldIgnore(name) {
 			return nil
 		}
-		// Skip the sidecar checkpoint dir itself and non-regular files.
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
 		// Skip files inside .lt/checkpoints (our own store).
 		if strings.HasPrefix(rel, ".lt"+string(filepath.Separator)) {
 			return nil
 		}
 		if !isRegularFile(path, d) {
+			recordSkipped(rel)
 			return nil
 		}
-		hash, size, err := sha256File(path)
+		hash, size, mode, err := statAndHashFile(path)
 		if err != nil {
-			return nil // skip unreadable files
+			recordSkipped(rel)
+			return nil
 		}
 		dst := filepath.Join(filesDir, rel)
 		if err := copyFile(path, dst); err != nil {
-			return err
+			// A single unreadable file must not fail the whole capture.
+			recordSkipped(rel)
+			return nil
 		}
 		entries = append(entries, ManifestFile{
 			Path: rel,
 			Hash: hash,
 			Size: size,
+			Mode: mode,
 		})
 		return nil
 	})
@@ -78,6 +93,7 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		Turn:      turn,
 		Timestamp: ts,
 		Files:     entries,
+		Skipped:   skipped,
 	}
 	manifestPath := filepath.Join(dir, "manifest.json")
 	if err := mkdirAllFunc(dir, 0o755); err != nil {
@@ -91,9 +107,11 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 }
 
 // restoreSidecar reads a manifest and replays the file set: files in the
-// manifest are written to their original paths, and any file on disk that is
-// not in the manifest is removed. This handles modified, new, and deleted
-// files.
+// manifest are written to their original paths (with their recorded modes),
+// and any file on disk that is not in the manifest is removed. This handles
+// modified, new, and deleted files. Paths listed in the manifest's Skipped
+// list (and anything below a skipped directory) were never captured, so they
+// are left alone.
 func (m *Manager) restoreSidecar(ref string) error {
 	root := m.Root
 	if root == "" {
@@ -113,17 +131,28 @@ func (m *Manager) restoreSidecar(ref string) error {
 		expected[f.Path] = true
 	}
 
-	// Write all files from the checkpoint.
+	// Write all files from the checkpoint, then apply the recorded mode.
+	// os.WriteFile does not change the mode of an existing file, so the
+	// explicit chmod is needed; a zero mode means an old manifest.
 	for _, f := range manifest.Files {
 		src := filepath.Join(filesDir, f.Path)
 		dst := filepath.Join(root, f.Path)
 		if err := copyFile(src, dst); err != nil {
 			return fmt.Errorf("restore %s: %w", f.Path, err)
 		}
+		mode := os.FileMode(f.Mode)
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := os.Chmod(dst, mode); err != nil {
+			return fmt.Errorf("chmod %s: %w", f.Path, err)
+		}
 	}
 
 	// Remove files that exist on disk but are not in the manifest.
-	// These are files created after the checkpoint (the "new" case in reverse).
+	// These are files created after the checkpoint (the "new" case in
+	// reverse). Skipped paths were never captured, so keep them and
+	// everything below a skipped directory.
 	walkRoot := strings.TrimRight(root, string(filepath.Separator))
 	err := walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -147,7 +176,7 @@ func (m *Manager) restoreSidecar(ref string) error {
 		if strings.HasPrefix(rel, ".lt"+string(filepath.Separator)) {
 			return nil
 		}
-		if expected[rel] {
+		if expected[rel] || isSkipped(rel, manifest.Skipped) {
 			return nil
 		}
 		// File exists on disk but not in manifest — delete it.
@@ -157,6 +186,31 @@ func (m *Manager) restoreSidecar(ref string) error {
 		return fmt.Errorf("cleanup during restore: %w", err)
 	}
 	return nil
+}
+
+// isSkipped reports whether rel is a skipped path or lies below a skipped
+// directory.
+func isSkipped(rel string, skipped []string) bool {
+	for _, s := range skipped {
+		if rel == s || strings.HasPrefix(rel, s+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// statAndHashFile returns the SHA-256 hash, size, and permission bits of a
+// file.
+func statAndHashFile(path string) (string, int64, uint32, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	hash, size, err := sha256File(path)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return hash, size, uint32(info.Mode().Perm()), nil
 }
 
 // listSidecar enumerates sidecar checkpoints by reading subdirectories.
