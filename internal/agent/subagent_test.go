@@ -184,7 +184,7 @@ func TestDelegateNeverHasMoreToolsThanItsParent(t *testing.T) {
 
 func TestDelegateReportsFailureHonestly(t *testing.T) {
 	srv, bodies := bodyCaptureServer(t, []string{
-		toolCallResp("p1", "delegate_task", `{"task":"t"}`), toolCallResp("s1", "made_up", `{}`), finalResp("parent copes"),
+		toolCallResp("p1", "delegate_task", `{"task":"t"}`), toolCallResp("s1", "made_up", `{}`), toolCallResp("s2", "made_up", `{}`), toolCallResp("s3", "made_up", `{}`), finalResp("parent copes"),
 	})
 	defer srv.Close()
 	a, _ := delegating(t, srv.URL)
@@ -200,8 +200,8 @@ func TestDelegateReportsFailureHonestly(t *testing.T) {
 	if _, err := a.Run(context.Background(), "go"); err != nil {
 		t.Fatal(err)
 	}
-	if !failed || !strings.Contains(bodies()[2], "unknown_tool") {
-		t.Errorf("failed = %v; the parent got %s", failed, bodies()[2])
+	if !failed || !strings.Contains(bodies()[4], "unknown_tool") {
+		t.Errorf("failed = %v; the parent got %s", failed, bodies()[4])
 	}
 	if _, err := NewDelegateTool(a).Execute(context.Background(), json.RawMessage(`{"task":"  "}`)); err == nil {
 		t.Error("a blank task must be refused")

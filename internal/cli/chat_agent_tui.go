@@ -616,7 +616,7 @@ func runAgenticChatTUI() error {
 	events := make(chan tea.Msg, 256)
 	decision := make(chan bool, 1)
 
-	base := agentSystemPrompt()
+	base := agentSystemPrompt(rt.full)
 
 	// Load session history if --session was given. A resumed conversation
 	// keeps the system message it was started with.

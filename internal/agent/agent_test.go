@@ -457,9 +457,39 @@ func TestAgentSchemaViolationFeedsBackAndRecovers(t *testing.T) {
 	}
 }
 
-func TestAgentUnknownToolIsTerminal(t *testing.T) {
+func TestAgentUnknownToolRecovers(t *testing.T) {
+	srv, bodies := bodyCaptureServer(t, []string{
+		toolCallResp("c1", "shell:run", `{}`),
+		finalResp("done without it"),
+	})
+	defer srv.Close()
+
+	a, _ := newAgent(t, srv.URL)
+	out, err := a.Run(context.Background(), "go")
+	if err != nil || out != "done without it" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+	if !strings.Contains(bodies()[1], "the available tools are: ") || !strings.Contains(bodies()[1], "read_file") {
+		t.Errorf("the retry did not name the available tools:\n%s", bodies()[1])
+	}
+}
+
+func TestDefaultPromptNamesOnlyOfferedTools(t *testing.T) {
+	a, _ := newAgent(t, "http://unused")
+	small := DefaultPromptFor(a.Registry.Filter([]string{"read_file"}))
+	if strings.Contains(small, "todo_write") || strings.Contains(small, "run shell commands") {
+		t.Errorf("prompt names tools that are not offered:\n%s", small)
+	}
+	if DefaultPromptFor(nil) != DefaultSystemPrompt {
+		t.Error("without a registry the prompt must stay as it is")
+	}
+}
+
+func TestAgentUnknownToolFailsAfterRetries(t *testing.T) {
 	srv := scriptedServer(t, []string{
 		toolCallResp("c1", "definitely_not_a_tool", `{}`),
+		toolCallResp("c2", "definitely_not_a_tool", `{}`),
+		toolCallResp("c3", "definitely_not_a_tool", `{}`),
 	})
 	defer srv.Close()
 
@@ -478,8 +508,8 @@ func TestAgentUnknownToolIsTerminal(t *testing.T) {
 		t.Errorf("expected exit code 4, got %d", fe.Code.ExitCode())
 	}
 	// The second row is the task_metrics row: failed tasks cost tokens too.
-	if len(decisions) != 2 || decisions[0] != "unknown_tool" || decisions[1] != "error" {
-		t.Errorf("expected audit decisions unknown_tool, error; got %v", decisions)
+	if strings.Join(decisions, ",") != "unknown_tool,unknown_tool,unknown_tool,error" {
+		t.Errorf("expected three unknown_tool rows, then error; got %v", decisions)
 	}
 }
 

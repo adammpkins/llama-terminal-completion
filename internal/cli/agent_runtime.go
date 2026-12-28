@@ -109,7 +109,7 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 
 // maxTokens picks the per-answer token limit: agent_max_tokens when set,
 // otherwise the larger of max_tokens and an automatic size derived from the
-// context window (4096 when the window is unknown, else window/8 capped at
+// context window (4096 when the window is unknown, else window/4 capped at
 // 8192).
 func (rt *agentRuntime) maxTokens() int {
 	if cfg.AgentMaxTokens > 0 {
@@ -117,7 +117,7 @@ func (rt *agentRuntime) maxTokens() int {
 	}
 	auto := 4096
 	if rt.window > 0 {
-		auto = rt.window / 8
+		auto = rt.window / 4
 		if auto > 8192 {
 			auto = 8192
 		}
