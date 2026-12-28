@@ -20,12 +20,12 @@
 
 | Repo | Clone location (as recorded in notes) | Commit hash |
 |---|---|---|
-| opencode | `C:/Users/adamm/AppData/Local/Temp/opencode/competitors/opencode` | not recorded in notes |
+| opencode | `competitors/opencode` (local clone) | not recorded in notes |
 | albatross | not recorded in notes | not recorded in notes |
 | goose | not recorded in notes (version 1.64.0 recorded) | not recorded in notes |
 | t3code | not recorded in notes (claims cite absolute paths into the monorepo) | not recorded in notes |
-| aider | `C:/Users/adamm/AppData/Local/Temp/opencode/competitors/aider` | not recorded in notes |
-| crush | `C:\Users\adamm\AppData\Local\Temp\opencode\competitors\crush` (tag `nightly`) | `6b6bdf8` (HEAD, as recorded in notes) |
+| aider | `competitors/aider` (local clone) | not recorded in notes |
+| crush | `competitors/crush` (local clone) (tag `nightly`) | `6b6bdf8` (HEAD, as recorded in notes) |
 
 ## 1. Tool-call loop design & malformed/hallucinated tool-call handling
 
