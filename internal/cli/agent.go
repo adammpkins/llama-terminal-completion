@@ -14,6 +14,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
+	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/spf13/cobra"
 )
 
@@ -103,7 +104,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	a.Confirm = agentConfirmFunc()
 	a.Audit = audit
 	rt.setPlanMode(a, agentPlan)
-	base := agentSystemPrompt()
+	base := agentSystemPrompt(rt.full)
 	if agentPlan {
 		base += planModePrompt
 	}
@@ -217,11 +218,11 @@ func composePlanTask(p plans.Plan, extra string) string {
 
 // agentSystemPrompt returns the system prompt for the agent. Roles override it
 // (wired in Phase 2 via activeRole).
-func agentSystemPrompt() string {
+func agentSystemPrompt(reg *tools.Registry) string {
 	if s := activeRoleSystem(); s != "" {
 		return s
 	}
-	return agent.DefaultSystemPrompt
+	return agent.DefaultPromptFor(reg)
 }
 
 // auditLogPath returns the path to the agent audit log.

@@ -61,6 +61,37 @@ Plan briefly, then act using the available tools. Prefer reading before writing.
 For multi-step work, keep your task list current with the todo_write tool: create it at the start, mark items in_progress as you begin them and completed as you finish them.
 When the task is complete, stop calling tools and give a short summary of what you did.`
 
+// DefaultPromptFor returns the default system prompt without the parts that
+// name tools reg lacks (see --tools). Small models call whatever the prompt
+// mentions, whether or not it is offered.
+func DefaultPromptFor(reg *tools.Registry) string {
+	if reg == nil {
+		return DefaultSystemPrompt
+	}
+	lines := strings.Split(DefaultSystemPrompt, "\n")
+	out := lines[:0]
+	for _, line := range lines {
+		if _, ok := reg.Get("todo_write"); !ok && strings.Contains(line, "todo_write") {
+			continue
+		}
+		if _, ok := reg.Get("run_command"); !ok {
+			line = strings.Replace(line, "You can call tools to read and modify files, run shell commands, and fetch URLs.",
+				"You can act only through the tools you are given; there is no shell.", 1)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// toolNames lists the tools of reg for an error message to the model.
+func toolNames(reg *tools.Registry) string {
+	var names []string
+	for _, t := range reg.List() {
+		names = append(names, t.Name())
+	}
+	return strings.Join(names, ", ")
+}
+
 // ConfirmFunc asks the user to approve a side-effecting action. action is a
 // short label (e.g. the tool name) and detail is the specifics (command text
 // or a diff preview). It returns true to proceed.
@@ -175,7 +206,7 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 	a.Metrics = TaskMetrics{}
 	sys := a.SystemPrompt
 	if sys == "" {
-		sys = DefaultSystemPrompt
+		sys = DefaultPromptFor(a.Registry)
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		sys = instructions.AppendToSystemPrompt(sys, cwd)
@@ -395,8 +426,10 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			tool     tools.Tool
 			args     json.RawMessage
 			feedback string // non-empty => validation failed; feed back, don't execute
+			unknown  bool   // the tool is not registered
 		}
 		roundFailed := false
+		unknownTool := ""
 		prepared := make([]preparedCall, 0, len(msg.ToolCalls))
 		for _, call := range msg.ToolCalls {
 			name := call.Function.Name
@@ -413,20 +446,16 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 					})
 					continue
 				}
-				// Terminal: an unregistered tool can never become valid, so no
-				// retry is attempted.
-				a.audit(AuditEntry{
-					Tool:     name,
-					Args:     call.Function.Arguments,
-					Decision: "unknown_tool",
-					Error:    fmt.Sprintf("unknown tool %q", name),
+				// Tell the model which tools exist and let it try again; the
+				// run fails once the retry budget is spent.
+				roundFailed = true
+				unknownTool = name
+				prepared = append(prepared, preparedCall{
+					call:     call,
+					unknown:  true,
+					feedback: fmt.Sprintf("there is no tool %q; the available tools are: %s", name, toolNames(a.Registry)),
 				})
-				fe := &FailureError{
-					Code: FailureUnknownTool,
-					Msg:  fmt.Sprintf("model called unknown tool %q", name),
-				}
-				a.emitFailure(fe)
-				return messages, "", fe
+				continue
 			}
 			pc := preparedCall{call: call, tool: tool}
 			if raw, verr := validateArgs(validators[name], call.Function.Arguments); verr != "" {
@@ -447,7 +476,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			if pc.feedback != "" {
 				a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(pc.call.Function.Arguments), RawArgs: rawArgs})
 				a.emit(Event{Kind: EventToolResult, Tool: name, Result: pc.feedback, Err: errors.New(pc.feedback), RawArgs: rawArgs})
-				a.audit(AuditEntry{Tool: name, Args: pc.call.Function.Arguments, Decision: "error", Error: pc.feedback})
+				decision := "error"
+				if pc.unknown {
+					decision = "unknown_tool"
+				}
+				a.audit(AuditEntry{Tool: name, Args: pc.call.Function.Arguments, Decision: decision, Error: pc.feedback})
 				messages = append(messages, client.ChatMessage{
 					Role:       "tool",
 					ToolCallID: pc.call.ID,
@@ -490,6 +523,14 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		if roundFailed {
 			consecutiveFailedRounds++
 			if consecutiveFailedRounds > maxAutoRetries {
+				if unknownTool != "" {
+					fe := &FailureError{
+						Code: FailureUnknownTool,
+						Msg:  fmt.Sprintf("model kept calling unknown tool %q", unknownTool),
+					}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				// Budget spent: one final request with tools stripped.
 				final, ferr := a.fallbackPlainText(ctx, messages)
 				if ferr != nil {

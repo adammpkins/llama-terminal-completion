@@ -96,7 +96,7 @@ func TestTUIPlanMode(t *testing.T) {
 }
 
 func TestTUIFailedTurnLeavesNoTrace(t *testing.T) {
-	bodies, _ := agentSandbox(t, toolCall("no_such_tool", `{}`), answer("fine"))
+	bodies, _ := agentSandbox(t, toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), answer("fine"))
 	driveTUI(t, func(m agentChatModel) agentChatModel {
 		m = say(t, m, "BAD-TURN")
 		if m.err == nil || !strings.Contains(m.View(), "no_such_tool") {
@@ -108,7 +108,7 @@ func TestTUIFailedTurnLeavesNoTrace(t *testing.T) {
 		}
 		return m
 	})
-	if strings.Contains((*bodies)[1], "BAD-TURN") {
+	if strings.Contains((*bodies)[3], "BAD-TURN") {
 		t.Error("the failed turn's message must be dropped: two user messages in a row break some servers")
 	}
 }

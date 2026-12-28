@@ -174,7 +174,7 @@ func TestAgentDelegateToolIsOptional(t *testing.T) {
 
 func TestAgentAsksTheServerForItsWindow(t *testing.T) {
 	bodies, _ := agentSandbox(t, answer("a"), answer("b"))
-	for i, c := range []struct{ window, max, want int }{{0, 0, 4096}, {100000, 700, 700}} {
+	for i, c := range []struct{ window, max, want int }{{0, 0, 8192}, {100000, 700, 700}} {
 		cfg.ContextWindow, cfg.AgentMaxTokens = c.window, c.max
 		if err := runAgent(agentCmd, []string{"go"}); err != nil {
 			t.Fatal(err)

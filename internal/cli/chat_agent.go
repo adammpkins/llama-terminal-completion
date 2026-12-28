@@ -64,7 +64,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	a.Confirm = replConfirm(reader, output)
 	a.Audit = auditLogger()
 
-	base := agentSystemPrompt()
+	base := agentSystemPrompt(rt.full)
 
 	// The first message of a run, or after /clear, carries the repository map.
 	messages := []client.ChatMessage{{Role: "system", Content: base}}
