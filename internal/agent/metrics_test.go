@@ -70,7 +70,9 @@ func TestMetricsCostAndDuration(t *testing.T) {
 	if a.Metrics.Cost != 0.0 {
 		t.Fatalf("expected cost 0.0, got %f", a.Metrics.Cost)
 	}
-	if a.Metrics.DurationMs < elapsed {
+	// Both numbers are cut to whole milliseconds, and the run is measured inside
+	// the call, so they may differ a little.
+	if a.Metrics.DurationMs+50 < elapsed {
 		t.Fatalf("recorded duration %d less than actual elapsed %d", a.Metrics.DurationMs, elapsed)
 	}
 }
