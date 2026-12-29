@@ -234,10 +234,10 @@ func auditLogPath() string {
 }
 
 // isToolInvocation reports whether an audit row records an actual tool call.
-// The per-task "task_metrics" row carries usage accounting and must not be
-// counted, or the "model did not call any tools" warning would never appear.
+// The "task_metrics" and "subagent_metrics" rows carry usage accounting and
+// must not be counted, or the "model did not call any tools" warning would never appear.
 func isToolInvocation(e agent.AuditEntry) bool {
-	return e.Tool != "task_metrics"
+	return e.Tool != "task_metrics" && e.Tool != "subagent_metrics"
 }
 
 // auditLogger returns a hook that appends each tool invocation as a JSON line.

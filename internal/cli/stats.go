@@ -137,20 +137,24 @@ func processAuditLine(s *usageStats, idx map[string]int, mIdx map[string]int, li
 		mIdx[row.Model] = mi
 		s.Models = append(s.Models, modelStats{Model: row.Model})
 	}
-	if row.Tool == "task_metrics" {
-		s.Tasks++
-		if row.Decision == "error" {
-			s.FailedTasks++
-			s.Models[mi].FailedTasks++
+	// A subagent on another model has a row of its own; it is part of a task,
+	// not one more.
+	if row.Tool == "task_metrics" || row.Tool == "subagent_metrics" {
+		if row.Tool == "task_metrics" {
+			s.Tasks++
+			s.Models[mi].Tasks++
+			if row.Decision == "error" {
+				s.FailedTasks++
+				s.Models[mi].FailedTasks++
+			}
+			if row.Usage.TotalTokens == 0 {
+				s.TasksWithoutUsage++
+			}
 		}
 		s.PromptTokens += row.Usage.PromptTokens
 		s.CompletionTokens += row.Usage.CompletionTokens
 		s.TotalTokens += row.Usage.TotalTokens
-		if row.Usage.TotalTokens == 0 {
-			s.TasksWithoutUsage++
-		}
 		s.DurationMs += row.DurationMs
-		s.Models[mi].Tasks++
 		s.Models[mi].PromptTokens += row.Usage.PromptTokens
 		s.Models[mi].CompletionTokens += row.Usage.CompletionTokens
 		s.Models[mi].TotalTokens += row.Usage.TotalTokens

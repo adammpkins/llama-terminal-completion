@@ -226,7 +226,10 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 				return
 			}
 			if e.Tool == "task_metrics" {
-				return // one metrics row per parent turn, not per subagent
+				if opt == nil {
+					return // the parent's row covers it: same model
+				}
+				e.Tool = "subagent_metrics"
 			}
 			e.Agent = label
 			audit(e)
@@ -236,11 +239,10 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	report, err := sub.Run(ctx, p.Task)
 	// Fold the subagent's usage into the parent's totals even when it failed,
 	// so the turn's cost accounting stays honest.
-	d.parent.Metrics.PromptTokens += sub.Metrics.PromptTokens
-	d.parent.Metrics.CompletionTokens += sub.Metrics.CompletionTokens
-	d.parent.Metrics.TotalTokens += sub.Metrics.TotalTokens
-	d.parent.Metrics.DurationMs += sub.Metrics.DurationMs
-	d.parent.Metrics.Cost += sub.Metrics.Cost
+	d.parent.Metrics.add(sub.Metrics, 1)
+	if opt != nil {
+		d.parent.pinned.add(sub.Metrics, 1)
+	}
 
 	if err != nil {
 		// Return any partial report as output alongside the error so the

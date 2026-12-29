@@ -77,3 +77,19 @@ func TestRenderStats(t *testing.T) {
 		t.Errorf("json = %s, %v", data, err)
 	}
 }
+
+func TestReadStatsCountsAPinnedSubagentForItsModel(t *testing.T) {
+	log := `{"time":"2026-12-29T10:00:00Z","tool":"subagent_metrics","model":"small","decision":"executed","duration_ms":10,"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}}
+{"time":"2026-12-29T10:00:01Z","tool":"task_metrics","model":"big","decision":"executed","duration_ms":20,"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}
+`
+	s, err := readStats(strings.NewReader(log), time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Tasks != 1 || s.TotalTokens != 15 || s.DurationMs != 30 || len(s.Tools) != 0 {
+		t.Errorf("totals = %+v", s)
+	}
+	if len(s.Models) != 2 || s.Models[0].Model != "big" || s.Models[0].TotalTokens != 10 || s.Models[1].TotalTokens != 5 || s.Models[1].Tasks != 0 {
+		t.Errorf("models = %+v", s.Models)
+	}
+}

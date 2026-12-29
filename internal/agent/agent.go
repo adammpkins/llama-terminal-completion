@@ -182,12 +182,22 @@ type Agent struct {
 	// fails; an error aborts the delegation before anything runs. May be nil.
 	Acquire func(ctx context.Context, model string) (release func(), err error)
 
+	pinned      TaskMetrics // the part of Metrics that pinned subagents used
 	windowAsked bool
 	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
 }
 
 // continueNudge is sent once when the model stops with an empty answer.
 const continueNudge = "Continue with the task. If it is already complete, briefly summarize what you did."
+
+// add adds what m counted, times sign.
+func (t *TaskMetrics) add(m TaskMetrics, sign int) {
+	t.PromptTokens += sign * m.PromptTokens
+	t.CompletionTokens += sign * m.CompletionTokens
+	t.TotalTokens += sign * m.TotalTokens
+	t.DurationMs += int64(sign) * m.DurationMs
+	t.Cost += float64(sign) * m.Cost
+}
 
 // addUsage adds the tokens of one reply to the task's metrics.
 func (a *Agent) addUsage(u client.Usage) {
@@ -197,9 +207,12 @@ func (a *Agent) addUsage(u client.Usage) {
 }
 
 // auditTask writes the task_metrics row that closes a task, failed ones
-// included: they cost tokens too.
+// included: they cost tokens too. What subagents used on another model has
+// rows of its own, so the log adds up per model.
 func (a *Agent) auditTask(err error) {
-	row := AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost}
+	own := a.Metrics
+	own.add(a.pinned, -1)
+	row := AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: own.PromptTokens, CompletionTokens: own.CompletionTokens, TotalTokens: own.TotalTokens}, DurationMs: own.DurationMs, Cost: own.Cost}
 	if err != nil {
 		row.Decision, row.Error = "error", err.Error()
 	}
@@ -222,7 +235,7 @@ func (a *Agent) emitFailure(fe *FailureError) {
 // natural-language response.
 func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 	// reset metrics for a new task
-	a.Metrics = TaskMetrics{}
+	a.Metrics, a.pinned = TaskMetrics{}, TaskMetrics{}
 	sys := a.SystemPrompt
 	if sys == "" {
 		sys = DefaultPromptFor(a.Registry)
@@ -246,7 +259,7 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 // REPL uses to preserve context across turns.
 func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]client.ChatMessage, string, error) {
 	// reset metrics for a new turn/task
-	a.Metrics = TaskMetrics{}
+	a.Metrics, a.pinned = TaskMetrics{}, TaskMetrics{}
 	if len(history) > 0 && history[0].Role == "system" {
 		if cwd, err := os.Getwd(); err == nil {
 			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
