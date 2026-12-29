@@ -84,7 +84,7 @@ func (t *readFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		// a character boundary, and resume with the next line.
 		cut := utf8BackBoundary(lines[start-1], max)
 		body.WriteString(lines[start-1][:cut])
-		body.WriteString(fmt.Sprintf("\n... [truncated %d bytes]", lineBytesNoBreak(lines[start-1])-cut))
+		fmt.Fprintf(&body, "\n... [truncated %d bytes]", lineBytesNoBreak(lines[start-1])-cut)
 	} else {
 		for i := start; i <= end; i++ {
 			line := lines[i-1]
