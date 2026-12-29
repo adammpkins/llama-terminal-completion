@@ -267,6 +267,9 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	if strings.TrimSpace(message) == "" {
 		return "", false, fmt.Errorf("empty commit message")
 	}
+	if err := t.checkLink(ctx); err != nil {
+		return "", false, err
+	}
 	if _, err := gitOut(ctx, t.Dir, "add", "-A"); err != nil {
 		return "", false, err
 	}
@@ -419,4 +422,32 @@ func Dirty(ctx context.Context, repo string) (bool, error) {
 		return false, err
 	}
 	return out != "", nil
+}
+
+// checkLink makes sure that the tree still belongs to its repository. Its .git
+// is a plain file an agent can write; one that points into the tree would
+// make git run what a configuration of the agent's own says.
+func (t *Tree) checkLink(ctx context.Context) error {
+	common, err := gitOut(ctx, t.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	link := filepath.Join(t.Dir, ".git")
+	st, err := os.Lstat(link)
+	if err != nil {
+		return err
+	}
+	changed := fmt.Errorf("%s was changed; refusing to run git there", link)
+	if !st.Mode().IsRegular() || st.Size() > 64<<10 {
+		return changed
+	}
+	data, err := os.ReadFile(link)
+	if err != nil {
+		return err
+	}
+	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+	if !ok || !samePath(filepath.Dir(target), filepath.Join(common, "worktrees")) {
+		return changed
+	}
+	return nil
 }

@@ -635,3 +635,20 @@ func TestCommitDoesNotRunHooks(t *testing.T) {
 		t.Errorf("the post-commit hook ran: %v", err)
 	}
 }
+
+func TestCommitRefusesAnotherRepository(t *testing.T) {
+	r := newRepo(t, true)
+	tree, err := Create(r.ctx, r.repo, r.parent, "moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(tree.Dir, "own")
+	if err := os.Mkdir(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.run(t, own, "init")
+	writeFile(t, filepath.Join(tree.Dir, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(own, ".git"))+"\n")
+	if _, _, err := tree.Commit(r.ctx, "work"); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Errorf("err = %v", err)
+	}
+}
