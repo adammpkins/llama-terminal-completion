@@ -162,8 +162,17 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 	}
 	if rt.window == 0 {
 		// Servers such as Ollama only report the window once the model is
-		// loaded, so the agent asks again after its first reply.
-		a.WindowFunc = rt.client.DiscoverContextWindow
+		// loaded, so the agent asks again after its first reply. The limit for
+		// one answer follows: the one for an unknown window cuts off thinking
+		// models in the middle of a file.
+		a.WindowFunc = func(ctx context.Context) int {
+			window := rt.client.DiscoverContextWindow(ctx)
+			if window > 0 {
+				rt.window = window
+				a.MaxTokens = answerTokens(window)
+			}
+			return window
+		}
 	}
 	rt.pinModels(a)
 	if cfg.Subagents && (len(agentTools) == 0 || hasToolFilter("delegate_task")) {
