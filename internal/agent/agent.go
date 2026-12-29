@@ -132,6 +132,9 @@ type ModelOption struct {
 	Client        *client.Client
 	ContextWindow int // 0 = unknown
 	MaxTokens     int // 0 = same as the parent
+	// AnswerLimit, if set, gives MaxTokens for a window that is only known once
+	// the model is loaded.
+	AnswerLimit func(window int) int
 }
 
 // Agent runs the tool-use loop.

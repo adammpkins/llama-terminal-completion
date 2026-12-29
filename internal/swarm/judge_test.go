@@ -306,7 +306,7 @@ func invalidReplyCase(t *testing.T, name, reply string, cs []Candidate) {
 		if v.Winner != 0 || !v.Judged {
 			t.Errorf("fallback Winner/Judged = %d/%v, want 0/true", v.Winner, v.Judged)
 		}
-		if v.Reason != "judge gave no usable answer" {
+		if !strings.HasPrefix(v.Reason, "judge gave no usable answer: ") {
 			t.Errorf("Reason = %q", v.Reason)
 		}
 		for i, s := range v.Scores {

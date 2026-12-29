@@ -177,6 +177,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		registry = registry.ReadOnly()
 	}
 
+	var sub *Agent
 	subClient := d.parent.Client
 	contextWindow := d.parent.ContextWindow
 	windowFunc := d.parent.WindowFunc
@@ -188,13 +189,19 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		contextWindow = opt.ContextWindow
 		// A pinned model discovers its window through its own client, never
 		// through the parent's WindowFunc.
-		windowFunc = opt.Client.DiscoverContextWindow
+		windowFunc = func(ctx context.Context) int {
+			window := opt.Client.DiscoverContextWindow(ctx)
+			if window > 0 && opt.AnswerLimit != nil {
+				sub.MaxTokens = opt.AnswerLimit(window)
+			}
+			return window
+		}
 		if opt.MaxTokens > 0 {
 			maxTokens = opt.MaxTokens
 		}
 	}
 
-	sub := &Agent{
+	sub = &Agent{
 		Client:            subClient,
 		Registry:          registry,
 		MaxIterations:     d.parent.MaxIterations,

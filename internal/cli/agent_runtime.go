@@ -120,6 +120,7 @@ func (rt *agentRuntime) pinModels(a *agent.Agent) {
 			Client:        client.NewClient(t.BaseURL, t.APIKey, t.Model),
 			ContextWindow: t.ContextWindow,
 			MaxTokens:     answerTokens(t.ContextWindow),
+			AnswerLimit:   answerTokens,
 		})
 	}
 	sched := gpuScheduler(cfg)
