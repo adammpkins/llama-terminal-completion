@@ -170,7 +170,7 @@ func processAuditLine(s *usageStats, idx map[string]int, mIdx map[string]int, li
 	s.Tools[i].Calls++
 	s.Models[mi].ToolCalls++
 	switch row.Decision {
-	case "error", "unknown_tool":
+	case "error", "unknown_tool", "text_call":
 		s.Tools[i].Failed++
 		s.Models[mi].FailedCalls++
 	case "declined":
