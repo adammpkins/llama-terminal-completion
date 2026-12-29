@@ -142,6 +142,8 @@ type Agent struct {
 	ContextWindow int
 	Temperature   float64
 	SystemPrompt  string
+	// Dir is the folder whose AGENTS.md applies; "" is the current one.
+	Dir string
 	// Confirm is called before executing any tool whose Risk is >= RiskWrite.
 	// It blocks the calling goroutine until the user decides; frontends choose
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
@@ -240,9 +242,7 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 	if sys == "" {
 		sys = DefaultPromptFor(a.Registry)
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		sys = instructions.AppendToSystemPrompt(sys, cwd)
-	}
+	sys = a.withInstructions(sys)
 	messages := []client.ChatMessage{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: task},
@@ -261,14 +261,51 @@ func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]cl
 	// reset metrics for a new turn/task
 	a.Metrics, a.pinned = TaskMetrics{}, TaskMetrics{}
 	if len(history) > 0 && history[0].Role == "system" {
-		if cwd, err := os.Getwd(); err == nil {
-			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
-		}
+		history[0].Content = a.withInstructions(history[0].Content)
 	}
 	messages, out, err := a.loop(ctx, history)
 	a.auditTask(err)
+	if err != nil {
+		messages = answerOpenCalls(messages)
+	}
 	return messages, out, err
 }
+
+// withInstructions adds the AGENTS.md that applies to the agent's folder.
+func (a *Agent) withInstructions(system string) string {
+	dir := a.Dir
+	if dir == "" {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			return system
+		}
+	}
+	return instructions.AppendToSystemPrompt(system, dir)
+}
+
+// answerOpenCalls gives every tool call of the last assistant message that has
+// no result one. Servers refuse a conversation in which a call stays open, so
+// a turn that failed half-way could not be continued.
+func answerOpenCalls(messages []client.ChatMessage) []client.ChatMessage {
+	last := len(messages) - 1
+	answered := map[string]bool{}
+	for last >= 0 && messages[last].Role == "tool" {
+		answered[messages[last].ToolCallID] = true
+		last--
+	}
+	if last < 0 {
+		return messages
+	}
+	for _, call := range messages[last].ToolCalls {
+		if !answered[call.ID] {
+			messages = append(messages, client.ChatMessage{Role: "tool", ToolCallID: call.ID, Name: call.Function.Name, Content: notRun})
+		}
+	}
+	return messages
+}
+
+// notRun is the result of a tool call that the end of the run came before.
+const notRun = "This call was not run: the run ended before it."
 
 // loop drives the tool-use loop over the given messages, returning the final
 // messages and the assistant's last content.
@@ -296,6 +333,10 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 	var recentCalls []string // canonical keys of recently executed tool calls
 
 	for iter := 0; iter < maxIter; iter++ {
+		if err := ctx.Err(); err != nil {
+			a.emit(Event{Kind: EventError, Err: err})
+			return messages, "", err
+		}
 		// Proactive compaction: keep the request inside the known window. The
 		// history must have grown by a tenth of the window since the last
 		// attempt, so one that cannot shrink does not cost a summary call
@@ -314,6 +355,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			Temperature: a.Temperature,
 			Tools:       defs,
 			ToolChoice:  "auto",
+			Context:     ctx,
 		}
 
 		var (
@@ -617,6 +659,9 @@ type AuditEntry struct {
 // recorded via the optional Audit hook.
 func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call client.ToolCall, args json.RawMessage) (string, bool) {
 	name := tool.Name()
+	if ctx.Err() != nil {
+		return notRun, false
+	}
 	entry := AuditEntry{Tool: name, Args: call.Function.Arguments}
 
 	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments), RawArgs: args})
@@ -900,7 +945,7 @@ func (a *Agent) fallbackPlainText(ctx context.Context, messages []client.ChatMes
 		Role:    "user",
 		Content: "Your tool calls could not be used. Do not call any tools now: answer the user's original request in plain text, stating what you could determine and what you could not.",
 	})
-	opts := client.CompletionOptions{MaxTokens: a.MaxTokens, Temperature: a.Temperature}
+	opts := client.CompletionOptions{MaxTokens: a.MaxTokens, Temperature: a.Temperature, Context: ctx}
 
 	if a.Stream {
 		res, err := a.Client.ChatCompletionStreamWithOptions(req, opts, func(s string) {

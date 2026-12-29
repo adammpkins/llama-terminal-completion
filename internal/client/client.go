@@ -3,6 +3,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,7 +74,10 @@ func isRetryableStatus(code int) bool {
 // transient failures (network errors and retryable statuses). The body bytes
 // are re-sent on each attempt. On success it returns the response; the caller
 // is responsible for closing the body and checking the status.
-func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response, error) {
+func (c *Client) doRequest(ctx context.Context, method, urlPath string, body []byte) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	attempts := c.maxRetries() + 1
 	var lastErr error
 	for attempt := range attempts {
@@ -85,7 +89,7 @@ func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response,
 		if body != nil {
 			reader = bytes.NewReader(body)
 		}
-		req, err := http.NewRequest(method, c.BaseURL+urlPath, reader)
+		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+urlPath, reader)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create request: %w", err)
 		}
@@ -93,6 +97,9 @@ func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response,
 
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
 			continue
 		}
@@ -115,6 +122,8 @@ type CompletionOptions struct {
 	ToolChoice     any
 	ResponseFormat *ResponseFormat
 	Stream         bool
+	// Context ends the request early when it is cancelled; nil never does.
+	Context context.Context
 }
 
 // ChatCompletion sends a chat completion request and returns the full response
@@ -137,7 +146,7 @@ func (c *Client) ChatCompletionWithOptions(messages []ChatMessage, opts Completi
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/chat/completions", body)
+	resp, err := c.doRequest(opts.Context, "POST", "/chat/completions", body)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +244,7 @@ func (c *Client) ChatCompletionStream(messages []ChatMessage, maxTokens int, tem
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/chat/completions", body)
+	resp, err := c.doRequest(context.Background(), "POST", "/chat/completions", body)
 	if err != nil {
 		return err
 	}
@@ -270,7 +279,7 @@ func (c *Client) ChatCompletionStreamWithOptions(messages []ChatMessage, opts Co
 			return nil, fmt.Errorf("failed to marshal request: %w", err)
 		}
 
-		resp, err := c.doRequest("POST", "/chat/completions", body)
+		resp, err := c.doRequest(opts.Context, "POST", "/chat/completions", body)
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +409,7 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 
 // ListModels fetches available models from the /models endpoint
 func (c *Client) ListModels() (*ModelsResponse, error) {
-	resp, err := c.doRequest("GET", "/models", nil)
+	resp, err := c.doRequest(context.Background(), "GET", "/models", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +440,7 @@ func (c *Client) Embeddings(input []string, model string) ([][]float32, error) {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/embeddings", body)
+	resp, err := c.doRequest(context.Background(), "POST", "/embeddings", body)
 	if err != nil {
 		return nil, err
 	}

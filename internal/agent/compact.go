@@ -201,7 +201,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 	resp, err := a.Client.ChatCompletionWithOptions([]client.ChatMessage{
 		{Role: "system", Content: "You faithfully summarize conversations."},
 		{Role: "user", Content: prompt},
-	}, client.CompletionOptions{MaxTokens: maxTok, Temperature: a.Temperature})
+	}, client.CompletionOptions{MaxTokens: maxTok, Temperature: a.Temperature, Context: ctx})
 	if err != nil || len(resp.Choices) == 0 {
 		return nil, false
 	}

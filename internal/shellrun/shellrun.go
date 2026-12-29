@@ -67,7 +67,13 @@ func RunInteractive(command, shell string) error {
 // the model. A non-zero exit is returned as an error with the captured output
 // included so callers can surface it.
 func RunCapture(ctx context.Context, command, shell string) (string, error) {
+	return RunCaptureIn(ctx, "", command, shell)
+}
+
+// RunCaptureIn is RunCapture in the folder dir; "" is the current one.
+func RunCaptureIn(ctx context.Context, dir, command, shell string) (string, error) {
 	cmd := shellCommand(ctx, command, shell)
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {

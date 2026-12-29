@@ -38,7 +38,7 @@ func (t *runCommandTool) Execute(ctx context.Context, args json.RawMessage) (str
 	if a.Command == "" {
 		return "", fmt.Errorf("command is required")
 	}
-	out, err := shellrun.RunCapture(ctx, a.Command, t.ws.Shell)
+	out, err := shellrun.RunCaptureIn(ctx, t.ws.Root, a.Command, t.ws.Shell)
 	out = t.ws.truncate(out)
 	if err != nil {
 		// Return the output alongside the error message so the model can react.
