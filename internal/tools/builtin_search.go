@@ -85,9 +85,11 @@ type grepTool struct{ ws *Workspace }
 // defaultGrepMaxResults caps grep output when max_results is not given.
 const defaultGrepMaxResults = 200
 
-func (t *grepTool) Name() string        { return "grep" }
-func (t *grepTool) Description() string { return "Recursively search file contents for a Go regular expression. Output: one 'path:line: text' line per match (paths relative to the search root, '/' separated), sorted by path then line number, capped at max_results with a truncation note. Skips binary files and junk directories (.git, node_modules, vendor, bin, dist, target)." }
-func (t *grepTool) Risk() RiskLevel     { return RiskRead }
+func (t *grepTool) Name() string { return "grep" }
+func (t *grepTool) Description() string {
+	return "Recursively search file contents for a Go regular expression. Output: one 'path:line: text' line per match (paths relative to the search root, '/' separated), sorted by path then line number, capped at max_results with a truncation note. Skips binary files and junk directories (.git, node_modules, vendor, bin, dist, target)."
+}
+func (t *grepTool) Risk() RiskLevel { return RiskRead }
 func (t *grepTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
@@ -220,9 +222,11 @@ type globTool struct{ ws *Workspace }
 // maxGlobResults caps glob output.
 const maxGlobResults = 500
 
-func (t *globTool) Name() string        { return "glob" }
-func (t *globTool) Description() string { return "Find files by name pattern, e.g. \"*.go\" or \"src/**/*.go\". '**' spans any number of path segments; '*' and '?' match within one segment; matching is case-insensitive. A pattern with no '/' or wildcard matches files in the search root only. Output: sorted '/'-separated paths relative to the search root, one per line, capped at 500." }
-func (t *globTool) Risk() RiskLevel     { return RiskRead }
+func (t *globTool) Name() string { return "glob" }
+func (t *globTool) Description() string {
+	return "Find files by name pattern, e.g. \"*.go\" or \"src/**/*.go\". '**' spans any number of path segments; '*' and '?' match within one segment; matching is case-insensitive. A pattern with no '/' or wildcard matches files in the search root only. Output: sorted '/'-separated paths relative to the search root, one per line, capped at 500."
+}
+func (t *globTool) Risk() RiskLevel { return RiskRead }
 func (t *globTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
