@@ -113,7 +113,11 @@ func resolveRole(cmd *cobra.Command) error {
 
 // Execute runs the root command
 func Execute() error {
-	return rootCmd.Execute()
+	err := rootCmd.Execute()
+	if hint := firstRunHint(config.GetConfigPath(), err); hint != "" {
+		_, _ = fmt.Fprintln(os.Stderr, hint)
+	}
+	return err
 }
 
 // activeRoleSystem returns the system prompt of the role selected via --role
