@@ -36,6 +36,7 @@ type Config struct {
 	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
 	RepoMap        bool `mapstructure:"repo_map"`
 	Subagents      bool `mapstructure:"subagents"`
+	Memory         bool `mapstructure:"memory"` // notes about a project that outlive a session
 
 	// Orchestration. Models are extra models subagents and swarms may use;
 	// GPUs tell the scheduler how much memory each card has.
@@ -79,6 +80,7 @@ func DefaultConfig() *Config {
 		EmbeddingModel:       "nomic-embed-text",
 		RepoMap:              true,
 		Subagents:            true,
+		Memory:               true,
 	}
 }
 
@@ -125,6 +127,7 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("agent_max_tokens", "LT_AGENT_MAX_TOKENS")
 	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
 	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
+	_ = viper.BindEnv("memory", "LT_MEMORY")
 
 	// Read config file (ignore if not found)
 	if err := viper.ReadInConfig(); err != nil {

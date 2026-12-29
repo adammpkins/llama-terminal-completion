@@ -297,6 +297,8 @@ func TestRedact(t *testing.T) {
 		{"token: abc123", "token: [redacted]"},
 		{"DB_PASSWORD = s3cr3t-value", "DB_PASSWORD = [redacted]"},
 		{"api_key:xyz", "api_key:[redacted]"},
+		{`{"password": "correct horse", "n": 1}`, `{"password": [redacted], "n": 1}`},
+		{"X-Api-Key: xyz", "X-Api-Key: [redacted]"},
 		{"the token count is 5", "the token count is 5"},
 		{"sk-abc123", "sk-abc123"},
 		{"Bearer short", "Bearer short"},
@@ -603,5 +605,16 @@ func TestPrompt(t *testing.T) {
 	}
 	if p := s.Prompt("jwt auth", 0); p != "" {
 		t.Errorf("zero budget prompt = %q, want empty", p)
+	}
+}
+
+func TestSearchFindsWordsInOtherAlphabets(t *testing.T) {
+	s, _ := openStore(t, filepath.Join(t.TempDir(), "proj"))
+	want, _, err := s.Add(KindFact, "Die Prüfung läuft nachts", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Search("prüfung", 3); len(got) != 1 || got[0].ID != want.ID {
+		t.Errorf("Search = %+v", got)
 	}
 }

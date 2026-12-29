@@ -123,7 +123,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			task = planModePrompt + "\n" + task
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
-		updated, out, rerr := a.RunTurn(ctx, rt.withRepoMap(ctx, prior))
+		updated, out, rerr := a.RunTurn(ctx, rt.withProjectContext(ctx, prior))
 		tr.finish()
 		if rerr != nil {
 			return rerr
@@ -134,7 +134,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		a.SystemPrompt = base
-		first := rt.withRepoMap(ctx, []client.ChatMessage{{Role: "user", Content: task}})
+		first := rt.withProjectContext(ctx, []client.ChatMessage{{Role: "user", Content: task}})
 		out, rerr := a.Run(ctx, first[0].Content)
 		tr.finish()
 		if rerr != nil {
