@@ -14,6 +14,7 @@ import (
 type Change struct {
 	Path     string // as the model wrote it
 	Old, New string // the whole text; Old is empty for a new file
+	Note     string // extra remark for the result, e.g. when matching was lenient
 
 	abs    string
 	exists bool
@@ -166,10 +167,19 @@ func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 		return nil, fmt.Errorf("'old' and 'new' differ only in their line endings, and edit_file keeps those of the file")
 	}
 	switch count := strings.Count(text, old); count {
-	case 0:
-		return nil, fmt.Errorf("'old' text not found in %s", a.Path)
 	case 1:
 		// unique match — proceed
+	case 0:
+		// small models fumble whitespace; try once more, line by line
+		start, end, newRepl, err := forgivingMatch(a.Path, text, old, repl)
+		if err != nil {
+			return nil, err
+		}
+		if start < 0 {
+			return nil, notFoundError(a.Path, text, old, repl)
+		}
+		edited := replaceKeepingEndings(content, start, text[start:end], newRepl)
+		return &Change{Path: a.Path, Old: content, New: edited, Note: "matched although whitespace differed", abs: abs, exists: true}, nil
 	default:
 		return nil, fmt.Errorf("'old' text matches %d times in %s; include more surrounding context so it is unique", count, a.Path)
 	}
@@ -228,7 +238,11 @@ func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Edited %s\n%s", c.Path, PreviewEdit(a.Old, a.New)), nil
+	out := fmt.Sprintf("Edited %s\n%s", c.Path, PreviewEdit(a.Old, a.New))
+	if c.Note != "" {
+		out += "\n(" + c.Note + ")"
+	}
+	return out, nil
 }
 
 // PreviewEdit returns a short unified-style preview of an edit for confirmation
