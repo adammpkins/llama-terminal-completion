@@ -191,9 +191,9 @@ func TestTuneCmdAsksBeforeSaving(t *testing.T) {
 	_, configDir := agentSandbox(t)
 	rolePath := filepath.Join(configDir, "roles", "sql.yaml")
 	writeAuditLog(t, configDir, findingsLog())
-	oldTerminal := isTerminalFunc
-	isTerminalFunc = func(io.Reader) bool { return true }
-	t.Cleanup(func() { isTerminalFunc = oldTerminal })
+	oldStdin := stdinStatFunc
+	stdinStatFunc = func() bool { return false }
+	t.Cleanup(func() { stdinStatFunc = oldStdin })
 
 	put(t, rolePath, sqlRoleYAML)
 	out, _, err := tuneRun(t, tuneOpts{days: 30, in: strings.NewReader("y\n")}, "sql")
@@ -230,7 +230,9 @@ func TestTuneCmdWithoutATerminalChangesNothing(t *testing.T) {
 	put(t, filepath.Join(configDir, "roles", "sql.yaml"), sqlRoleYAML)
 	writeAuditLog(t, configDir, findingsLog())
 
-	// isTerminalFunc keeps its real value: a plain reader is not a terminal.
+	oldStdin := stdinStatFunc
+	stdinStatFunc = func() bool { return true }
+	t.Cleanup(func() { stdinStatFunc = oldStdin })
 	out, _, err := tuneRun(t, tuneOpts{days: 30, in: strings.NewReader("y\n")}, "sql")
 	if err != nil {
 		t.Fatal(err)

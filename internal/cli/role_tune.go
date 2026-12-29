@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/roles"
@@ -26,13 +25,6 @@ var (
 
 // nowFunc is the clock tune uses for --days; tests pin it.
 var nowFunc = time.Now
-
-// isTerminalFunc reports whether r is an interactive terminal; tests replace
-// it.
-var isTerminalFunc = func(r io.Reader) bool {
-	f, ok := r.(*os.File)
-	return ok && term.IsTerminal(int(f.Fd()))
-}
 
 var roleTuneCmd = &cobra.Command{
 	Use:   "tune [role]",
@@ -124,7 +116,7 @@ func undoLearned(cmd *cobra.Command, r *roles.Role, out io.Writer) error {
 // role, reporting what happened to out.
 func saveChange(cmd *cobra.Command, r *roles.Role, proposed string, out io.Writer) error {
 	if !tuneYes {
-		if !isTerminalFunc(cmd.InOrStdin()) {
+		if stdinStatFunc() {
 			_, _ = fmt.Fprintln(out, "not a terminal; nothing saved (use --yes to save without asking)")
 			return nil
 		}
