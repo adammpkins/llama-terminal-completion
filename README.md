@@ -1,6 +1,6 @@
 # LlamaTerm
 
-![LlamaTerm Logo](assets/llama-md.png)
+<img src="docs/brand/sizes/badge-512.png" width="220" alt="LlamaTerm logo: a calm llama behind frosted glass at dusk">
 
 **AI assistant in your terminal** — works with any OpenAI-compatible API.
 
