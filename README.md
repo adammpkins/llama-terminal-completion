@@ -277,10 +277,9 @@ Models that do not fit on a card together wait for each other. The agent can han
 ```bash
 lt swarm "how does the scheduler decide who goes first?"
 lt swarm --models quick,big --judge big "find the bug in the retry loop"
-lt swarm --edit --check "go test ./..." "fix the failing test"    # experimental
 ```
 
-`lt swarm` is read-only: every model answers, a judge picks the best answer. With `--edit` each model works in a git worktree of its own, results that fail `--check` are out, and you are asked before the winner's changes reach your folder.
+`lt swarm` is read-only: every model answers, a judge picks the best answer.
 
 ### Unattended runs
 

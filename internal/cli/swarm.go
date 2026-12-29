@@ -18,25 +18,18 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
-	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 	"github.com/adammpkins/llama-terminal-completion/internal/hooks"
 	"github.com/adammpkins/llama-terminal-completion/internal/models"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/swarm"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
-	"github.com/adammpkins/llama-terminal-completion/internal/worktree"
 )
 
 type swarmOptions struct {
 	models  []string
 	judge   string
 	noJudge bool
-	edit    bool
-	check   string
 	json    bool
-	yes     bool
 }
 
 var swarmOpts swarmOptions
@@ -50,16 +43,10 @@ Models that do not fit on the graphics card together wait for each other (see
 
 Every model works read-only in the current folder. A judge, the default model
 unless --judge names another, picks the best answer, which goes to standard
-output. The comparison goes to standard error.
-
-With --edit (experimental) every model changes files in a git worktree of its
-own instead. It has no shell there. --check runs a command in each worktree,
-and a result that fails it cannot win. You see the winner's changes and decide
-whether they are applied to your folder.`,
+output. The comparison goes to standard error.`,
 	Example: `  lt swarm "how does the scheduler decide who goes first?"
   lt swarm --models fast,smart --judge smart "find the bug in the retry loop"
-  lt swarm --no-judge "summarize the TODO comments"
-  lt swarm --edit --check "go test ./..." "fix the failing test"`,
+  lt swarm --no-judge "summarize the TODO comments"`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: runSwarm,
 }
@@ -69,10 +56,7 @@ func init() {
 	f.StringSliceVar(&swarmOpts.models, "models", nil, "models to ask, by their names in the config; a name given twice is asked twice (default: all)")
 	f.StringVar(&swarmOpts.judge, "judge", "", "model that picks the best answer (default: the default model)")
 	f.BoolVar(&swarmOpts.noJudge, "no-judge", false, "print every answer instead of picking one")
-	f.BoolVar(&swarmOpts.edit, "edit", false, "let every model change files in its own git worktree (experimental)")
-	f.StringVar(&swarmOpts.check, "check", "", "with --edit: command that a result must pass to win")
-	f.BoolVar(&swarmOpts.json, "json", false, "print one JSON object; with --edit it applies nothing unless --yes is given")
-	f.BoolVarP(&swarmOpts.yes, "yes", "y", false, "with --edit: apply the winner's changes without asking")
+	f.BoolVar(&swarmOpts.json, "json", false, "print one JSON object")
 	rootCmd.AddCommand(swarmCmd)
 }
 
@@ -83,12 +67,9 @@ var userCacheDirFunc = os.UserCacheDir
 type swarmEntry struct {
 	target  models.Target
 	outcome swarm.Outcome
-	tree    *worktree.Tree // with --edit
-	keep    bool           // leave the worktree and its branch behind
-	text    string         // the answer, or the diff with --edit
+	text    string // the answer
 	err     error
-	check   string // "", "passed" or how it failed
-	score   int    // -1 without one
+	score   int // -1 without one
 	tokens  int
 }
 
@@ -97,7 +78,6 @@ type swarmReport struct {
 	Task       string           `json:"task"`
 	Winner     string           `json:"winner"`
 	Reason     string           `json:"reason"`
-	Applied    bool             `json:"applied"`
 	Candidates []swarmCandidate `json:"candidates"`
 }
 
@@ -107,8 +87,6 @@ type swarmCandidate struct {
 	Text     string `json:"text"`
 	Error    string `json:"error,omitempty"`
 	Score    int    `json:"score"` // -1 without one
-	Check    string `json:"check,omitempty"`
-	Branch   string `json:"branch,omitempty"` // only when it was kept
 	Tokens   int    `json:"tokens"`
 	WaitedMs int64  `json:"waited_ms"`
 	TookMs   int64  `json:"took_ms"`
@@ -118,7 +96,7 @@ type swarmCandidate struct {
 type swarmRun struct {
 	opts     swarmOptions
 	task     string
-	dir      string // the user's folder, or the top of the repository with --edit
+	dir      string // the user's folder
 	registry *models.Registry
 	hooks    *hooks.Set
 	entries  []*swarmEntry
@@ -127,11 +105,8 @@ type swarmRun struct {
 
 func runSwarm(cmd *cobra.Command, args []string) error {
 	opts := swarmOpts
-	if opts.check != "" && !opts.edit {
-		return errors.New("--check needs --edit")
-	}
-	if opts.noJudge && (opts.edit || opts.judge != "") {
-		return errors.New("--no-judge does not go together with --edit or --judge")
+	if opts.noJudge && opts.judge != "" {
+		return errors.New("--no-judge does not go together with --judge")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -154,22 +129,13 @@ func runSwarm(cmd *cobra.Command, args []string) error {
 	if err := r.pickModels(); err != nil {
 		return err
 	}
-	if opts.edit {
-		defer r.removeTrees()
-		if err := r.createTrees(ctx); err != nil {
-			return err
-		}
-	}
 
 	r.ask(ctx)
-	if opts.edit && ctx.Err() == nil {
-		r.collectEdits(ctx)
-	}
 	if ctx.Err() != nil {
 		return errors.New("interrupted")
 	}
 	if opts.noJudge {
-		return r.finish(-1, "", false, nil)
+		return r.finish(-1, "", nil)
 	}
 	verdict, err := r.judge(ctx, judge)
 	if ctx.Err() != nil {
@@ -177,22 +143,15 @@ func runSwarm(cmd *cobra.Command, args []string) error {
 	}
 	if err != nil {
 		// The work is done and paid for: show it instead of throwing it away.
-		for _, e := range r.entries {
-			e.keep = e.tree != nil && e.err == nil
-		}
-		return r.finish(-1, "", false, fmt.Errorf("the judge failed: %w", err))
+		return r.finish(-1, "", fmt.Errorf("the judge failed: %w", err))
 	}
 	for i, e := range r.entries {
 		e.score = verdict.Scores[i]
 	}
 	if verdict.Winner < 0 {
-		return r.finish(-1, "", false, fmt.Errorf("no model gave a usable answer: %s", verdict.Reason))
+		return r.finish(-1, "", fmt.Errorf("no model gave a usable answer: %s", verdict.Reason))
 	}
-	applied := false
-	if opts.edit {
-		applied, err = r.apply(ctx, r.entries[verdict.Winner])
-	}
-	return r.finish(verdict.Winner, verdict.Reason, applied, err)
+	return r.finish(verdict.Winner, verdict.Reason, nil)
 }
 
 // pickModels turns --models into the entries of the run.
@@ -225,33 +184,6 @@ func (r *swarmRun) pickModels() error {
 	return nil
 }
 
-// createTrees gives every entry a worktree of the user's last commit.
-func (r *swarmRun) createTrees(ctx context.Context) error {
-	if !gitInsideWorkTree(ctx, r.dir) {
-		return errors.New("--edit needs a git repository")
-	}
-	dirty, err := worktree.Dirty(ctx, r.dir)
-	if err != nil {
-		return err
-	}
-	if dirty {
-		return errors.New("--edit starts from the last commit, and this folder has uncommitted changes: commit or stash them first")
-	}
-	// Differences name files from the top of the repository.
-	r.dir = repoTop(ctx, r.dir)
-	parent, err := worktreeParent(r.dir)
-	if err != nil {
-		return err
-	}
-	stamp := time.Now().Format("20060102-150405")
-	for i, e := range r.entries {
-		if e.tree, err = worktree.Create(ctx, r.dir, parent, fmt.Sprintf("swarm-%s-%d", stamp, i+1)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // worktreeParent returns the folder for lt's own worktrees of a repository.
 func worktreeParent(repo string) (string, error) {
 	cache, err := userCacheDirFunc()
@@ -262,22 +194,6 @@ func worktreeParent(repo string) (string, error) {
 	return parent, os.MkdirAll(parent, 0o700)
 }
 
-// removeTrees cleans up, also after an interrupt.
-func (r *swarmRun) removeTrees() {
-	for _, e := range r.entries {
-		if e.tree == nil {
-			continue
-		}
-		if e.keep {
-			r.logf("Kept: %s in %s\n", e.tree.Branch, e.tree.Dir)
-			continue
-		}
-		if err := e.tree.Remove(context.Background(), true); err != nil {
-			r.logf("Could not remove the worktree %s: %v\n", e.tree.Dir, err)
-		}
-	}
-}
-
 // ask runs the task on every model.
 func (r *swarmRun) ask(ctx context.Context) {
 	var mapMu sync.Mutex // one repository map at a time is enough work
@@ -285,19 +201,11 @@ func (r *swarmRun) ask(ctx context.Context) {
 	for i, e := range r.entries {
 		jobs[i] = swarm.Job{Target: e.target, Run: func(ctx context.Context) (string, error) {
 			rt := &agentRuntime{dir: r.dir, hookSet: r.hooks, window: e.target.ContextWindow}
-			if e.tree != nil {
-				rt.dir = e.tree.Dir
-			}
 			rt.client = client.NewClient(e.target.BaseURL, e.target.APIKey, e.target.Model)
 			if rt.window == 0 {
 				rt.window = rt.client.DiscoverContextWindow(ctx)
 			}
-			rt.full = tools.DefaultRegistry(&tools.Workspace{Root: rt.dir, Shell: cfg.Shell}, nil)
-			if e.tree != nil {
-				rt.full = rt.full.Without("run_command")
-			} else {
-				rt.full = rt.full.ReadOnly()
-			}
+			rt.full = tools.DefaultRegistry(&tools.Workspace{Root: rt.dir, Shell: cfg.Shell}, nil).ReadOnly()
 			a := rt.newAgent()
 			a.Registry = a.Registry.Without("delegate_task", "remember")
 			audit := auditLogger()
@@ -318,37 +226,6 @@ func (r *swarmRun) ask(ctx context.Context) {
 	})
 	for i, e := range r.entries {
 		e.outcome, e.text, e.err = outcomes[i], outcomes[i].Text, outcomes[i].Err
-	}
-}
-
-// collectEdits commits what every model changed, checks it, and makes the
-// difference the text to judge.
-func (r *swarmRun) collectEdits(ctx context.Context) {
-	for _, e := range r.entries {
-		if e.err != nil {
-			continue
-		}
-		e.text = ""
-		_, changed, err := e.tree.Commit(ctx, "lt swarm: "+oneLine(r.task, 60))
-		if err == nil && !changed {
-			err = errors.New("made no changes")
-		}
-		if err == nil {
-			e.text, err = e.tree.Diff(ctx)
-		}
-		if err != nil {
-			e.err = err
-			continue
-		}
-		if r.opts.check == "" {
-			continue
-		}
-		r.logf("%s: checking\n", e.target.Name)
-		e.check = "passed"
-		if out, err := shellrun.RunCaptureIn(ctx, e.tree.Dir, r.opts.check, cfg.Shell); err != nil {
-			e.check = "failed: " + err.Error()
-			r.logf("%s: check failed\n%s\n", e.target.Name, strings.TrimSpace(lastBytes(out, 2000)))
-		}
 	}
 }
 
@@ -387,48 +264,14 @@ func (r *swarmRun) judge(ctx context.Context, t models.Target) (swarm.Verdict, e
 	}
 	cs := make([]swarm.Candidate, len(r.entries))
 	for i, e := range r.entries {
-		cs[i] = swarm.Candidate{Name: e.target.Name, Text: e.text, Err: e.err, CheckRan: e.check != "", CheckOK: e.check == "passed"}
+		cs[i] = swarm.Candidate{Name: e.target.Name, Text: e.text, Err: e.err}
 	}
 	return swarm.Judge(ctx, ask, r.task, cs, budget)
 }
 
-// apply shows the winner's changes and brings them into the user's folder
-// once the user agrees. What is not applied stays on its branch.
-func (r *swarmRun) apply(ctx context.Context, winner *swarmEntry) (bool, error) {
-	winner.keep = true
-	if !r.opts.json {
-		_, _ = fmt.Fprintln(r.out, shellrun.Visible(strings.TrimSpace(winner.text)))
-	}
-	if !r.opts.yes {
-		if r.opts.json || stdinStatFunc() {
-			return false, nil
-		}
-		if ok, err := shellrun.Confirm("Apply these changes to your folder? [y/N]: ", stdinForConfirm, r.log); err != nil || !ok {
-			return false, err
-		}
-	}
-	mgr := checkpoint.NewManager(r.dir, "")
-	if _, err := mgr.Capture(); err != nil {
-		return false, fmt.Errorf("taking a checkpoint: %w", err)
-	}
-	_ = mgr.Prune(checkpoint.MaxRetention)
-	filters, err := gitsafe.FilterArgs(ctx, r.dir)
-	if err != nil {
-		return false, fmt.Errorf("read the git filters: %w", err)
-	}
-	// Not --3way: that one leaves conflict markers behind when it fails.
-	cmd := gitsafe.Command(ctx, r.dir, append(filters, "apply")...)
-	cmd.Stdin = strings.NewReader(winner.text)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("the changes no longer fit your folder, which is as it was; they are kept on the branch %s: %w\n%s", winner.tree.Branch, err, strings.TrimSpace(string(out)))
-	}
-	winner.keep = false
-	return true, nil
-}
-
 // finish prints the results and returns err, or an error of its own when
 // there is nothing to show.
-func (r *swarmRun) finish(winner int, reason string, applied bool, err error) error {
+func (r *swarmRun) finish(winner int, reason string, err error) error {
 	usable := false
 	for _, e := range r.entries {
 		usable = usable || e.err == nil && strings.TrimSpace(e.text) != ""
@@ -441,17 +284,14 @@ func (r *swarmRun) finish(winner int, reason string, applied bool, err error) er
 		name = r.entries[winner].target.Name
 	}
 	if r.opts.json {
-		report := swarmReport{Task: r.task, Winner: name, Reason: reason, Applied: applied}
+		report := swarmReport{Task: r.task, Winner: name, Reason: reason}
 		for _, e := range r.entries {
 			c := swarmCandidate{
-				Name: e.target.Name, Model: e.target.Model, Text: e.text, Score: e.score, Check: e.check, Tokens: e.tokens,
+				Name: e.target.Name, Model: e.target.Model, Text: e.text, Score: e.score, Tokens: e.tokens,
 				WaitedMs: e.outcome.Waited.Milliseconds(), TookMs: e.outcome.Took.Milliseconds(),
 			}
 			if e.err != nil {
 				c.Error = e.err.Error()
-			}
-			if e.keep {
-				c.Branch = e.tree.Branch
 			}
 			report.Candidates = append(report.Candidates, c)
 		}
@@ -465,7 +305,7 @@ func (r *swarmRun) finish(winner int, reason string, applied bool, err error) er
 	}
 
 	switch {
-	case winner >= 0 && !r.opts.edit:
+	case winner >= 0:
 		_, _ = fmt.Fprintln(r.out, strings.TrimSpace(r.entries[winner].text))
 	case winner < 0:
 		for _, e := range r.entries {
@@ -477,13 +317,6 @@ func (r *swarmRun) finish(winner int, reason string, applied bool, err error) er
 	r.table()
 	if winner >= 0 {
 		r.logf("Best: %s. %s\n", name, reason)
-	}
-	if r.opts.edit && winner >= 0 {
-		if applied {
-			r.logf("Applied. `lt undo` takes it back.\n")
-		} else if err == nil {
-			r.logf("Not applied. To take the changes later: git merge %s\n", r.entries[winner].tree.Branch)
-		}
 	}
 	return err
 }
@@ -497,11 +330,8 @@ func (r *swarmRun) table() {
 		if e.score >= 0 {
 			score = strconv.Itoa(e.score)
 		}
-		switch {
-		case e.err != nil:
+		if e.err != nil {
 			result = oneLine(e.err.Error(), 100)
-		case e.check != "":
-			result = "check " + oneLine(e.check, 100)
 		}
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n", e.target.Name,
 			e.outcome.Took.Round(100*time.Millisecond), e.outcome.Waited.Round(100*time.Millisecond), e.tokens, score, result)

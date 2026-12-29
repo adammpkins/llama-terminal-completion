@@ -12,13 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lt setup` takes a new computer to a working model: it finds servers, helps install Ollama, picks a model that fits the hardware and saves the config. A first request that finds no server points there.
 - `lt doctor` checks the config, the server, the model, tool calls, the context window and git.
 - Several models: declare `models:` and `gpus:` in the config. Subagents can be pinned to one of them, models that do not fit on a card together wait for each other, `lt models probe` measures them and `lt stats` counts them apart.
-- `lt swarm` gives one task to several models and a judge picks the best answer. With `--edit` (experimental) each model changes files in a git worktree of its own.
+- `lt swarm` gives one task to several models and a judge picks the best answer.
 - Project memory: the agent keeps notes between sessions, `lt memory` manages them (`memory: false` turns them off).
 - `lt ci` runs the agent without questions, read-only unless told otherwise; `lt git-hook` calls lt from git hooks.
 - A file change can be accepted in part: answer `r` to a write or edit and decide hunk by hunk, in `lt agent` and in the agent chat. The model is told what you refused.
 - `lt ritual` runs a prompt on a schedule through the system's own scheduler, read-only unless told otherwise.
 - `lt role tune` proposes additions to a role from mistakes in the audit log, as a diff you confirm; `--undo` takes them out again.
 - `lt export lora` writes your saved conversations as a training set, with common secrets removed. `docs/personal-model.md` shows the rest of the way.
+- The llama from the first release is back: an empty chat opens with it when the window is large enough.
 - `lt pack` carries lt and an Ollama model to a computer without a network.
 - Experimental: `lt bg` (background jobs in their own worktree), `lt listen` (speech, transcribed locally), `lt acp` (the agent inside an editor).
 
