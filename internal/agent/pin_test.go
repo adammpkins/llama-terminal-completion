@@ -82,11 +82,16 @@ func TestPinSendsRequestsToThePinnedModel(t *testing.T) {
 	}
 }
 
+// withUsage adds a token count to a scripted response.
+func withUsage(resp string) string {
+	return strings.Replace(resp, "{", `{"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10},`, 1)
+}
+
 func TestPinAuditRowsCarryTheRightModel(t *testing.T) {
-	check := func(t *testing.T, audit []AuditEntry, subModel, subAgent string) {
+	check := func(t *testing.T, audit []AuditEntry, rows int, subModel, subAgent string) {
 		t.Helper()
-		if len(audit) != 3 {
-			t.Fatalf("%d audit rows, want 3: %+v", len(audit), audit)
+		if len(audit) != rows {
+			t.Fatalf("%d audit rows, want %d: %+v", len(audit), rows, audit)
 		}
 		byTool := map[string]AuditEntry{}
 		for _, e := range audit {
@@ -105,13 +110,13 @@ func TestPinAuditRowsCarryTheRightModel(t *testing.T) {
 
 	t.Run("pinned", func(t *testing.T) {
 		parent, _ := modelServer(t, []string{
-			toolCallResp("p1", "delegate_task", `{"task":"SUB-TASK","model":"fast"}`),
+			withUsage(toolCallResp("p1", "delegate_task", `{"task":"SUB-TASK","model":"fast"}`)),
 			finalResp("parent done"),
 		})
 		defer parent.Close()
 		pinned, _ := modelServer(t, []string{
 			toolCallResp("s1", "list_dir", `{"path":"."}`),
-			finalResp("SUB-ANSWER"),
+			withUsage(finalResp("SUB-ANSWER")),
 		})
 		defer pinned.Close()
 
@@ -121,7 +126,20 @@ func TestPinAuditRowsCarryTheRightModel(t *testing.T) {
 		if _, err := a.Run(context.Background(), "PARENT-TASK"); err != nil {
 			t.Fatal(err)
 		}
-		check(t, audit, "pinned-model", "subagent:fast")
+		check(t, audit, 4, "pinned-model", "subagent:fast")
+		var total int
+		for _, e := range audit {
+			total += e.Usage.TotalTokens
+			if e.Tool == "subagent_metrics" && (e.Model != "pinned-model" || e.Usage.TotalTokens == 0) {
+				t.Errorf("subagent_metrics row: %+v", e)
+			}
+			if e.Tool == "task_metrics" && e.Usage.TotalTokens == a.Metrics.TotalTokens {
+				t.Error("the parent's row claims the subagent's tokens")
+			}
+		}
+		if total != a.Metrics.TotalTokens {
+			t.Errorf("the rows add up to %d tokens, the task used %d", total, a.Metrics.TotalTokens)
+		}
 	})
 
 	t.Run("unpinned", func(t *testing.T) {
@@ -139,7 +157,7 @@ func TestPinAuditRowsCarryTheRightModel(t *testing.T) {
 		if _, err := a.Run(context.Background(), "PARENT-TASK"); err != nil {
 			t.Fatal(err)
 		}
-		check(t, audit, "test-model", "subagent")
+		check(t, audit, 3, "test-model", "subagent")
 	})
 }
 
