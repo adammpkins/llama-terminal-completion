@@ -36,7 +36,7 @@ func (t *writeFileTool) Execute(ctx context.Context, args json.RawMessage) (stri
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
 	}
-	abs, err := t.ws.resolve(a.Path)
+	abs, err := t.ws.resolveWrite(a.Path)
 	if err != nil {
 		return "", err
 	}
@@ -78,7 +78,7 @@ func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
 	}
-	abs, err := t.ws.resolve(a.Path)
+	abs, err := t.ws.resolveWrite(a.Path)
 	if err != nil {
 		return "", err
 	}
