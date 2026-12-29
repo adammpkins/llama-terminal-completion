@@ -27,6 +27,11 @@ type ChatMessage struct {
 	ToolCallID string `json:"tool_call_id,omitempty"`
 	// Name carries the tool name on role:"tool" result messages.
 	Name string `json:"name,omitempty"`
+
+	// What a thinking model thought before it answered. Servers call it one or
+	// the other; it goes back under the name it came with.
+	Reasoning        string `json:"reasoning,omitempty"`
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 // ContentPart is one element of a multimodal message: either text or an image.
@@ -200,6 +205,8 @@ type StreamResult struct {
 	ToolCalls    []ToolCall
 	FinishReason string
 	Usage        Usage
+
+	Reasoning, ReasoningContent string // see ChatMessage
 }
 
 // streamingChunk is the SSE chunk shape including fragmented tool-call deltas.
@@ -208,8 +215,10 @@ type StreamResult struct {
 type streamingChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			Reasoning        string `json:"reasoning"`
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Type     string `json:"type"`

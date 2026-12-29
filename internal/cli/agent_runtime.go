@@ -148,6 +148,8 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 		Temperature:   cfg.Temperature,
 		Stream:        cfg.Stream,
 		ContextWindow: rt.window,
+		// A limit the user set is a limit; the automatic one is a guess.
+		RetryCutAnswer: cfg.AgentMaxTokens == 0,
 	}
 	if !rt.hookSet.Empty() {
 		a.PreTool = func(ctx context.Context, call agent.ToolCall) error {

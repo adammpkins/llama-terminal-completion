@@ -147,6 +147,10 @@ type Agent struct {
 	// min(MaxIterations, HardMaxIterations).
 	HardMaxIterations int
 	MaxTokens         int
+	// RetryCutAnswer asks once more when an answer ran into MaxTokens, with up
+	// to twice the room if the window has it. A thinking model that went round
+	// in circles usually does not do so again.
+	RetryCutAnswer bool
 	// ContextWindow is the number of tokens the serving model accepts; 0
 	// means unknown, in which case no proactive compaction happens (only the
 	// react-to-overflow path applies).
@@ -282,7 +286,7 @@ func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]cl
 	if err != nil {
 		messages = answerOpenCalls(messages)
 	}
-	return messages, out, err
+	return dropReasoning(messages, len(messages)), out, err
 }
 
 // withInstructions adds the AGENTS.md that applies to the agent's folder.
@@ -343,6 +347,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 	nudged := false
 	overflowRetried := false // compact-once guard: at most one compaction per turn
 	compactedTo := 0         // estimate after the last proactive compaction attempt
+	maxTokens := a.MaxTokens // limit for the next answer
+	answerRetried := false   // the answer in progress already had its second try
 	consecutiveFailedRounds := 0
 	var recentCalls []string // canonical keys of recently executed tool calls
 
@@ -365,7 +371,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		}
 
 		opts := client.CompletionOptions{
-			MaxTokens:   a.MaxTokens,
+			MaxTokens:   maxTokens,
 			Temperature: a.Temperature,
 			Tools:       defs,
 			ToolChoice:  "auto",
@@ -407,7 +413,10 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
-			msg = client.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls}
+			msg = client.ChatMessage{
+				Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls,
+				Reasoning: res.Reasoning, ReasoningContent: res.ReasoningContent,
+			}
 			finishReason = res.FinishReason
 			usage = res.Usage
 			// Accumulate token usage.
@@ -456,12 +465,13 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		// limit for one answer, and an answer cut off by the old one gets
 		// another try.
 		truncated := responseTruncated(finishReason, usage, messages, defs)
-		limitHit := truncated && a.outputLimitHit(finishReason, usage, msg)
+		limitHit := truncated && outputLimitHit(maxTokens, finishReason, usage, msg)
 		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
 			a.windowAsked = true
-			limit := a.MaxTokens
 			a.ContextWindow = a.WindowFunc(ctx)
-			if limitHit && a.MaxTokens > limit {
+			larger := a.MaxTokens > maxTokens
+			maxTokens = a.MaxTokens
+			if limitHit && larger {
 				continue
 			}
 		}
@@ -469,13 +479,24 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		// Truncation check: the server did not process the full prompt, or the
 		// answer itself ran out of its output budget. Such a response is never
 		// accepted as a final answer. A reply cut by its own max_tokens cannot
-		// be fixed by compaction and fails at once; a prompt overflow gets one
-		// compaction-and-retry; anything after that fails honestly.
+		// be fixed by compaction, only by another try; a prompt overflow gets
+		// one compaction-and-retry; anything after that fails honestly.
 		if truncated {
+			// An answer that is mostly text people already saw is no thinking or
+			// tool call that needed more room: usually the model repeats itself.
+			mostlyText := len(msg.Content)/4 > maxTokens/2
+			if limitHit && a.RetryCutAnswer && !answerRetried && !mostlyText {
+				answerRetried = true
+				maxTokens = a.retryLimit(usage, messages, defs)
+				if strings.TrimSpace(msg.Content) != "" {
+					a.emit(Event{Kind: EventToken, Token: "\n\n[the answer was cut off, trying again]\n\n"})
+				}
+				continue
+			}
 			if limitHit {
 				fe := &FailureError{
 					Code: FailureTruncatedContext,
-					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", a.MaxTokens),
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", maxTokens),
 				}
 				a.emitFailure(fe)
 				return messages, "", fe
@@ -496,7 +517,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		}
 
 		a.calibrate(usage, messages, defs)
+		maxTokens, answerRetried = a.MaxTokens, false
 
+		// The thinking stays with its tool calls until the turn is over. A model
+		// that does not get it back starts to think from the beginning after
+		// every call.
 		messages = append(messages, msg)
 
 		// No tool calls => the model is done...
@@ -615,6 +640,10 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				if len(recentCalls) > repetitionWindow {
 					recentCalls = recentCalls[len(recentCalls)-repetitionWindow:]
 				}
+			} else {
+				// The thinking so far argues for what was just refused. A model
+				// that reads it again asks for the same thing over and over.
+				messages = client.WithoutReasoning(messages)
 			}
 		}
 
@@ -992,13 +1021,13 @@ func responseTruncated(finishReason string, usage client.Usage, messages []clien
 }
 
 // outputLimitHit reports whether a "length" finish reason was caused by the
-// reply exhausting MaxTokens rather than the prompt overflowing the window:
+// reply exhausting its limit rather than the prompt overflowing the window:
 // the answer was cut mid-flight, and compacting the history cannot help it.
-func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg client.ChatMessage) bool {
-	if finishReason != "length" || a.MaxTokens <= 0 {
+func outputLimitHit(limit int, finishReason string, usage client.Usage, msg client.ChatMessage) bool {
+	if finishReason != "length" || limit <= 0 {
 		return false
 	}
-	if usage.CompletionTokens >= a.MaxTokens {
+	if usage.CompletionTokens >= limit {
 		return true
 	}
 	// Servers that report no usage at all: fall back to the reply's size in
@@ -1008,9 +1037,20 @@ func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg clie
 		for _, tc := range msg.ToolCalls {
 			bytes += len(tc.Function.Arguments)
 		}
-		return bytes/4 >= a.MaxTokens*80/100
+		return bytes/4 >= limit*80/100
 	}
 	return false
+}
+
+// retryLimit is the limit for the second try of an answer that ran into
+// MaxTokens: twice as much, as far as the prompt leaves room in the window.
+func (a *Agent) retryLimit(usage client.Usage, messages []client.ChatMessage, defs []client.Tool) int {
+	prompt := usage.PromptTokens
+	if prompt == 0 {
+		prompt = a.estimate(messages, defs)
+	}
+	const margin = 256 // the server's template around the messages
+	return max(a.MaxTokens, min(2*a.MaxTokens, a.ContextWindow-prompt-margin))
 }
 
 // estimatePromptTokens approximates the token size of a request as characters
@@ -1018,7 +1058,7 @@ func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg clie
 func estimatePromptTokens(messages []client.ChatMessage, defs []client.Tool) int {
 	chars := 0
 	for _, m := range messages {
-		chars += len(m.Content)
+		chars += len(m.Content) + max(len(m.Reasoning), len(m.ReasoningContent))
 		for _, tc := range m.ToolCalls {
 			chars += len(tc.Function.Arguments)
 		}
