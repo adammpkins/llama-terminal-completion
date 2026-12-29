@@ -699,3 +699,32 @@ func TestCommitRunsNoFiltersOfTheRepository(t *testing.T) {
 		t.Errorf("programs of the repository ran:\n%s", ran)
 	}
 }
+
+func TestCommitLeavesCachesOut(t *testing.T) {
+	skipIfNoGit(t)
+	r := newRepo(t, true)
+	writeFile(t, filepath.Join(r.repo, "kept", "__pycache__", "tracked.pyc"), "old")
+	r.run(t, r.repo, "add", "-A")
+	r.run(t, r.repo, "commit", "-m", "a cache somebody committed")
+	ctx := context.Background()
+	tree, err := Create(ctx, r.repo, t.TempDir(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"sum.py", "__pycache__/sum.cpython-313.pyc", "pkg/.pytest_cache/v/x", "pkg/loose.pyc", "kept/__pycache__/tracked.pyc"} {
+		writeFile(t, filepath.Join(tree.Dir, filepath.FromSlash(f)), "new")
+	}
+	if _, made, err := tree.Commit(ctx, "work"); err != nil || !made {
+		t.Fatalf("Commit = %v, %v", made, err)
+	}
+	files, err := tree.Files(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(files, " "); got != "kept/__pycache__/tracked.pyc sum.py" {
+		t.Errorf("committed %q", got)
+	}
+	if dirty, err := Dirty(ctx, tree.Dir); err != nil || dirty {
+		t.Errorf("the tree is dirty after the commit (%v, %v), so the job could not be merged", dirty, err)
+	}
+}
