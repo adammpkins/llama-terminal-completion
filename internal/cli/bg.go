@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 	"github.com/adammpkins/llama-terminal-completion/internal/jobs"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/worktree"
@@ -324,6 +325,9 @@ func bgShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if isTerminalOutput() {
+		diff = shellrun.Visible(diff)
+	}
 	if diff = strings.TrimSpace(diff); diff != "" {
 		_, _ = fmt.Fprintf(out, "\n%s\n", diff)
 	}
@@ -383,14 +387,21 @@ func bgStop(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// bgGit runs git in the user's checkout.
+// bgGit runs git in the user's checkout, without the programs that the
+// repository's configuration names.
 func bgGit(ctx context.Context, repo string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repo
-	out, err := cmd.CombinedOutput()
+	name := args[0]
+	if name == "merge" {
+		filters, err := gitsafe.FilterArgs(ctx, repo)
+		if err != nil {
+			return "", fmt.Errorf("read the git filters: %w", err)
+		}
+		args = append(filters, args...)
+	}
+	out, err := gitsafe.Command(ctx, repo, args...).CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	if err != nil {
-		return text, fmt.Errorf("git %s: %w\n%s", args[0], err, text)
+		return text, fmt.Errorf("git %s: %w\n%s", name, err, text)
 	}
 	return text, nil
 }
@@ -452,6 +463,9 @@ func bgMerge(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(out, "%s\n%s\n", oneLine(j.Task, 200), stat)
 	if ok, err := bgConfirm(cmd, fmt.Sprintf("Merge this into %s of %s?", into, j.Repo)); err != nil || !ok {
 		return err
+	}
+	if now, err := bgGit(ctx, j.Repo, "symbolic-ref", "--short", "HEAD"); err != nil || now != into {
+		return fmt.Errorf("%s is no longer on %s: nothing was merged", j.Repo, into)
 	}
 	if _, err := bgGit(ctx, j.Repo, "merge", "--no-ff", "-m", "Merge "+j.Branch+": "+oneLine(j.Task, 60), commit); err != nil {
 		if _, inMerge := bgGit(ctx, j.Repo, "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); inMerge == nil {

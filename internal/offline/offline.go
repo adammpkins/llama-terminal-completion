@@ -248,7 +248,7 @@ func Make(ctx context.Context, dir, models string, info Info, programs []string,
 		if !strings.HasPrefix(it.name, modelsDir+"/") {
 			mode = 0o755
 		}
-		sum, err := copyFile(ctx, it.from, filepath.Join(dir, filepath.FromSlash(it.name)), mode)
+		sum, err := copyFile(ctx, it.from, filepath.Join(dir, filepath.FromSlash(it.name)), mode, "")
 		if err != nil {
 			return err
 		}
@@ -352,13 +352,8 @@ func Install(ctx context.Context, dir, models string, progress func(name string,
 		if st, err := os.Stat(from); err == nil {
 			progress("copying "+name, st.Size())
 		}
-		sum, err := copyFile(ctx, from, to, 0o644)
-		if err != nil {
+		if _, err := copyFile(ctx, from, to, 0o644, sums[name]); err != nil {
 			return err
-		}
-		if sum != sums[name] {
-			_ = os.Remove(to)
-			return fmt.Errorf("%s changed while it was copied", name)
 		}
 	}
 	return nil
@@ -398,7 +393,7 @@ func hashFile(ctx context.Context, file string) (string, error) {
 
 // copyFile copies to a temporary file that is renamed when it is complete,
 // and returns the checksum of what it wrote.
-func copyFile(ctx context.Context, from, to string, mode os.FileMode) (sum string, err error) {
+func copyFile(ctx context.Context, from, to string, mode os.FileMode, want string) (sum string, err error) {
 	in, err := os.Open(from)
 	if err != nil {
 		return "", err
@@ -422,6 +417,9 @@ func copyFile(ctx context.Context, from, to string, mode os.FileMode) (sum strin
 	}
 	if err != nil {
 		return "", err
+	}
+	if want != "" && sum != want {
+		return "", fmt.Errorf("%s changed while it was copied", from)
 	}
 	if err := os.Chmod(out.Name(), mode); err != nil {
 		return "", err

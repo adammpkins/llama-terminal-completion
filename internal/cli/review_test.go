@@ -79,7 +79,7 @@ func TestReviewInOneShotAgent(t *testing.T) {
 
 func TestReviewHunkCannotHideText(t *testing.T) {
 	out := renderHunk(hunks.Diff("a\n", "evil\x1b[8m\r\bcode\n", 3)[0], 1, 1)
-	if strings.ContainsAny(out, "\r\b") || strings.Contains(out, "\x1b[8m") || !strings.Contains(out, "evilcode") {
+	if strings.ContainsAny(out, "\r\b") || strings.Contains(out, "\x1b[8m") || !strings.Contains(out, `evil\x1b[8m\r\bcode`) {
 		t.Errorf("%q", out)
 	}
 	if out := renderHunk(hunks.Diff("a\n", "a\r\n", 3)[0], 1, 1); !strings.Contains(out, "only the line endings change") {

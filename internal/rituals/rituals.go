@@ -227,7 +227,7 @@ func Lock(path string) (unlock func(), ok bool, err error) {
 		return nil, false, err
 	}
 	if got {
-		return release(lockPath), true, nil
+		return release(lockPath, now), true, nil
 	}
 	data, err := os.ReadFile(lockPath)
 	if err != nil {
@@ -245,24 +245,41 @@ func Lock(path string) (unlock func(), ok bool, err error) {
 	if now.Sub(held) <= lockStaleAfter {
 		return nil, false, nil
 	}
-	// Stale: take it over. Losing the race to another taker
-	// just means someone else holds it now.
+	// Stale: take it over. Another process may be doing the same, and must not
+	// lose its new lock to this one. So only the holder of the guard removes a
+	// lock, and only while it is still the one that was read above.
+	guard := lockPath + ".takeover"
+	if st, err := os.Stat(guard); err == nil && time.Since(st.ModTime()) > lockStaleAfter {
+		_ = os.Remove(guard) // left by a crash
+	}
+	g, err := os.OpenFile(guard, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, false, nil
+	}
+	_ = g.Close()
+	defer func() { _ = os.Remove(guard) }()
+	if still, err := os.ReadFile(lockPath); err != nil || string(still) != string(data) {
+		return nil, false, nil
+	}
 	_ = os.Remove(lockPath)
 	got, err = acquire()
 	if err != nil {
 		return nil, false, err
 	}
 	if got {
-		return release(lockPath), true, nil
+		return release(lockPath, now), true, nil
 	}
 	return nil, false, nil
 }
 
-// release removes the lock file, ignoring a missing file so unlock is
-// idempotent.
-func release(lockPath string) func() {
+// release removes the lock taken at the given time. It ignores a missing file,
+// so unlock is idempotent, and leaves the lock of a later owner alone.
+func release(lockPath string, taken time.Time) func() {
 	return func() {
-		_ = os.Remove(lockPath)
+		data, err := os.ReadFile(lockPath)
+		if err == nil && string(data) == taken.UTC().Format(time.RFC3339Nano) {
+			_ = os.Remove(lockPath)
+		}
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -491,5 +493,54 @@ func TestInstallCommandErrors(t *testing.T) {
 	}
 	if _, _, err := InstallCommand("plan9", "/bin/lt", 5); err == nil {
 		t.Error("InstallCommand(plan9): error = nil, want error")
+	}
+}
+
+func TestUnlockLeavesALaterOwnerAlone(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	path := filepath.Join(t.TempDir(), "rituals.json")
+	freezeNow(t, now)
+	first, ok, err := Lock(path)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	freezeNow(t, now.Add(3*time.Hour))
+	second, ok, err := Lock(path)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	first()
+	if _, ok, _ := Lock(path); ok {
+		t.Error("the first owner released the second one's lock")
+	}
+	second()
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}
+
+func TestOnlyOneTakesOverAStaleLock(t *testing.T) {
+	now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	freezeNow(t, now)
+	for range 50 {
+		path := filepath.Join(t.TempDir(), "rituals.json")
+		old := now.Add(-3 * time.Hour).Format(time.RFC3339Nano)
+		if err := os.WriteFile(path+".lock", []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var won atomic.Int32
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if _, ok, _ := Lock(path); ok {
+					won.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		// None is fine: Windows does not remove a file that another one reads.
+		if won.Load() > 1 {
+			t.Fatalf("%d hold the lock", won.Load())
+		}
 	}
 }

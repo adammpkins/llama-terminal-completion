@@ -25,15 +25,24 @@ type Planner interface {
 	Plan(args json.RawMessage) (*Change, error)
 }
 
-// Write stores text, usually a part of the change, in the file. It refuses
-// when the file is no longer what the change was computed from.
-func (c *Change) Write(text string) error {
+// Check returns an error when the file is no longer what the change was
+// computed from.
+func (c *Change) Check() error {
 	data, err := os.ReadFile(c.abs)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read %s: %w", c.Path, err)
 	}
 	if (err == nil) != c.exists || string(data) != c.Old {
 		return fmt.Errorf("%s changed while the user was reviewing; nothing was written", c.Path)
+	}
+	return nil
+}
+
+// Write stores text, usually a part of the change, in the file, unless Check
+// refuses.
+func (c *Change) Write(text string) error {
+	if err := c.Check(); err != nil {
+		return err
 	}
 	return writeWithParents(c.abs, c.Path, text)
 }
