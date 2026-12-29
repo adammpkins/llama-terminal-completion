@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
@@ -19,12 +18,8 @@ import (
 // agent frontend (one-shot `agent`, the plain REPL, and the Bubble Tea TUI):
 // built-in tools, an optional rag_search tool, and any mounted MCP servers. The
 // returned cleanup closes MCP sessions and must be called by the caller.
-func buildAgentRuntime() (*tools.Workspace, *tools.Registry, func(), error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, nil, func() {}, fmt.Errorf("cannot determine working directory: %w", err)
-	}
-	ws := &tools.Workspace{Root: cwd, AllowOutside: agentAllowOutside, Shell: cfg.Shell}
+func buildAgentRuntime(dir string) (*tools.Workspace, *tools.Registry, func(), error) {
+	ws := &tools.Workspace{Root: dir, AllowOutside: agentAllowOutside, Shell: cfg.Shell}
 	registry := tools.DefaultRegistry(ws, nil)
 	if len(agentTools) > 0 {
 		registry = registry.Filter(agentTools)
