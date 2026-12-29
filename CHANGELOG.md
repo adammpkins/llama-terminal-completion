@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lt setup` takes a new computer to a working model: it finds servers, helps install Ollama, picks a model that fits the hardware and saves the config. A first request that finds no server points there.
+- `lt setup` takes a new computer to a working model: it finds servers, helps install Ollama, picks a model that fits the hardware and saves the config. A first request that finds no server points there. It says when the context window is too small for the agent and how to raise it, and on Windows it suggests WSL2, once.
 - `lt doctor` checks the config, the server, the model, tool calls, the context window and git.
 - Several models: declare `models:` and `gpus:` in the config. Subagents can be pinned to one of them, models that do not fit on a card together wait for each other, `lt models probe` measures them and `lt stats` counts them apart.
 - `lt swarm` gives one task to several models and a judge picks the best answer.
-- Project memory: the agent keeps notes between sessions, `lt memory` manages them (`memory: false` turns them off).
+- Project memory: the agent keeps notes between sessions with its `remember` and `recall` tools, `lt memory` manages them (`memory: false` turns them off).
 - `lt ci` runs the agent without questions, read-only unless told otherwise; `lt git-hook` calls lt from git hooks.
 - A file change can be accepted in part: answer `r` to a write or edit and decide hunk by hunk, in `lt agent` and in the agent chat. The model is told what you refused.
 - `lt ritual` runs a prompt on a schedule through the system's own scheduler, read-only unless told otherwise.
@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lt export lora` writes your saved conversations as a training set, with common secrets removed. `docs/personal-model.md` shows the rest of the way.
 - The llama from the first release is back: an empty chat opens with it when the window is large enough.
 - `lt pack` carries lt and an Ollama model to a computer without a network.
-- Experimental: `lt bg` (background jobs in their own worktree), `lt listen` (speech, transcribed locally), `lt acp` (the agent inside an editor).
+- `lt undo --session <name>` reaches the checkpoints of runs with `--session`, and `lt undo` says when other sessions have some.
+- `/clear`, `/tools` and `/help` in the full-screen agent chat. Before, they were sent to the model.
+- Experimental: `lt bg` (background jobs in their own worktree; it warns when a job changed the tests its own check runs), `lt listen` (speech, transcribed locally), `lt acp` (the agent inside an editor).
 
 ### Changed
 
@@ -29,10 +31,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The warning after a run without tool calls says what it means and where to check.
 - A thinking model gets its thinking back until the turn is over. Before, it had to think from the beginning after every tool call. Thinking that led to a call you refused is left out, and the thinking is not saved with the session.
 - Thinking or a tool call that runs into the automatic answer limit gets one more try, with up to twice the room if the context window has it. Thinking models lose fewer runs that way. A limit you set with `agent_max_tokens` stays a limit.
+- `lt ask` and `lt fix` send an argument and piped input together. Before, an argument made them drop the piped text. `lt ask "..."` therefore reads standard input whenever it is not a terminal; add `</dev/null` in a script that leaves it open.
+- `lt undo` and the agent chat print the full command that restores a checkpoint.
+
+### Fixed
+
+- `--config` was ignored. It now names the config file, also for the background jobs a command starts, and a missing file is an error.
+- The `tools` list of a role was only shown. It now limits the agent, and it can only take tools away. An empty list survives `lt role tune`.
+- `edit_file` finds text of several lines in files with Windows line endings, keeps the endings of the file, and says in its description that the text must occur exactly once.
+- Conversations saved with `/save` in the plain chat show up in `lt history list`.
+- `lt quick` and `lt complete` ask for a command in the syntax of the shell that will run it. Before, they asked for Unix commands on Windows.
+- Agent runs in a session whose name has a space or another character git refuses in a ref get git checkpoints too.
 
 ### Security
 
 - Control characters in a command or a file change are shown as codes such as `\x1b` where you approve it, so text cannot hide what it does. This also holds for `lt cmd`.
+- An `@word` in piped or spoken text no longer pulls in a local file or a URL. Only what you type is searched for references.
 
 ## [2.1.0] - 2026-12-29
 

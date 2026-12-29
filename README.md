@@ -92,13 +92,13 @@ lt ask "What's wrong here? @error.log"
 cat error.log | lt fix
 ```
 
-Piped input is read only when you give no question argument. `cat error.log | lt ask "What's wrong?"` sends the question alone and drops the log. To send both, put both in the pipe:
+`ask` and `fix` take an argument and piped input together. The argument comes first, then a blank line and the piped text:
 
 ```bash
-{ echo "What changed here?"; git diff; } | lt ask
+git diff | lt ask "What changed here?"
 ```
 
-In PowerShell: `"What changed here?", (git diff | Out-String) | lt ask`
+`lt agent` and `lt cmd` read piped input as the task only when there is no argument; with one, standard input answers their questions. A script that runs `lt ask "..."` with an open standard input it never writes to should add `</dev/null`, or `lt` waits for that input.
 
 ### Configuration
 
@@ -137,7 +137,7 @@ The config folder is:
 | macOS | `~/Library/Application Support/lt` |
 | Windows | `%AppData%\lt` |
 
-`lt config init` creates `config.yaml` there, and `lt config path` prints where it is. `lt` also reads `~/.config/lt/config.yaml` on macOS and Windows when the folder above has none. It never reads a config file from the current folder. The `--config` flag is listed in `lt --help` but has no effect.
+`lt config init` creates `config.yaml` there, and `lt config path` prints where it is. `lt` also reads `~/.config/lt/config.yaml` on macOS and Windows when the folder above has none. It never reads a config file from the current folder. `lt --config <file>` uses that file instead, for one command; a file that is missing is an error, except for the commands that create one (`lt setup`, `lt config init`, `lt pack install`). Background jobs use the same file. `lt ritual install` does not remember it: scheduled rituals read the default config.
 
 The config folder also holds `mcp.yaml`, `hooks.yaml`, `roles/`, saved plans, sessions, chat history, RAG indexes, the agent's audit log (`agent-audit.jsonl`), project notes (`memory/`), measured model profiles, rituals and the records of background jobs. The worktrees of background jobs are in your cache folder, under `lt/worktrees`.
 
@@ -264,6 +264,7 @@ lt bg:     start --check --allow-exec --wait; merge and drop -y
 lt git-hook install:  --run (required) --blocking --force
 lt ritual: add --at (required) --dir --write --force; install --every (minutes, default 10); log --raw
 lt memory: add --kind decision|fact|task|session|fix; list --json; clear -y
+lt undo:   --session (checkpoints of a run with that session)
 lt role tune:  --days (default 30, 0 = all) --yes --undo
 lt export lora:  -o --session --keep-tools --force --dry-run
 lt pack:   make --model --add --models-dir; install --models-dir -y
@@ -290,13 +291,13 @@ Roles are named system prompts, chosen with `-r`/`--role` or the `default_role` 
 
 ```bash
 lt -r code-reviewer ask "review @main.go"
-{ echo "write a commit message"; git diff; } | lt -r commit-message ask
+git diff | lt -r commit-message ask "write a commit message"
 lt role add sql "You are a senior SQL expert. Answer with portable SQL."
 ```
 
 A role's prompt is used by `ask`, `agent`, `chat --agent` and the plain (non-terminal) chat. `cmd`, `quick`, `copy`, `explain`, `fix`, `complete` and the full-screen chat keep their own prompts. A role's `model` applies to every command. Its `temperature` applies wherever the temperature setting does.
 
-Built-in roles: `shell`, `code-reviewer`, `commit-message`. Your own roles are YAML files in `roles/` in the config folder, with `name`, `system` and optionally `model`, `temperature` and `tools`. They replace built-ins of the same name. `tools` is shown by `lt role show` but does not limit the agent; use `lt agent --tools` for that.
+Built-in roles: `shell`, `code-reviewer`, `commit-message`. Your own roles are YAML files in `roles/` in the config folder, with `name`, `system` and optionally `model`, `temperature` and `tools`. They replace built-ins of the same name. `tools` limits what the agent may use with that role, in every kind of agent run. Names can be patterns such as `mcp__*`, an empty list (`tools: []`) means no tools, and no list means no limit. It only takes tools away: it never adds one that the run would not have, and with `lt agent --tools` a tool must be in both lists.
 
 `lt role tune sql` looks for mistakes that keep happening in the agent's audit log and proposes sentences for the role that prevent them. You see the change as a diff and confirm it; `lt role tune sql --undo` takes it out again.
 
@@ -326,7 +327,7 @@ lt plan show last
 lt agent --from-plan last
 ```
 
-**Undo.** The state before a turn's first change is kept: `lt undo` lists the checkpoints, `lt undo restore last` goes back. Your branch, HEAD and index are never touched. Files that git ignores are not saved. `lt undo` cannot reach checkpoints from runs started with `--session`.
+**Undo.** The state before a turn's first change is kept: `lt undo` lists the checkpoints, `lt undo restore last` goes back. Your branch, HEAD and index are never touched. Files that git ignores are not saved. For a run with `--session <name>`, say so here too: `lt undo --session <name>`. `lt undo` tells you when other sessions have checkpoints in this folder.
 
 **Context.** Inside a git repository the agent starts with a map of the most used definitions, sized to the model's window. It covers Go, Python, JavaScript, TypeScript, Java, C, C++, Rust, PHP and Ruby. Long conversations are compacted before they overflow. If your server does not report its window, set `context_window` in the config (or `LT_CONTEXT_WINDOW`). `repo_map: false` turns the map off.
 
@@ -420,7 +421,7 @@ lt bg show <id>           # the first characters of an id are enough
 lt bg merge <id>
 ```
 
-`--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder. `lt bg log <id>` shows what a job did, `lt bg stop <id>` stops it, `lt bg drop <id>` throws its changes away, and `lt bg start --wait` stays until the job is done.
+`--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder. `lt bg log <id>` shows what a job did, `lt bg stop <id>` stops it, `lt bg drop <id>` throws its changes away, and `lt bg start --wait` stays until the job is done. If a job changed the tests that its own `--check` runs, `lt bg` says so: read those first, because a check can also be passed by weakening the tests.
 
 ### Without a network
 
@@ -483,7 +484,7 @@ lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. When the output is not a terminal there are also `/clear`, `/tools` and `/help`; the full-screen view sends those to the model.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands.
 
 ### Sessions
 
@@ -531,7 +532,7 @@ lt ask "summarize @README.md and compare to @https://example.com/spec"
 
 This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Each is cut at 32 KB, all together at 128 KB. Use `\@` to write a literal `@`.
 
-References are also expanded in piped text, so an `@word` in a piped log can pull in a local file of that name.
+Only what you type is searched for references. Piped text and spoken text are sent as they are, so an `@word` in a log cannot pull in a local file.
 
 ### Retrieval (RAG)
 
