@@ -236,7 +236,7 @@ func TestSidecarRestoreKeepsFilesItCouldNotCapture(t *testing.T) {
 		t.Fatalf("one unreadable file must not fail the capture: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sidecarRoot(dir, "s"), cp.Ref, "manifest.json"))
+	data, err := os.ReadFile(filepath.Join(mustSidecarRoot(t, dir, "s"), cp.Ref, "manifest.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

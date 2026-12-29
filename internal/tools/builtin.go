@@ -3,7 +3,6 @@ package tools
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 )
 
 // Workspace bounds filesystem tools to a root directory unless AllowOutside is
@@ -32,10 +31,11 @@ func (w *Workspace) resolve(path string) (string, error) {
 	}
 	abs = filepath.Clean(abs)
 	if !w.AllowOutside {
-		rootAbs := filepath.Clean(w.Root)
-		rel, err := filepath.Rel(rootAbs, abs)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if !inside(filepath.Clean(w.Root), abs) {
 			return "", fmt.Errorf("path %q is outside the workspace (use --allow-outside to permit)", path)
+		}
+		if _, err := w.followLinks(abs); err != nil {
+			return "", fmt.Errorf("path %q: %w (use --allow-outside to permit)", path, err)
 		}
 	}
 	return abs, nil
@@ -71,5 +71,5 @@ func DefaultRegistry(ws *Workspace, fetch FetchFunc) *Registry {
 	r.Register(&runCommandTool{ws: ws})
 	r.Register(&webFetchTool{ws: ws, fetch: fetch})
 	r.Register(&webSearchTool{ws: ws})
-    return r
+	return r
 }

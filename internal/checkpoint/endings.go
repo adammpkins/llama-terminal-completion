@@ -19,12 +19,11 @@ const (
 	endingsConverted = "endings: converted" // converted unless listed
 )
 
-// rawFiles compares every regular file in the index at indexPath with the
+// rawFiles compares every regular file in the index that run works on with the
 // size git stored for it. true means the stored bytes are the file's bytes.
 // ok is false when git is too old to say (before 2.38).
-func rawFiles(topLevel, indexPath string) (raw map[string]bool, ok bool) {
-	out, err := execGitEnvFunc(topLevel, []string{"GIT_INDEX_FILE=" + indexPath},
-		"ls-files", "-z", "--format=%(objectsize) %(path)")
+func rawFiles(topLevel string, run gitRunner) (raw map[string]bool, ok bool) {
+	out, err := run("ls-files", "-z", "--format=%(objectsize) %(path)")
 	if err != nil {
 		return nil, false
 	}
@@ -84,8 +83,8 @@ func parseEndings(message string) (mostly bool, except map[string]bool, ok bool)
 }
 
 // restoreEndings gives every file the line endings it had when the
-// checkpoint was made. indexPath is the index the restore just wrote.
-func restoreEndings(topLevel, indexPath, commitHash string) error {
+// checkpoint was made. run works on the index the restore just wrote.
+func restoreEndings(topLevel string, run gitRunner, commitHash string) error {
 	message, err := execGitFunc(topLevel, "cat-file", "commit", commitHash)
 	if err != nil {
 		return err
@@ -94,7 +93,7 @@ func restoreEndings(topLevel, indexPath, commitHash string) error {
 	if !ok {
 		return nil
 	}
-	now, ok := rawFiles(topLevel, indexPath)
+	now, ok := rawFiles(topLevel, run)
 	if !ok {
 		return nil
 	}
