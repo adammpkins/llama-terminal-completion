@@ -109,6 +109,10 @@ func Install(dir string, a Action) error {
 	data, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		// Git does not promise that the hooks folder exists.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create hooks folder: %w", err)
+		}
 		return writeAtomic(path, []byte("#!/bin/sh\n"+renderBlock(a)))
 	case err != nil:
 		return fmt.Errorf("read hook %s: %w", path, err)
@@ -376,13 +380,13 @@ func writeAtomic(path string, data []byte) error {
 		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}
 	name := tmp.Name()
-	defer os.Remove(name) // no-op once the rename has succeeded
+	defer func() { _ = os.Remove(name) }() // no-op once the rename has succeeded
 	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("write hook %s: %w", path, err)
 	}
 	if err := tmp.Chmod(hookMode); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("set mode on hook %s: %w", path, err)
 	}
 	if err := tmp.Close(); err != nil {

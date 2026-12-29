@@ -30,14 +30,6 @@ func Starter(i Info) ([]Choice, string) {
 			DownloadGB:  65,
 			Preselected: true,
 		}}, ""
-	case u >= 44:
-		return []Choice{{
-			Model:       "qwen4:latest",
-			Label:       "Qwen 4",
-			Why:         "83% clean tool calls, 1.3 s median per call, 1M context",
-			DownloadGB:  36,
-			Preselected: true,
-		}}, ""
 	case u >= 22:
 		return []Choice{{
 			Model:       "qwen3.8:27b",

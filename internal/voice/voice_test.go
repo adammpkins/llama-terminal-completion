@@ -79,7 +79,7 @@ func TestRecordArgsFFmpegWindowsRequiresDevice(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error for a missing device on windows")
 	}
-	for _, part := range []string{"device", "ffmpeg -sources"} {
+	for _, part := range []string{"device", "-list_devices true -f dshow"} {
 		if !strings.Contains(err.Error(), part) {
 			t.Errorf("error %q does not mention %q", err, part)
 		}
@@ -119,7 +119,7 @@ func TestRecordArgsSox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"-d", "rec.wav", "trim", "0", "10"}
+	want := []string{"-d", "-r", "16000", "-c", "1", "-b", "16", "rec.wav", "trim", "0", "10"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("args = %v, want %v", got, want)
 	}

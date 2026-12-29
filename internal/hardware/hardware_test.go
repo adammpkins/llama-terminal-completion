@@ -163,7 +163,7 @@ func TestIsUnified(t *testing.T) {
 	if !isUnified([]string{"NVIDIA GB10"}) {
 		t.Error("GB10 GPU not reported unified")
 	}
-	if isUnified([]string{"NVIDIA GeForce RTX 4090"}) && !(runtime.GOOS == "darwin" && runtime.GOARCH == "arm64") {
+	if isUnified([]string{"NVIDIA GeForce RTX 4090"}) && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
 		t.Error("discrete GPU reported unified on a non-Apple host")
 	}
 }
