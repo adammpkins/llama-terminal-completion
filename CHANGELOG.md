@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
 ### Added
 
 - Plan mode: `lt agent --plan` investigates read-only and saves a plan, `--from-plan` carries it out, `lt plan` lists and shows plans, and `/plan` does the same in `lt chat --agent`.
@@ -22,7 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A run that fails says so: malformed tool calls, unknown tools, cut-off context, loops and used-up retries end with their own exit codes (3 to 6) and are never reported as success.
+- A run that fails says so: malformed tool calls, unknown tools, cut-off context, loops and used-up retries end with their own exit codes (3 to 6) and are never reported as success. The help text no longer follows such an error.
+- The model gets one chance to correct a call to a tool that does not exist, and only hears about tools it really has.
+- The default limit for one agent answer is larger, so thinking models are cut off less often.
 - A blocked or declined call is final: the model is told not to reach the same effect another way.
 - The release binary grew from about 22 to 35 MB; the difference is the language grammars of the repository map.
 
