@@ -112,3 +112,14 @@ func TestReadFileOffersItsParts(t *testing.T) {
 		t.Errorf("parameters: %s", p)
 	}
 }
+
+func TestReadLineThatFitsWithoutItsLineBreak(t *testing.T) {
+	ws := &Workspace{Root: t.TempDir(), MaxOutput: 10}
+	if err := os.WriteFile(filepath.Join(ws.Root, "f.txt"), []byte("0123456789\r\nab\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := (&readFileTool{ws: ws}).Execute(context.Background(), json.RawMessage(`{"path":"f.txt"}`))
+	if err != nil || out != "0123456789\r\n[lines 1-1 of 2; continue with start_line 2]" {
+		t.Errorf("%q, %v", out, err)
+	}
+}

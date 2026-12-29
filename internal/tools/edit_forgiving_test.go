@@ -55,6 +55,10 @@ func TestEditForgivesWhitespace(t *testing.T) {
 			"\ta\r\n\tb\r\nc\r\n", "a\nb", "a\nx\ny", "\ta\r\n\tx\r\n\ty\r\nc\r\n"},
 		"no line break at the end": {
 			"a\n\tb", "a\nb\n", "a\nc\n", ""}, // the shift differs between the lines: refused
+		"only the inner lines are off": { // shifting all of them would move the first
+			"if x:\n    a()\n", "if x:\n  a()", "if x:\n  b()", ""},
+		"blank lines around both texts": {
+			"a\n\tb\nc\n", "\nb\n\n", "\nx\n\n", "a\n\tx\nc\n"},
 		"removing lines": {
 			"a\n\tb \n\tc\nd\n", "b\nc\n", "", "a\nd\n"},
 	} {
@@ -81,11 +85,12 @@ func TestEditForgivesWhitespace(t *testing.T) {
 
 func TestEditStillRefusesWhenUnsure(t *testing.T) {
 	for name, c := range map[string]struct{ file, old, new, says string }{
-		"two places apart from whitespace": {"\tx = 1\n\t\tx = 1\n", "    x = 1", "    x = 2", "2 times"},
-		"part of a line":                   {"\tfoo  bar\n", "foo bar", "x", "not found"},
-		"a word differs":                   {"\treturn one\n", "return two", "x", "not found"},
-		"only whitespace":                  {"a\n\nb\n", "  \n  ", "x", "not found"},
-		"capitals differ":                  {"\tReturn\n", "return", "x", "not found"},
+		"two places apart from whitespace":     {"\tx = 1\n\t\tx = 1\n", "    x = 1", "    x = 2", "2 times"},
+		"two places, one with odd indentation": {"\tif x\n\t\ty\n--\n\tif x\n\t  y\n", "if x\n\ty", "z", "2 times"},
+		"part of a line":                       {"\tfoo  bar\n", "foo bar", "x", "not found"},
+		"a word differs":                       {"\treturn one\n", "return two", "x", "not found"},
+		"only whitespace":                      {"a\n\nb\n", "  \n  ", "x", "not found"},
+		"capitals differ":                      {"\tReturn\n", "return", "x", "not found"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, _, err := tryEdit(t, c.file, c.old, c.new)

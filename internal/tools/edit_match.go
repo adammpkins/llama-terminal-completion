@@ -70,18 +70,12 @@ func fitRule(kind int, pairs [][2]string) (indentRule, bool) {
 				return r, false
 			}
 		case 1: // the file carries one fixed extra prefix
-			if f == s {
-				continue
-			}
-			if !strings.HasPrefix(f, s) || (r.prefix != "" && r.prefix != f[len(s):]) {
+			if f == s || !strings.HasPrefix(f, s) || (r.prefix != "" && r.prefix != f[len(s):]) {
 				return r, false
 			}
 			r.prefix = f[len(s):]
 		case 2: // the search text carries one fixed extra prefix
-			if s == f {
-				continue
-			}
-			if !strings.HasPrefix(s, f) || (r.prefix != "" && r.prefix != s[len(f):]) {
+			if s == f || !strings.HasPrefix(s, f) || (r.prefix != "" && r.prefix != s[len(f):]) {
 				return r, false
 			}
 			r.prefix = s[len(f):]
@@ -129,7 +123,7 @@ func fitRule(kind int, pairs [][2]string) (indentRule, bool) {
 func forgivingMatch(path, text, old, repl string) (start, end int, newRepl string, err error) {
 	fileLines := splitTextLines(text)
 	searchLines, oldEndsBreak := linesOf(old)
-	searchLines = coreLines(searchLines)
+	searchLines, before, after := coreLines(searchLines)
 	if len(searchLines) == 0 {
 		return -1, 0, "", nil // nothing to compare on
 	}
@@ -139,9 +133,6 @@ func forgivingMatch(path, text, old, repl string) (start, end int, newRepl strin
 			continue
 		}
 		if oldEndsBreak && fileLines[i+len(searchLines)-1].breakLen == 0 {
-			continue
-		}
-		if _, err := deriveIndentRule(indentPairs(fileLines, searchLines, i)); err != nil {
 			continue
 		}
 		hits = append(hits, i)
@@ -156,8 +147,19 @@ func forgivingMatch(path, text, old, repl string) (start, end int, newRepl strin
 	}
 	i := hits[0]
 	last := i + len(searchLines) - 1
-	rule, _ := deriveIndentRule(indentPairs(fileLines, searchLines, i))
+	rule, err := deriveIndentRule(indentPairs(fileLines, searchLines, i))
+	if err != nil {
+		return -1, 0, "", nil
+	}
 	newLines, newEnds := linesOf(repl)
+	// Blank lines around the search text are not part of the match, so the same
+	// ones around the replacement would be added to the file.
+	for ; before > 0 && len(newLines) > 1 && strings.TrimSpace(newLines[0]) == ""; before-- {
+		newLines = newLines[1:]
+	}
+	for ; after > 0 && len(newLines) > 1 && strings.TrimSpace(newLines[len(newLines)-1]) == ""; after-- {
+		newLines = newLines[:len(newLines)-1]
+	}
 	out := make([]string, len(newLines))
 	for j, l := range newLines {
 		c, err := rule.convert(l)
@@ -215,8 +217,8 @@ func linesOf(s string) ([]string, bool) {
 }
 
 // coreLines drops the leading and trailing blank lines of a search text;
-// they do not take part in the comparison.
-func coreLines(lines []string) []string {
+// they do not take part in the comparison. It also says how many it dropped.
+func coreLines(lines []string) (core []string, before, after int) {
 	a, b := 0, len(lines)
 	for a < b && strings.TrimSpace(lines[a]) == "" {
 		a++
@@ -224,7 +226,7 @@ func coreLines(lines []string) []string {
 	for b > a && strings.TrimSpace(lines[b-1]) == "" {
 		b--
 	}
-	return lines[a:b]
+	return lines[a:b], a, len(lines) - b
 }
 
 // indentPairs is the indentation of each non-blank search line next to the
@@ -271,8 +273,8 @@ func allSpaces(s string) bool {
 // file, pointing at the change already being there or the closest lines.
 func notFoundError(path, text, old, repl string) error {
 	msg := fmt.Sprintf("'old' text not found in %s", path)
-	if n := strings.TrimSpace(repl); n != "" && strings.Contains(text, repl) {
-		return errors.New(msg + "; the change seems to be already there")
+	if strings.TrimSpace(repl) != "" && strings.Contains(text, repl) {
+		msg += "; the new text is already in the file, so the change may be done"
 	}
 	if full := closestLines(text, old, msg); full != "" {
 		return errors.New(full)
@@ -285,7 +287,7 @@ func notFoundError(path, text, old, repl string) error {
 func closestLines(text, old, base string) string {
 	fileLines := splitTextLines(text)
 	sl, _ := linesOf(old)
-	searchLines := coreLines(sl)
+	searchLines, _, _ := coreLines(sl)
 	w := len(searchLines)
 	if w == 0 || len(fileLines) < w {
 		return ""

@@ -79,7 +79,7 @@ func (t *readFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	max := t.ws.maxOutput()
 	var body strings.Builder
 	last := start
-	if len(lines[start-1]) > max {
+	if lineBytesNoBreak(lines[start-1]) > max {
 		// The first line alone exceeds the limit: give its beginning, cut on
 		// a character boundary, and resume with the next line.
 		cut := utf8BackBoundary(lines[start-1], max)
