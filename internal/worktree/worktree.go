@@ -308,12 +308,18 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 // Diff returns the unified diff between Base and HEAD, binary patches
 // included, in a form `git apply` reads whatever the user's diff settings.
 func (t *Tree) Diff(ctx context.Context) (string, error) {
+	if err := t.checkLink(ctx); err != nil {
+		return "", err
+	}
 	return gitRun(ctx, t.Dir, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", t.Base, "HEAD")
 }
 
 // Files returns the paths changed between Base and HEAD, one per line in
 // git's order. It returns nil when nothing changed.
 func (t *Tree) Files(ctx context.Context) ([]string, error) {
+	if err := t.checkLink(ctx); err != nil {
+		return nil, err
+	}
 	out, err := gitRun(ctx, t.Dir, "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "--no-ext-diff", t.Base, "HEAD")
 	if err != nil {
 		return nil, err

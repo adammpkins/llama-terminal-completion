@@ -79,7 +79,7 @@ func TestJudgeSingleEligibleWinsWithoutAsking(t *testing.T) {
 	if v.Winner != 1 || v.Judged || a.calls != 0 {
 		t.Errorf("Winner/Judged/calls = %d/%v/%d, want 1/false/0", v.Winner, v.Judged, a.calls)
 	}
-	if v.Reason != "only eligible candidate" {
+	if v.Reason != "The only usable result." {
 		t.Errorf("Reason = %q", v.Reason)
 	}
 	want := []int{-1, -1}
@@ -491,5 +491,13 @@ func TestJudgeLongTaskLeavesRoomForCandidates(t *testing.T) {
 	msg := buildUserMessage(strings.Repeat("t", 10000), []judgeEntry{{label: "A", text: "first answer", fence: "f1"}, {label: "B", text: "second answer", fence: "f2"}}, 4000)
 	if len(msg) > 4000 || !strings.Contains(msg, "first answer") || !strings.Contains(msg, "second answer") {
 		t.Errorf("%d bytes:\n%s", len(msg), msg)
+	}
+}
+
+func TestWithNames(t *testing.T) {
+	cs := []Candidate{{Name: "fast"}, {Name: "smart"}}
+	got := withNames("Candidate A beats candidate B; candidate C and candidates A stay", cs, map[string]int{"A": 1, "B": 0})
+	if want := "smart beats fast; candidate C and candidates A stay"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
