@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run that fails says so: malformed tool calls, unknown tools, cut-off context, loops and used-up retries end with their own exit codes (3 to 6) and are never reported as success. The help text no longer follows such an error.
 - The model gets one chance to correct a call to a tool that does not exist, and only hears about tools it really has.
-- The default limit for one agent answer is larger, so thinking models are cut off less often.
+- The default limit for one agent answer is larger, also with a server that reports its window only once the model is loaded, so thinking models are cut off less often.
 - An agent run may take 25 steps by default instead of 12. Models that make one tool call at a time ran out in the middle of small edits.
 - A blocked or declined call is final: the model is told not to reach the same effect another way.
 - The release binary grew from about 22 to 35 MB; the difference is the language grammars of the repository map.
