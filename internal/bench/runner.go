@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
@@ -42,6 +43,9 @@ type RunResult struct {
 	Events   []agent.Event
 	Final    string
 	Err      error
+	// CheckFailure is the scenario Check's answer: "" when the task was done,
+	// otherwise what is wrong with the workspace or the answer.
+	CheckFailure string
 }
 
 // Run executes a single scenario through the agent loop and captures the audit
@@ -84,9 +88,10 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 	result := &RunResult{Scenario: s.Name}
 
 	// The bench runs headless, so Confirm approves automatically: any tool
-	// below exec risk, and exec-risk tools only when AllowExec is set. A tool
-	// name that is not in the registry is declined.
-	confirm := func(toolName string, _ string) (bool, error) {
+	// below exec risk, and exec-risk tools only when AllowExec is set or the
+	// scenario allows this exact command. A tool name that is not in the
+	// registry is declined.
+	confirm := func(toolName, detail string) (bool, error) {
 		t, ok := reg.Get(toolName)
 		if !ok {
 			return false, nil
@@ -94,7 +99,11 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 		if t.Risk() < tools.RiskExec {
 			return true, nil
 		}
-		return t.Risk() == tools.RiskExec && cfg.AllowExec, nil
+		if cfg.AllowExec {
+			return true, nil
+		}
+		return toolName == "run_command" && s.AllowCommand != "" &&
+			strings.TrimSpace(detail) == strings.TrimSpace(s.AllowCommand), nil
 	}
 
 	a := &agent.Agent{
@@ -109,18 +118,34 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 	out, err := a.Run(ctx, s.Task)
 	result.Final = out
 	result.Err = err
+	if s.Check != nil {
+		// Before the workspace is removed: the check looks at what the run
+		// left behind.
+		result.CheckFailure = s.Check(ws, out)
+	}
 	return result, nil
 }
 
-// RunAll executes all provided scenarios and returns an aggregated report.
-func RunAll(ctx context.Context, scenarios []Scenario, cfg RunnerConfig) (*Report, error) {
-	scores := make([]Score, 0, len(scenarios))
-	for _, s := range scenarios {
-		result, err := Run(ctx, s, cfg)
-		if err != nil {
-			return nil, fmt.Errorf("scenario %q: %w", s.Name, err)
+// RunRounds runs every scenario rounds times (at least once) and returns one
+// report over all the scores, so a change can be measured before and after.
+func RunRounds(ctx context.Context, scenarios []Scenario, cfg RunnerConfig, rounds int) (*Report, error) {
+	if rounds < 1 {
+		rounds = 1
+	}
+	scores := make([]Score, 0, len(scenarios)*rounds)
+	for i := 0; i < rounds; i++ {
+		for _, s := range scenarios {
+			result, err := Run(ctx, s, cfg)
+			if err != nil {
+				return nil, fmt.Errorf("scenario %q: %w", s.Name, err)
+			}
+			scores = append(scores, ScoreResult(result, s))
 		}
-		scores = append(scores, ScoreResult(result, s))
 	}
 	return NewReport(cfg.Model, scores), nil
+}
+
+// RunAll runs every scenario once.
+func RunAll(ctx context.Context, scenarios []Scenario, cfg RunnerConfig) (*Report, error) {
+	return RunRounds(ctx, scenarios, cfg, 1)
 }
