@@ -238,13 +238,9 @@ func (r *swarmRun) createTrees(ctx context.Context) error {
 		return errors.New("--edit starts from the last commit, and this folder has uncommitted changes: commit or stash them first")
 	}
 	// Differences name files from the top of the repository.
-	r.dir = memoryRoot(ctx, r.dir)
-	cache, err := userCacheDirFunc()
+	r.dir = repoTop(ctx, r.dir)
+	parent, err := worktreeParent(r.dir)
 	if err != nil {
-		return err
-	}
-	parent := filepath.Join(cache, "lt", "worktrees", filepath.Base(r.dir))
-	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
 	stamp := time.Now().Format("20060102-150405")
@@ -254,6 +250,16 @@ func (r *swarmRun) createTrees(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// worktreeParent returns the folder for lt's own worktrees of a repository.
+func worktreeParent(repo string) (string, error) {
+	cache, err := userCacheDirFunc()
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Join(cache, "lt", "worktrees", filepath.Base(repo))
+	return parent, os.MkdirAll(parent, 0o700)
 }
 
 // removeTrees cleans up, also after an interrupt.
@@ -293,7 +299,7 @@ func (r *swarmRun) ask(ctx context.Context) {
 				rt.full = rt.full.ReadOnly()
 			}
 			a := rt.newAgent()
-			a.Registry = a.Registry.Without("delegate_task")
+			a.Registry = a.Registry.Without("delegate_task", "remember")
 			audit := auditLogger()
 			a.Audit = func(entry agent.AuditEntry) {
 				entry.Agent = "swarm:" + e.target.Name
