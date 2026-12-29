@@ -25,8 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Stopping a run stops its request to the server too.
+- Stopping a run stops its request to the server too, and ends everything a command of the agent had started, not only its shell.
 - The warning after a run without tool calls says what it means and where to check.
+- A thinking model gets its thinking back until the turn is over. Before, it had to think from the beginning after every tool call. Thinking that led to a call you refused is left out, and the thinking is not saved with the session.
+- Thinking or a tool call that runs into the automatic answer limit gets one more try, with up to twice the room if the context window has it. Thinking models lose fewer runs that way. A limit you set with `agent_max_tokens` stays a limit.
+
+### Security
+
+- Control characters in a command or a file change are shown as codes such as `\x1b` where you approve it, so text cannot hide what it does. This also holds for `lt cmd`.
 
 ## [2.1.0] - 2026-12-29
 
