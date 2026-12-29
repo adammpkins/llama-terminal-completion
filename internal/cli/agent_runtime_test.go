@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"bufio"
 	"encoding/json"
 	"io"
@@ -236,5 +237,37 @@ func TestPlanCommands(t *testing.T) {
 		if err != nil || !strings.Contains(out.String(), want) {
 			t.Errorf("lt plan %s: %v\n%s", args, err, out.String())
 		}
+	}
+}
+
+func TestAnswerLimitFollowsAWindowLearnedLater(t *testing.T) {
+	loaded := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ps" {
+			http.NotFound(w, r)
+			return
+		}
+		if !loaded {
+			_, _ = io.WriteString(w, `{"models":[]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[{"name":"test-model","model":"test-model","context_length":32768}]}`)
+	}))
+	defer srv.Close()
+	agentSandbox(t)
+	setupTestConfig(srv.URL + "/v1")
+	cfg.MaxTokens = 0
+	rt, err := newAgentRuntime(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.cleanup()
+	a := rt.newAgent()
+	if a.MaxTokens != 4096 || a.WindowFunc == nil {
+		t.Fatalf("limit %d before the model is loaded", a.MaxTokens)
+	}
+	loaded = true
+	if w := a.WindowFunc(context.Background()); w != 32768 || a.MaxTokens != 8192 {
+		t.Errorf("window %d, limit %d, want 32768 and 8192", w, a.MaxTokens)
 	}
 }
