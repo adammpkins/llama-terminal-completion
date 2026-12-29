@@ -128,6 +128,29 @@ func TestWindowFuncIsAskedOnceAfterTheFirstReply(t *testing.T) {
 	}
 }
 
+func TestAFirstAnswerCutOffIsAskedAgainWithTheRealLimit(t *testing.T) {
+	for _, tt := range []struct {
+		learned, requests int
+		ok                bool
+	}{{8192, 2, true}, {4096, 1, false}} {
+		srv, bodies := bodyCaptureServer(t, []string{
+			`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":900,"completion_tokens":4096,"total_tokens":4996}}`,
+			finalResp("whole"),
+		})
+		a, _ := newAgent(t, srv.URL)
+		a.MaxTokens = 4096
+		a.WindowFunc = func(context.Context) int {
+			a.MaxTokens = tt.learned
+			return 32768
+		}
+		text, err := a.Run(context.Background(), "x")
+		if (err == nil) != tt.ok || tt.ok && text != "whole" || len(bodies()) != tt.requests {
+			t.Errorf("limit %d: text %q, err %v, %d requests", tt.learned, text, err, len(bodies()))
+		}
+		srv.Close()
+	}
+}
+
 func TestCutsKeepWholeRunes(t *testing.T) {
 	s := strings.Repeat("é", 50)
 	for n := 0; n <= len(s); n++ {

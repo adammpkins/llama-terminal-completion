@@ -365,13 +365,27 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			}
 		}
 
+		// The model is loaded by now, so its window is known. That can raise the
+		// limit for one answer, and an answer cut off by the old one gets
+		// another try.
+		truncated := responseTruncated(finishReason, usage, messages, defs)
+		limitHit := truncated && a.outputLimitHit(finishReason, usage, msg)
+		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
+			a.windowAsked = true
+			limit := a.MaxTokens
+			a.ContextWindow = a.WindowFunc(ctx)
+			if limitHit && a.MaxTokens > limit {
+				continue
+			}
+		}
+
 		// Truncation check: the server did not process the full prompt, or the
 		// answer itself ran out of its output budget. Such a response is never
 		// accepted as a final answer. A reply cut by its own max_tokens cannot
 		// be fixed by compaction and fails at once; a prompt overflow gets one
 		// compaction-and-retry; anything after that fails honestly.
-		if responseTruncated(finishReason, usage, messages, defs) {
-			if a.outputLimitHit(finishReason, usage, msg) {
+		if truncated {
+			if limitHit {
 				fe := &FailureError{
 					Code: FailureTruncatedContext,
 					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", a.MaxTokens),
@@ -395,10 +409,6 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 		}
 
 		a.calibrate(usage, messages, defs)
-		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
-			a.windowAsked = true
-			a.ContextWindow = a.WindowFunc(ctx)
-		}
 
 		messages = append(messages, msg)
 
