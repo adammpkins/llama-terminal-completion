@@ -46,8 +46,7 @@ project, so lt will not guess.
 
 Examples:
   lt git-hook install pre-commit --run 'ci --check "go test ./..." --write "Fix the failing tests"'
-  lt git-hook install pre-push --run 'ci "Review the staged changes"' --blocking
-  lt git-hook install post-commit --run 'ask "Summarize the last commit"'`,
+  lt git-hook install pre-push --run 'ci --check "go vet ./..." "Look for leftover debug output"' --blocking`,
 	Args: cobra.ExactArgs(1),
 	RunE: runGitHookInstall,
 }
@@ -165,8 +164,22 @@ func gitHookOutsideRepo(ctx context.Context, cwd, hooksDir string) (bool, error)
 	return !gitHookInside(hooksDir, top) && !gitHookInside(hooksDir, common), nil
 }
 
+// gitHookRealPath resolves links in the part of the path that exists, because
+// git resolves them in some of its answers and not in others.
+func gitHookRealPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		return real
+	}
+	parent := filepath.Dir(p)
+	if parent == p {
+		return p
+	}
+	return filepath.Join(gitHookRealPath(parent), filepath.Base(p))
+}
+
 // gitHookInside reports whether target equals base or sits below it.
 func gitHookInside(target, base string) bool {
+	target, base = gitHookRealPath(target), gitHookRealPath(base)
 	rel, err := filepath.Rel(base, target)
 	if err != nil {
 		return false
