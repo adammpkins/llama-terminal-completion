@@ -16,13 +16,17 @@ var secretShapes = []*regexp.Regexp{
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`),
 	regexp.MustCompile(`(?:gh[opusr]_|github_pat_)[A-Za-z0-9_]{16,}`),
 	regexp.MustCompile(`AKIA[A-Z0-9]{16}`),
+	regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`), // Slack
+	regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`),          // Google
 }
 
-const secretNames = `(?:password|passwd|secret|token|api[_-]?key)`
+const secretNames = `(?:password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)`
 
 var (
 	// keyValueRe finds password=x, "password": "x" and \"password\":\"x\".
 	keyValueRe = regexp.MustCompile(`(?i)(` + secretNames + `\\?["']?[ \t]*(?::=|[=:])[ \t]*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\"(?:[^"\\])*\\"|[^\s"']+)`)
+	// urlLoginRe finds the password in postgres://user:password@host.
+	urlLoginRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]*:)([^\s/@]+)@`)
 	// secretKeyRe tells whether the value under a JSON key is a secret.
 	secretKeyRe = regexp.MustCompile(`(?i)` + secretNames + `$`)
 )
@@ -37,6 +41,14 @@ func redact(s string) (string, int) {
 			return redaction
 		})
 	}
+	s = urlLoginRe.ReplaceAllStringFunc(s, func(m string) string {
+		g := urlLoginRe.FindStringSubmatch(m)
+		if g[2] == redaction {
+			return m
+		}
+		n++
+		return g[1] + redaction + "@"
+	})
 	s = keyValueRe.ReplaceAllStringFunc(s, func(m string) string {
 		g := keyValueRe.FindStringSubmatch(m)
 		value, quote := g[2], ""

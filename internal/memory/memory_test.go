@@ -299,6 +299,7 @@ func TestRedact(t *testing.T) {
 		{"api_key:xyz", "api_key:[redacted]"},
 		{`{"password": "correct horse", "n": 1}`, `{"password": [redacted], "n": 1}`},
 		{"X-Api-Key: xyz", "X-Api-Key: [redacted]"},
+		{"AWS_SECRET_ACCESS_KEY=wJalrXUtn", "AWS_SECRET_ACCESS_KEY=[redacted]"},
 		{"the token count is 5", "the token count is 5"},
 		{"sk-abc123", "sk-abc123"},
 		{"Bearer short", "Bearer short"},

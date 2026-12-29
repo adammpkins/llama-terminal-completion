@@ -47,6 +47,12 @@ func TestRedact(t *testing.T) {
 		{"bearer as a value", "token: Bearer 01234567890123456789", "token: [redacted]", 1},
 		{"github app token", "ghs_01234567890123456789", "[redacted]", 1},
 		{"key block that was cut off", "a -----BEGIN OPENSSH PRIVATE KEY-----\nabc", "a [redacted]", 1},
+		{"aws secret key", "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG", "AWS_SECRET_ACCESS_KEY=[redacted]", 1},
+		{"django secret key", "SECRET_KEY = 'abc'", "SECRET_KEY = '[redacted]'", 1},
+		{"password in a url", "postgres://ann:hunter2@db:5432/x", "postgres://ann:[redacted]@db:5432/x", 1},
+		{"url without a password", "http://localhost:8080/a@b", "http://localhost:8080/a@b", 0},
+		{"slack token", "xoxb-1234567890-abcdef", "[redacted]", 1},
+		{"google key", "AIza01234567890123456789012345678901234", "[redacted]", 1},
 		{"part of a word", "task-0123456789abcdefghij", "task-0123456789abcdefghij", 0},
 	}
 	for _, tc := range cases {
