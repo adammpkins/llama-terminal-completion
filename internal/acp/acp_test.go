@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -722,4 +723,52 @@ func TestEndOfInputWhilePromptRuns(t *testing.T) {
 		"id":      float64(61),
 		"result":  map[string]any{"stopReason": "cancelled"},
 	})
+}
+
+// The answer to a prompt means the session is free again: a client that sends
+// its next prompt at once must never hear that one is still running.
+func TestNextPromptRightAfterTheAnswer(t *testing.T) {
+	c := newPipeClient(t, &Server{Name: "lt", Version: "1", Backend: &fakeBackend{}})
+	initAndNewSession(t, c)
+	for i := 0; i < 500; i++ {
+		c.write(t, map[string]any{"jsonrpc": "2.0", "id": i, "method": "session/prompt", "params": map[string]any{
+			"sessionId": "sess-1",
+			"prompt":    []any{map[string]any{"type": "text", "text": "hi"}},
+		}})
+		if m := c.recv(t); m["error"] != nil {
+			t.Fatalf("prompt %d was refused: %v", i, m["error"])
+		}
+	}
+}
+
+func TestReadErrorIsReported(t *testing.T) {
+	s := &Server{Name: "lt", Version: "1", Backend: &fakeBackend{}}
+	boom := errors.New("boom")
+	if err := s.Serve(context.Background(), iotest.ErrReader(boom), io.Discard); !errors.Is(err, boom) {
+		t.Fatalf("Serve returned %v, want the read error", err)
+	}
+}
+
+// stuckInput blocks in Read, and in Close too, as os.Stdin does on Windows.
+type stuckInput struct{ release chan struct{} }
+
+func (s stuckInput) Read([]byte) (int, error) { <-s.release; return 0, io.EOF }
+func (s stuckInput) Close() error             { <-s.release; return nil }
+
+func TestCancelReturnsWhileInputIsBlocked(t *testing.T) {
+	in := stuckInput{release: make(chan struct{})}
+	defer close(in.release)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	s := &Server{Name: "lt", Version: "1", Backend: &fakeBackend{}}
+	go func() { done <- s.Serve(ctx, in, io.Discard) }()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Serve did not return after the cancel")
+	}
 }

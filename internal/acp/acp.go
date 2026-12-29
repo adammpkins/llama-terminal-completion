@@ -78,12 +78,14 @@ type Server struct {
 	nextPermID int64
 	turns      sync.WaitGroup
 	closeInput sync.Once
+	readErr    error // why reading stopped; set before the lines channel closes
 }
 
 // Serve reads JSON-RPC messages from in, one per line, and writes responses
 // and notifications to out. It returns nil when in reaches end of input or
-// ctx is cancelled; in either case every running turn is cancelled and
-// waited for, and every pending permission ends, before returning.
+// ctx is cancelled, and the error when reading fails or a line is too long.
+// In every case each running turn is cancelled and waited for, and every
+// pending permission ends, before returning.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	if s.Backend == nil {
 		return errors.New("acp: backend is required")
@@ -103,6 +105,9 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		case line, ok := <-lines:
 			if !ok {
 				s.shutdown(in)
+				if s.readErr != nil && ctx.Err() == nil {
+					return fmt.Errorf("acp: read input: %w", s.readErr)
+				}
 				return nil
 			}
 			s.handleLine(line)
@@ -124,6 +129,7 @@ func (s *Server) readLoop(ctx context.Context, in io.Reader, lines chan<- []byte
 			return
 		}
 	}
+	s.readErr = sc.Err()
 }
 
 // shutdown closes the input (unblocking the reader), cancels every running
@@ -131,7 +137,9 @@ func (s *Server) readLoop(ctx context.Context, in io.Reader, lines chan<- []byte
 func (s *Server) shutdown(in io.Reader) {
 	s.closeInput.Do(func() {
 		if c, ok := in.(io.Closer); ok {
-			_ = c.Close()
+			// Closing standard input on Windows waits for the read in
+			// progress, so it must not hold up the shutdown.
+			go func() { _ = c.Close() }()
 		}
 	})
 	s.mu.Lock()
@@ -299,14 +307,15 @@ func (s *Server) handlePrompt(id *json.RawMessage, params json.RawMessage) {
 func (s *Server) runTurn(sess *session, id *json.RawMessage, turnCtx context.Context, cancel context.CancelFunc, text string) {
 	defer s.turns.Done()
 	defer cancel()
-	defer func() {
-		sess.mu.Lock()
-		sess.active = false
-		sess.cancel = nil
-		sess.mu.Unlock()
-	}()
 	stopReason, err := s.Backend.Prompt(turnCtx, sess.id, text, &updater{s: s, sess: sess})
-	if turnCtx.Err() != nil {
+	cancelled := turnCtx.Err() != nil
+	// Free the session before answering: a client may send its next prompt
+	// the moment it sees the answer.
+	sess.mu.Lock()
+	sess.active = false
+	sess.cancel = nil
+	sess.mu.Unlock()
+	if cancelled {
 		s.reply(id, map[string]any{"stopReason": "cancelled"})
 		return
 	}

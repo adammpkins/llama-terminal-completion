@@ -468,3 +468,13 @@ func TestRealGitCommitRunsInstalledPostCommitHook(t *testing.T) {
 	}
 }
 
+
+func TestInstallCreatesTheHooksFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "hooks")
+	if err := Install(dir, Action{Hook: "pre-commit", Command: "lt ci check"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := List(dir); err != nil || len(got) != 1 {
+		t.Fatalf("List = %v, %v; want the installed hook", got, err)
+	}
+}

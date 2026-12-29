@@ -99,7 +99,7 @@ func RecordArgs(t Tools, goos, device, wav string, seconds int) ([]string, error
 		case "windows":
 			format = "dshow"
 			if device == "" {
-				return nil, fmt.Errorf("a microphone device name is required on windows: run %q to list devices", "ffmpeg -sources")
+				return nil, fmt.Errorf("a microphone device name is required on windows: run %q to list devices", "ffmpeg -hide_banner -list_devices true -f dshow -i dummy")
 			}
 			input = "audio=" + device
 		case "darwin":
@@ -117,7 +117,7 @@ func RecordArgs(t Tools, goos, device, wav string, seconds int) ([]string, error
 		}
 		return []string{"-f", format, "-i", input, "-hide_banner", "-loglevel", "error", "-y", "-t", strconv.Itoa(seconds), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav}, nil
 	case "sox":
-		return []string{"-d", wav, "trim", "0", strconv.Itoa(seconds)}, nil
+		return []string{"-d", "-r", "16000", "-c", "1", "-b", "16", wav, "trim", "0", strconv.Itoa(seconds)}, nil
 	case "arecord":
 		return []string{"-f", "S16_LE", "-r", "16000", "-c", "1", "-d", strconv.Itoa(seconds), wav}, nil
 	default:

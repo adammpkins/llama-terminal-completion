@@ -4,7 +4,6 @@ import "testing"
 
 var wantLabels = map[string]string{
 	"gpt-oss:120b": "GPT-OSS 120B",
-	"qwen4:latest": "Qwen 4",
 	"qwen3.8:27b":  "Qwen 3.8 27B",
 	"gemma4:12b":   "Gemma 4 12B",
 	"qwen3.5:9b":   "Qwen 3.5 9B",
@@ -57,9 +56,7 @@ func TestStarterBoundaries(t *testing.T) {
 		models []string
 	}{
 		{60, []string{"gpt-oss:120b"}},
-		{59.9, []string{"qwen4:latest"}},
-		{44, []string{"qwen4:latest"}},
-		{43.9, []string{"qwen3.8:27b"}},
+		{59.9, []string{"qwen3.8:27b"}},
 		{22, []string{"qwen3.8:27b"}},
 		{21.9, []string{"gemma4:12b", "qwen3.5:9b"}},
 		{14.5, []string{"gemma4:12b", "qwen3.5:9b"}},
@@ -201,7 +198,7 @@ func equalFacts(a, b []Fact) bool {
 }
 
 func TestStarterNoFactsOutsideBand(t *testing.T) {
-	for _, vram := range []float64{60, 44, 22, 7, 6} {
+	for _, vram := range []float64{60, 22, 7, 6} {
 		choices, _ := Starter(oneGPU(vram))
 		for _, c := range choices {
 			if len(c.Facts) != 0 {
@@ -219,7 +216,6 @@ func TestStarterDownloadsAndWhy(t *testing.T) {
 		why   string
 	}{
 		{60, "gpt-oss:120b", 65, "100% clean tool calls in our probe"},
-		{44, "qwen4:latest", 36, "83% clean tool calls, 1.3 s median per call, 1M context"},
 		{22, "qwen3.8:27b", 19, "87% clean tool calls in our probe"},
 		{7, "qwen3.5:9b", 6.6, "fits 8 GB cards with a smaller context"},
 		{6, "qwen3.5:4b", 3.4, "small enough to run without much memory"},

@@ -34,14 +34,14 @@ type State struct {
 // runLimit bounds one wsl.exe invocation.
 const runLimit = 5 * time.Second
 
-// runFunc executes a program and returns its combined output. Tests
+// runFunc executes a program and returns its standard output. Tests
 // replace it with a recorder.
 var runFunc = runCommand
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, runLimit)
 	defer cancel()
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // goosFunc and readProcVersionFunc are seams for tests.
