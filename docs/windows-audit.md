@@ -7,6 +7,10 @@
 
 ---
 
+> **This is a record of the code on 2026-12-20, before v2.0.0.** It is not kept up to date, and its line numbers no longer match.
+> As of v2.1.0: shell execution (section 1) and the default shell (section 6) are fixed, and releases include Windows zips for amd64 and arm64.
+> Still open: there is no PowerShell widget (section 4; `lt widget` has bash, zsh and fish only), `install.sh` is Unix-only, and the winget package is submitted but not yet published (section 5).
+
 ## Overview
 
 This audit examines seven areas of Windows compatibility for the LlamaTerm
