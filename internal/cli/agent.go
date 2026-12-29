@@ -38,6 +38,9 @@ Write and command-execution tools ask for confirmation before running (unless
 --yes is given or confirm_commands is disabled). File access is restricted to
 the current working directory unless --allow-outside is set.
 
+The task is the argument or, without one, what is piped in. With an argument,
+standard input is left for the answers to the confirmations.
+
 Examples:
   lt agent "create a hello.txt file containing 'hi', then read it back"
   lt agent --yes "list the Go files under internal and summarize them"
@@ -63,15 +66,19 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	if agentPlan && agentFromPlan != "" {
 		return fmt.Errorf("--plan and --from-plan cannot be combined")
 	}
-	ctx := context.Background()
-
 	// Settle the task first: starting servers and asking for the context
 	// window is pointless when there is nothing to do.
 	rawTask, task, err := agentTask(args)
 	if err != nil {
 		return err
 	}
+	return runAgentTask(rawTask, task)
+}
 
+// runAgentTask runs the agent on a task. rawTask is what a saved plan is
+// called after.
+func runAgentTask(rawTask, task string) error {
+	ctx := context.Background()
 	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
@@ -172,6 +179,9 @@ func agentTask(args []string) (raw, task string, err error) {
 		}
 		if strings.TrimSpace(raw) == "" {
 			return "", "", fmt.Errorf("no task provided")
+		}
+		if len(args) == 0 {
+			return raw, raw, nil // piped text names no files to read
 		}
 		task, err = expandReferences(raw)
 		return raw, task, err

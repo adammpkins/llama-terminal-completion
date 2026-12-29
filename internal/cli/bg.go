@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -82,7 +83,7 @@ func init() {
 
 // bgSpawn starts "lt bg work" for a job and does not wait for it.
 var bgSpawn = func(log *os.File, args []string) error {
-	exe, err := os.Executable()
+	exe, err := ltProgram()
 	if err != nil {
 		return err
 	}
@@ -161,6 +162,7 @@ func bgStart(cmd *cobra.Command, args []string) error {
 		if err := bgWork(j); err != nil {
 			return err
 		}
+		bgWarn(out, j)
 		_, _ = fmt.Fprintf(out, "Ready. Look at it with: lt bg show %s\n", id)
 		return nil
 	}
@@ -253,7 +255,31 @@ func bgWork(j *jobs.Job) (err error) {
 	if err != nil {
 		run.logf("failed: %v\n", err)
 	}
+	bgWarn(log, j)
 	return err
+}
+
+// testFile matches the names test files go by in the usual languages.
+var testFile = regexp.MustCompile(`(?i)(^|/)(tests?|specs?|__tests__|testdata)/|(^|/)(test_[^/]*|conftest\.py)$|[._-](test|tests|spec)\.[^/]+$|(Test|Tests|Spec)\.(java|kt|cs|swift|scala|php)$`)
+
+// bgTests lists the changed files that decide how the job's own check ends:
+// tests, and files the check names. A job can pass by changing those.
+func bgTests(j *jobs.Job) (files []string) {
+	if j.Check == "" {
+		return nil
+	}
+	for _, f := range j.Files {
+		if testFile.MatchString(f) || strings.Contains(filepath.ToSlash(j.Check), f) {
+			files = append(files, f)
+		}
+	}
+	return files
+}
+
+func bgWarn(w io.Writer, j *jobs.Job) {
+	if files := bgTests(j); len(files) > 0 {
+		_, _ = fmt.Fprintf(w, "warning  the job changed the tests its check runs, so read these before you trust it: %s\n", strings.Join(files, ", "))
+	}
 }
 
 func bgTree(ctx context.Context, j *jobs.Job) (*worktree.Tree, error) {
@@ -275,7 +301,11 @@ func bgList(cmd *cobra.Command, _ []string) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "id\tstate\ttime\tproject\ttask")
 	for _, j := range all {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", j.ID, j.State, bgTook(j), filepath.Base(j.Repo), oneLine(j.Task, 60))
+		state := string(j.State)
+		if len(bgTests(j)) > 0 {
+			state += ", tests changed"
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", j.ID, state, bgTook(j), filepath.Base(j.Repo), oneLine(j.Task, 60))
 	}
 	return errors.Join(err, w.Flush())
 }
@@ -308,6 +338,7 @@ func bgShow(cmd *cobra.Command, args []string) error {
 	line("error", j.Error)
 	line("time", bgTook(j))
 	line("check", j.Check)
+	bgWarn(out, j)
 	if _, err := os.Stat(j.Dir); err != nil {
 		return nil // merged or dropped
 	}
@@ -461,6 +492,7 @@ func bgMerge(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "%s\n%s\n", oneLine(j.Task, 200), stat)
+	bgWarn(out, j)
 	if ok, err := bgConfirm(cmd, fmt.Sprintf("Merge this into %s of %s?", into, j.Repo)); err != nil || !ok {
 		return err
 	}

@@ -59,6 +59,8 @@ var roleShowCmd = &cobra.Command{
 		}
 		if len(r.Tools) > 0 {
 			fmt.Printf("Tools:       %s\n", strings.Join(r.Tools, ", "))
+		} else if r.Tools != nil {
+			fmt.Println("Tools:       none")
 		}
 		fmt.Printf("System:\n%s\n", r.System)
 		return nil

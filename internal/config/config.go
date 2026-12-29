@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -84,6 +86,26 @@ func DefaultConfig() *Config {
 	}
 }
 
+// namedFile is the file given with --config, an absolute path, or "".
+var (
+	namedFile string
+	mayBeNew  bool
+)
+
+// UseFile makes path the only config file; "" goes back to the usual places.
+// Loading fails when there is no such file, unless the command may create it.
+func UseFile(path string, create bool) error {
+	if path != "" {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		path = abs
+	}
+	namedFile, mayBeNew = path, create
+	return nil
+}
+
 // Load reads configuration from file and environment variables
 func Load() (*Config, error) {
 	cfg := DefaultConfig()
@@ -103,6 +125,8 @@ func Load() (*Config, error) {
 	}
 	// Not the current directory: a project could point lt, and the API key from
 	// the environment, at a server of its own.
+
+	viper.SetConfigFile(namedFile) // "" changes nothing
 
 	// Environment variable bindings
 	viper.SetEnvPrefix("LT")
@@ -131,7 +155,9 @@ func Load() (*Config, error) {
 
 	// Read config file (ignore if not found)
 	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		_, none := err.(viper.ConfigFileNotFoundError)
+		none = none || mayBeNew && errors.Is(err, fs.ErrNotExist)
+		if !none {
 			return nil, fmt.Errorf("error reading config: %w", err)
 		}
 	}
@@ -152,6 +178,9 @@ var (
 
 // GetConfigPath returns the path where config file should be stored
 func GetConfigPath() string {
+	if namedFile != "" {
+		return namedFile
+	}
 	if configDir, err := ConfigUserConfigDirFunc(); err == nil {
 		return filepath.Join(configDir, "lt", "config.yaml")
 	}

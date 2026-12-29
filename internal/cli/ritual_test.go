@@ -344,10 +344,7 @@ func TestRitualCmdRun(t *testing.T) {
 	if out != "nightly: ok\nReport ready.\n" {
 		t.Errorf("run = %q", out)
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	const exe = testProgram
 	if len(calls) != 1 {
 		t.Fatalf("%d child starts, want 1: %+v", len(calls), calls)
 	}
@@ -656,10 +653,7 @@ func TestRitualCmdRunDueLockHeld(t *testing.T) {
 func TestRitualCmdInstall(t *testing.T) {
 	agentSandbox(t)
 	resetRitualFlags(t)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	const exe = testProgram
 	command, note, err := rituals.InstallCommand(runtime.GOOS, exe, 10)
 	if err != nil {
 		t.Fatal(err)

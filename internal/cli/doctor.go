@@ -2,7 +2,9 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
@@ -45,7 +47,10 @@ func init() {
 // pre-run it keeps going when the config file is broken: the run falls back
 // to the defaults and the config check reports the problem.
 func doctorPreRun(cmd *cobra.Command, _ []string) error {
-	c, err := config.Load()
+	c, err := loadConfig(cmd)
+	if cfgFile != "" && errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if err != nil {
 		c = config.DefaultConfig()
 	}

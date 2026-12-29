@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,10 @@ func newAgentRuntimeIn(ctx context.Context, dir string) (*agentRuntime, error) {
 		}
 	}
 	rt.openMemory(ctx)
+	if activeRole != nil && len(activeRole.Tools) > 0 && len(rt.full.List()) == 0 {
+		cleanup()
+		return nil, fmt.Errorf("role %q leaves the agent no tool: its list is %s", activeRole.Name, strings.Join(activeRole.Tools, ", "))
+	}
 	return rt, nil
 }
 
@@ -178,7 +183,7 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 		}
 	}
 	rt.pinModels(a)
-	if cfg.Subagents && (len(agentTools) == 0 || hasToolFilter("delegate_task")) {
+	if cfg.Subagents && toolWanted("delegate_task") {
 		rt.full.Register(agent.NewDelegateTool(a))
 	}
 	rt.readOnly = rt.full.ReadOnly()
@@ -348,7 +353,7 @@ func (rt *agentRuntime) openMemory(ctx context.Context) {
 	}
 	rt.memory = store
 	for _, t := range memory.Tools(store) {
-		if len(agentTools) == 0 || hasToolFilter(t.Name()) {
+		if toolWanted(t.Name()) {
 			rt.full.Register(t)
 		}
 	}
@@ -413,14 +418,10 @@ func riskName(r tools.RiskLevel) string {
 	}
 }
 
-// hasToolFilter reports whether the --tools filter names the given tool.
-func hasToolFilter(name string) bool {
-	for _, n := range agentTools {
-		if n == name {
-			return true
-		}
-	}
-	return false
+// toolWanted reports whether both --tools, when given, and the active role let
+// the tool in.
+func toolWanted(name string) bool {
+	return (len(agentTools) == 0 || slices.Contains(agentTools, name)) && activeRole.AllowsTool(name)
 }
 
 // gitInsideWorkTree reports whether dir is inside a git working tree, running

@@ -34,8 +34,9 @@ import (
 var setupYes bool
 
 var setupCmd = &cobra.Command{
-	Use:   "setup",
-	Short: "Find a model server, download a starter model, and save the config",
+	Annotations: createsConfig,
+	Use:         "setup",
+	Short:       "Find a model server, download a starter model, and save the config",
 	Long: `Set up LlamaTerm from scratch: find a local model server (or help
 install Ollama), pick a starter model for this machine, download it, and
 save the result to your config file.

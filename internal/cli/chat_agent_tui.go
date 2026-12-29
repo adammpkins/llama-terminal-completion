@@ -156,12 +156,35 @@ func (m *agentChatModel) handleUndo(input string) {
 		for _, c := range cps {
 			fmt.Fprintf(&b, "  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
 		}
-		b.WriteString("\nRun `lt undo restore <turn>` (or 'last') to restore.")
+		b.WriteString("\nRun `" + undoCommand("<turn>") + "` (or 'last') to restore.")
 		m.appendBlock(helpStyle.Render(b.String()))
 	} else {
-		m.appendBlock(helpStyle.Render(fmt.Sprintf("To restore to turn %s: quit the session and run:\n  lt undo restore %s", parts[1], parts[1])))
+		m.appendBlock(helpStyle.Render(fmt.Sprintf("To restore to turn %s: quit the session and run:\n  %s", parts[1], undoCommand(parts[1]))))
 	}
 	m.textarea.Reset()
+}
+
+// handleLocal answers /clear, /tools and /help, as the line chat does, and
+// reports whether input was one of them.
+func (m *agentChatModel) handleLocal(input string) bool {
+	switch input {
+	case "/clear":
+		m.messages = m.messages[:1] // the system message
+		m.havePlan, m.mapReady = false, false
+		m.blocks, m.todos, m.err = nil, nil, nil
+	case "/tools":
+		var b strings.Builder
+		for _, t := range m.ag.Registry.List() {
+			about, _, _ := strings.Cut(t.Description(), "\n")
+			fmt.Fprintf(&b, "%-16s %s\n", t.Name(), about)
+		}
+		m.appendBlock(helpStyle.Render(m.wrap(strings.TrimSpace(b.String()))))
+	case "/help":
+		m.appendBlock(helpStyle.Render(m.wrap("Commands: exit · /clear · /tools · /undo · /plan · /plan run · /plan off · /help")))
+	default:
+		return false
+	}
+	return true
 }
 
 // handlePlan processes /plan, /plan off and /plan run. It returns the text to
@@ -306,6 +329,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if input == "exit" || input == "quit" {
 				return m, tea.Quit
+			}
+			if m.handleLocal(input) {
+				m.textarea.Reset()
+				m.refresh()
+				return m, tea.Batch(cmds...)
 			}
 			if strings.HasPrefix(input, "/undo") {
 				m.handleUndo(input)
@@ -680,7 +708,7 @@ func (m agentChatModel) footerView() string {
 		b.WriteString(helpStyle.Render("Ctrl+C to quit"))
 	default:
 		b.WriteString(inputStyle.Render(m.textarea.View()) + "\n")
-		b.WriteString(m.wrap(helpStyle.Render("Enter to send • /undo · /plan · 'exit' or Ctrl+C to quit")))
+		b.WriteString(m.wrap(helpStyle.Render("Enter to send • /help · /undo · /plan · 'exit' or Ctrl+C to quit")))
 	}
 	return b.String()
 }

@@ -48,8 +48,9 @@ var configShowCmd = &cobra.Command{
 }
 
 var configPathCmd = &cobra.Command{
-	Use:   "path",
-	Short: "Show config file location",
+	Use:         "path",
+	Annotations: createsConfig,
+	Short:       "Show config file location",
 	Run: func(cmd *cobra.Command, args []string) {
 		path := config.GetConfigPath()
 		fmt.Println(path)
@@ -62,8 +63,9 @@ var configPathCmd = &cobra.Command{
 }
 
 var configInitCmd = &cobra.Command{
-	Use:   "init",
-	Short: "Create a config file with defaults",
+	Use:         "init",
+	Annotations: createsConfig,
+	Short:       "Create a config file with defaults",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		path := config.GetConfigPath()
 

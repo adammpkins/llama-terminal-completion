@@ -205,7 +205,7 @@ func (r *swarmRun) ask(ctx context.Context) {
 			if rt.window == 0 {
 				rt.window = rt.client.DiscoverContextWindow(ctx)
 			}
-			rt.full = tools.DefaultRegistry(&tools.Workspace{Root: rt.dir, Shell: cfg.Shell}, nil).ReadOnly()
+			rt.full = roleTools(tools.DefaultRegistry(&tools.Workspace{Root: rt.dir, Shell: cfg.Shell}, nil).ReadOnly())
 			a := rt.newAgent()
 			a.Registry = a.Registry.Without("delegate_task", "remember")
 			audit := auditLogger()

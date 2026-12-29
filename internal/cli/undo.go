@@ -87,6 +87,15 @@ func sessionIDForCheckpoints() string {
 	return "default"
 }
 
+// undoCommand is the command line that restores a turn of the current session.
+func undoCommand(turn string) string {
+	line := "lt undo restore " + turn
+	if sessionName != "" {
+		line += fmt.Sprintf(" --session %q", sessionName)
+	}
+	return line
+}
+
 // newCheckpointManager builds a checkpoint.Manager rooted at the current working
 // directory using the resolved session id.
 func newCheckpointManager() (*checkpoint.Manager, error) {
@@ -112,7 +121,11 @@ checkpoint behind.
 Examples:
   lt undo                # List available checkpoints
   lt undo restore 2      # Restore the working tree to turn 2
-  lt undo restore last   # Restore to the most recent checkpoint`,
+  lt undo restore last   # Restore to the most recent checkpoint
+
+Runs with --session keep their checkpoints under that name:
+  lt undo --session work
+  lt undo restore last --session work`,
 	RunE: runUndoList,
 }
 
@@ -135,6 +148,7 @@ Your current state is saved first, so a restore can be undone with
 }
 
 func init() {
+	undoCmd.PersistentFlags().StringVar(&sessionName, "session", "", "Undo the turns of this session")
 	undoCmd.AddCommand(undoRestoreCmd)
 	rootCmd.AddCommand(undoCmd)
 }
@@ -149,8 +163,14 @@ func runUndoList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return fmt.Errorf("list checkpoints: %w", err)
 	}
+	others := mgr.OtherSessions()
 	if len(cps) == 0 {
-		fmt.Println("No checkpoints yet. Run `lt agent` or `lt chat --agent` to start.")
+		if len(others) == 0 {
+			fmt.Println("No checkpoints yet. Run `lt agent` or `lt chat --agent` to start.")
+		} else {
+			fmt.Printf("No checkpoints for session %q.\n", mgr.SessionID)
+			printOtherSessions(others)
+		}
 		return nil
 	}
 	fmt.Printf("Checkpoints for session %q (%s backend):\n\n", mgr.SessionID, cps[0].Backend)
@@ -158,8 +178,16 @@ func runUndoList(cmd *cobra.Command, _ []string) error {
 		fmt.Printf("  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
 	}
 	fmt.Println()
-	fmt.Println("To restore: lt undo restore <turn>  (or 'last' for the most recent)")
+	fmt.Printf("To restore: %s  (or 'last' for the most recent)\n", undoCommand("<turn>"))
+	printOtherSessions(others)
 	return nil
+}
+
+// printOtherSessions names the sessions whose checkpoints are not listed.
+func printOtherSessions(names []string) {
+	if len(names) > 0 {
+		fmt.Printf("Sessions with checkpoints in this folder: %s. List them with: lt undo --session <name>\n", strings.Join(names, ", "))
+	}
 }
 
 // runUndoRestore restores a checkpoint by turn number or "last". It saves the
@@ -216,7 +244,7 @@ func runUndoRestore(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("restore: %w", err)
 	}
 	fmt.Println("✓ Working tree restored to checkpoint.")
-	fmt.Printf("To undo this restore: lt undo restore %d\n", saved.Turn)
+	fmt.Printf("To undo this restore: %s\n", undoCommand(strconv.Itoa(saved.Turn)))
 	return nil
 }
 

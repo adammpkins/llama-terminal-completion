@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/spf13/viper"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -462,5 +464,37 @@ func TestLoadWithViperDefaults(t *testing.T) {
 	}
 	if cfg.Temperature == 0 {
 		t.Error("Temperature should not be 0")
+	}
+}
+
+func TestUseFile(t *testing.T) {
+	t.Cleanup(func() { _ = UseFile("", false); viper.Reset() })
+	for _, key := range []string{"LT_MODEL", "OPENAI_MODEL"} {
+		t.Setenv(key, "")
+	}
+	t.Chdir(t.TempDir())
+	for _, name := range []string{"own.yaml", "own"} { // the ending is not needed
+		if err := os.WriteFile(name, []byte("model: mine\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		viper.Reset()
+		if err := UseFile(name, false); err != nil {
+			t.Fatal(err)
+		}
+		if c, err := Load(); err != nil || c.Model != "mine" {
+			t.Errorf("%s: %+v, %v", name, c, err)
+		}
+		if p := GetConfigPath(); !filepath.IsAbs(p) || filepath.Base(p) != name {
+			t.Errorf("path = %q", p)
+		}
+	}
+	for _, create := range []bool{false, true} {
+		viper.Reset()
+		if err := UseFile("missing.yaml", create); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); (err == nil) != create {
+			t.Errorf("a missing file, may be created: %v: err = %v", create, err)
+		}
 	}
 }

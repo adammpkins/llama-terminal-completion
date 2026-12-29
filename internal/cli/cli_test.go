@@ -11,7 +11,11 @@ import (
 
 // TestMain disables client retry backoff so error-path tests that return 5xx
 // statuses don't incur real retry delays.
+// testProgram stands for the installed lt. There is no such program.
+const testProgram = "/no/such/lt"
+
 func TestMain(m *testing.M) {
+	ltProgram = func() (string, error) { return testProgram, nil }
 	client.DisableRetryBackoffForTest()
 	// Point every user folder at a temporary one: agent runs in tests append
 	// to the audit log, which must never be the developer's own.

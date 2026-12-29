@@ -217,13 +217,16 @@ func runRitualOnce(r rituals.Ritual) (int, *ciDone, error) {
 	if _, serr := os.Stat(r.Dir); serr != nil {
 		runErr = fmt.Errorf("folder %s does not exist", r.Dir)
 	} else {
-		exe, eerr := os.Executable()
+		exe, eerr := ltProgram()
 		if eerr != nil {
 			return fail(fmt.Errorf("locate lt executable: %w", eerr))
 		}
 		args := []string{"ci", "--json"}
 		if r.Write {
 			args = append(args, "--write")
+		}
+		if cfgFile != "" {
+			args = append(args, "--config", cfgFile)
 		}
 		args = append(args, "--timeout", "30m", "-")
 		runErr = ritualExec(exe, r.Dir, strings.NewReader(r.Prompt), count, io.Discard, args...)
@@ -653,7 +656,7 @@ func runRitualDue(cmd *cobra.Command, _ []string) error {
 // runRitualInstall prints the command that registers the periodic run-due
 // call with the operating system, and what it does. It never runs it.
 func runRitualInstall(cmd *cobra.Command, _ []string) error {
-	exe, err := os.Executable()
+	exe, err := ltProgram()
 	if err != nil {
 		return fmt.Errorf("locate lt executable: %w", err)
 	}
@@ -664,6 +667,9 @@ func runRitualInstall(cmd *cobra.Command, _ []string) error {
 	w := cmd.OutOrStdout()
 	_, _ = fmt.Fprintln(w, command)
 	_, _ = fmt.Fprintln(w, note)
+	if cfgFile != "" {
+		_, _ = fmt.Fprintln(w, "it reads the default config file, not the one you named with --config")
+	}
 	return nil
 }
 
