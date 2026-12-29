@@ -295,7 +295,8 @@ func writeStore(path string, all []Ritual) error {
 // "lt ritual run-due" call with the operating system, plus a short note about
 // what it does. goos is the target OS ("windows", "darwin", or "linux"), exe
 // is the absolute path of the lt executable, and everyMin is the interval in
-// minutes (1-59). It never changes anything itself.
+// minutes (1-59). It never changes anything itself. On Windows conhost keeps the
+// task from flashing a console window.
 func InstallCommand(goos, exe string, everyMin int) (command string, note string, err error) {
 	if everyMin < 1 || everyMin > 59 {
 		return "", "", fmt.Errorf("interval must be between 1 and 59 minutes, got %d", everyMin)
@@ -309,12 +310,12 @@ func InstallCommand(goos, exe string, everyMin int) (command string, note string
 	case "windows":
 		note = fmt.Sprintf("registers the Windows task \"LlamaTerm rituals\", running every %d minute(s)", everyMin)
 		if !strings.ContainsAny(exe, " \t") {
-			command = fmt.Sprintf(`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "%s ritual run-due"`, everyMin, exe)
+			command = fmt.Sprintf(`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "conhost.exe --headless %s ritual run-due"`, everyMin, exe)
 			return command, note, nil
 		}
 		note += "; run it in the Command Prompt (cmd), PowerShell reads the quotes differently"
 		command = fmt.Sprintf(
-			`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "\"%s\" ritual run-due"`,
+			`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "conhost.exe --headless \"%s\" ritual run-due"`,
 			everyMin, exe,
 		)
 		return command, note, nil

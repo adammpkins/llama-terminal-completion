@@ -428,7 +428,7 @@ func TestInstallCommandWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `schtasks /Create /F /SC MINUTE /MO 5 /TN "LlamaTerm rituals" /TR "\"C:\Program Files\LlamaTerm\lt.exe\" ritual run-due"`
+	want := `schtasks /Create /F /SC MINUTE /MO 5 /TN "LlamaTerm rituals" /TR "conhost.exe --headless \"C:\Program Files\LlamaTerm\lt.exe\" ritual run-due"`
 	if cmd != want {
 		t.Errorf("command = %q,\nwant    %q", cmd, want)
 	}
@@ -441,7 +441,7 @@ func TestInstallCommandWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want2 := `schtasks /Create /F /SC MINUTE /MO 59 /TN "LlamaTerm rituals" /TR "C:\lt.exe ritual run-due"`
+	want2 := `schtasks /Create /F /SC MINUTE /MO 59 /TN "LlamaTerm rituals" /TR "conhost.exe --headless C:\lt.exe ritual run-due"`
 	if cmd2 != want2 {
 		t.Errorf("command = %q,\nwant    %q", cmd2, want2)
 	}
