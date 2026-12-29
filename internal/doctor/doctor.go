@@ -65,8 +65,12 @@ var checkOrder = []string{
 // endpointTimeout bounds the /models request.
 const endpointTimeout = 5 * time.Second
 
-// chatTimeout bounds one chat or tool-call request.
-const chatTimeout = 60 * time.Second
+// chatTimeout bounds one chat or tool-call request. The first one may have to
+// wait for a large model to load.
+const chatTimeout = 3 * time.Minute
+
+// answerTokens leaves a model that thinks first enough room to also answer.
+const answerTokens = 2048
 
 // minContextWindow is the smallest window the agent works comfortably with.
 const minContextWindow = 8192
@@ -354,7 +358,7 @@ func modelFix(in Input) string {
 	return ""
 }
 
-// checkChat sends "Reply with OK." with MaxTokens 512. An empty answer is
+// checkChat sends "Reply with OK.". An empty answer is
 // warn, an error is fail; the detail always carries the time taken.
 func (d *doctor) checkChat(endpointStatus Status) (Result, bool) {
 	name := "chat"
@@ -366,13 +370,13 @@ func (d *doctor) checkChat(endpointStatus Status) (Result, bool) {
 		c := newChatClient(d.in)
 		return c.ChatCompletionWithOptions(
 			[]client.ChatMessage{{Role: "user", Content: "Reply with OK."}},
-			client.CompletionOptions{MaxTokens: 512},
+			client.CompletionOptions{MaxTokens: answerTokens},
 		)
 	})
 	if cancelled || (err != nil && d.ctx.Err() != nil) {
 		return Result{}, true
 	}
-	elapsed := nowFunc().Sub(start)
+	elapsed := nowFunc().Sub(start).Round(10 * time.Millisecond)
 	if err != nil {
 		return Result{Name: name, Status: StatusFail, Detail: fmt.Sprintf("chat request failed in %s: %s", elapsed, err.Error())}, false
 	}
@@ -398,13 +402,13 @@ func (d *doctor) checkTools(endpointStatus Status) (Result, bool) {
 		c := newChatClient(d.in)
 		return c.ChatCompletionWithOptions(
 			[]client.ChatMessage{{Role: "user", Content: "What time is it now? Use the get_current_time tool to find out."}},
-			client.CompletionOptions{MaxTokens: 512, Tools: []client.Tool{probeTool}},
+			client.CompletionOptions{MaxTokens: answerTokens, Tools: []client.Tool{probeTool}},
 		)
 	})
 	if cancelled || (err != nil && d.ctx.Err() != nil) {
 		return Result{}, true
 	}
-	elapsed := nowFunc().Sub(start)
+	elapsed := nowFunc().Sub(start).Round(10 * time.Millisecond)
 	if err != nil {
 		return Result{
 			Name:   name,
@@ -586,9 +590,9 @@ func Render(w io.Writer, rs []Result) {
 	}
 	prefix := statusW + 2 + nameW + 2
 	for _, r := range rs {
-		fmt.Fprintf(w, "%-*s  %-*s  %s\n", statusW, r.Status, nameW, r.Name, r.Detail)
+		_, _ = fmt.Fprintf(w, "%-*s  %-*s  %s\n", statusW, r.Status, nameW, r.Name, r.Detail)
 		if r.Fix != "" && (r.Status == StatusWarn || r.Status == StatusFail) {
-			fmt.Fprintf(w, "%*sfix: %s\n", prefix, "", r.Fix)
+			_, _ = fmt.Fprintf(w, "%*sfix: %s\n", prefix, "", r.Fix)
 		}
 	}
 }

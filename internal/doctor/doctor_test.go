@@ -70,7 +70,7 @@ func mockServer(t *testing.T, o mockOpts) *httptest.Server {
 		if o.unauthorized {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprintf(w, `{"error":{"message":%q}}`, o.authMessage)
+			_, _ = fmt.Fprintf(w, `{"error":{"message":%q}}`, o.authMessage)
 			return
 		}
 		switch r.URL.Path {
@@ -99,7 +99,7 @@ func mockServer(t *testing.T, o mockOpts) *httptest.Server {
 			if status != http.StatusOK {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
-				fmt.Fprintf(w, `{"error":{"message":"mock error %d"}}`, status)
+				_, _ = fmt.Fprintf(w, `{"error":{"message":"mock error %d"}}`, status)
 				return
 			}
 			msg := client.ChatMessage{Role: "assistant", Content: o.chatContent}
