@@ -159,6 +159,46 @@ func TestChatCompletionStream(t *testing.T) {
 	}
 }
 
+func TestChatCompletionStreamCapturesUsage(t *testing.T) {
+	// Ollama/llama.cpp report usage in a final chunk that carries no choices,
+	// including prompt_eval_count (the prompt tokens actually evaluated).
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		chunks := []string{
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+			`data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":120,"completion_tokens":7,"total_tokens":127,"prompt_eval_count":45}}`,
+			`data: [DONE]`,
+		}
+		for _, chunk := range chunks {
+			_, _ = w.Write([]byte(chunk + "\n\n"))
+		}
+	}))
+	defer server.Close()
+
+	c := NewClient(server.URL, "test-key", "test-model")
+	res, err := c.ChatCompletionStreamWithOptions(
+		[]ChatMessage{{Role: "user", Content: "Hi"}},
+		CompletionOptions{MaxTokens: 100},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Content != "ok" {
+		t.Errorf("expected content 'ok', got %q", res.Content)
+	}
+	if res.FinishReason != "stop" {
+		t.Errorf("expected finish reason stop, got %q", res.FinishReason)
+	}
+	if res.Usage.PromptTokens != 120 || res.Usage.CompletionTokens != 7 || res.Usage.TotalTokens != 127 {
+		t.Errorf("usage not captured: %+v", res.Usage)
+	}
+	if res.Usage.PromptEvalCount != 45 {
+		t.Errorf("expected prompt_eval_count 45, got %d", res.Usage.PromptEvalCount)
+	}
+}
+
 func TestProcessStream(t *testing.T) {
 	tests := []struct {
 		name     string

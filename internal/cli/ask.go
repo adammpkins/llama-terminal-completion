@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
 	"github.com/spf13/cobra"
 )
 
@@ -67,6 +68,9 @@ func runAsk(cmd *cobra.Command, args []string) error {
 	systemPrompt := "You are a helpful AI assistant. Provide clear, concise, and accurate answers. IMPORTANT: Do NOT use any markdown formatting. No **bold**, no *italics*, no ### headers, no ``` code blocks, no bullet points with -, no numbered lists with 1. etc. Write everything as plain flowing text. For code, just write it directly without any surrounding backticks."
 	if s := activeRoleSystem(); s != "" {
 		systemPrompt = s
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		systemPrompt = instructions.AppendToSystemPrompt(systemPrompt, cwd)
 	}
 
 	userMsg := client.ChatMessage{Role: "user", Content: question}

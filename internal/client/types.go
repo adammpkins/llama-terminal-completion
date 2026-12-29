@@ -132,6 +132,13 @@ type JSONSchemaSpec struct {
 	Strict bool            `json:"strict,omitempty"`
 }
 
+// StreamOptions controls streaming behaviour. IncludeUsage asks the server to
+// emit a final chunk carrying token usage; OpenAI-compatible servers such as
+// vLLM only report usage in a stream when this is set.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 // ChatCompletionRequest represents an OpenAI-compatible chat completion request
 type ChatCompletionRequest struct {
 	Model               string          `json:"model"`
@@ -140,6 +147,7 @@ type ChatCompletionRequest struct {
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
 	Temperature         *float64        `json:"temperature,omitempty"`
 	Stream              bool            `json:"stream"`
+	StreamOptions       *StreamOptions  `json:"stream_options,omitempty"`
 	Tools               []Tool          `json:"tools,omitempty"`
 	ToolChoice          any             `json:"tool_choice,omitempty"`
 	ResponseFormat      *ResponseFormat `json:"response_format,omitempty"`
@@ -168,6 +176,11 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// PromptEvalCount is reported by Ollama and llama.cpp servers: the number
+	// of prompt tokens the server actually evaluated. When it falls well below
+	// the size of the prompt we sent, the server truncated our context to fit
+	// its window (the agent uses this for overflow detection).
+	PromptEvalCount int `json:"prompt_eval_count,omitempty"`
 }
 
 // StreamChunk represents a single chunk in a streaming response
@@ -180,11 +193,13 @@ type StreamChunk struct {
 }
 
 // StreamResult is the assembled outcome of a streaming completion: the full
-// content, any reassembled tool calls, and the finish reason.
+// content, any reassembled tool calls, the finish reason, and usage (servers
+// such as Ollama report it in the final chunk).
 type StreamResult struct {
 	Content      string
 	ToolCalls    []ToolCall
 	FinishReason string
+	Usage        Usage
 }
 
 // streamingChunk is the SSE chunk shape including fragmented tool-call deltas.
@@ -206,6 +221,8 @@ type streamingChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
+	// Usage is present in the final chunk on some servers (Ollama, llama.cpp).
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // ErrorResponse represents an API error response

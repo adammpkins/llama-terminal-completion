@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -17,6 +17,28 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"github.com/spf13/cobra"
 )
+
+// discardPipe returns the writing end of a pipe whose other end is read and
+// thrown away. Dropping the reading end instead lets the garbage collector
+// close it, and a command writing to the pipe then dies of a broken pipe.
+func discardPipe(t *testing.T) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	t.Cleanup(func() {
+		_ = w.Close()
+		<-done
+		_ = r.Close()
+	})
+	return w
+}
 
 // setupMockServer creates a mock OpenAI API server
 func setupMockServer(response string) *httptest.Server {
@@ -37,6 +59,7 @@ func setupTestConfig(serverURL string) {
 		Stream:          false, // Disable streaming for easier testing
 		ConfirmCommands: false,
 		Shell:           "/bin/sh",
+		ContextWindow:   100000, // known, so agent runs do not probe the mock server
 	}
 }
 
@@ -236,7 +259,7 @@ func TestRunExplainWithQuestion(t *testing.T) {
 	args := []string{testFile, "What does this configure?"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runExplain(cmd, args)
@@ -350,7 +373,7 @@ func TestExecuteQuickCmdDangerous(t *testing.T) {
 	args := []string{"delete everything"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -421,7 +444,7 @@ func TestRunCmdWithConfirmation(t *testing.T) {
 	args := []string{"say test"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	// This will try to execute the command
@@ -437,14 +460,11 @@ func TestRunCmdWithConfirmation(t *testing.T) {
 }
 
 func TestExecuteCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Skipping shell test on Windows")
-	}
 	setupTestConfig("http://unused")
 	cfg.Shell = "/bin/sh"
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeCommand("echo hello")
@@ -463,8 +483,8 @@ func TestExecuteCommandFailure(t *testing.T) {
 
 	old := os.Stdout
 	oldErr := os.Stderr
-	_, w, _ := os.Pipe()
-	_, wErr, _ := os.Pipe()
+	w := discardPipe(t)
+	wErr := discardPipe(t)
 	os.Stdout = w
 	os.Stderr = wErr
 
@@ -543,7 +563,7 @@ func TestHistoryListCommand(t *testing.T) {
 
 func TestHistoryClearCommand(t *testing.T) {
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := historyClearCmd.RunE(historyClearCmd, []string{})
@@ -589,7 +609,7 @@ func TestRunAskWithStreaming(t *testing.T) {
 	args := []string{"Test streaming"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -627,7 +647,7 @@ func TestRunExplainStreaming(t *testing.T) {
 	args := []string{testFile}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runExplain(cmd, args)
@@ -661,7 +681,7 @@ func TestRunFixStreaming(t *testing.T) {
 	args := []string{"Error message"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runFix(cmd, args)
@@ -695,7 +715,7 @@ func TestRunCopyStreaming(t *testing.T) {
 	args := []string{"Copy this"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCopy(cmd, args)
@@ -761,7 +781,7 @@ func TestRunCmdAPIError(t *testing.T) {
 	args := []string{"do something"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -791,7 +811,7 @@ func TestRunExplainAPIError(t *testing.T) {
 	args := []string{testFile}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runExplain(cmd, args)
@@ -817,7 +837,7 @@ func TestRunAskAPIError(t *testing.T) {
 	args := []string{"question"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -843,7 +863,7 @@ func TestRunFixAPIError(t *testing.T) {
 	args := []string{"Error message"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runFix(cmd, args)
@@ -871,7 +891,7 @@ func TestExecuteQuickCmdEmptyResponse(t *testing.T) {
 	args := []string{"do something"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -971,7 +991,7 @@ func TestRunAskMultipleQuestions(t *testing.T) {
 	cmd := &cobra.Command{}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	// Run multiple asks
@@ -1001,7 +1021,7 @@ func TestRunCmdExecutesEcho(t *testing.T) {
 	args := []string{"say hello"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -1028,7 +1048,7 @@ func TestExecuteQuickCmdSafe(t *testing.T) {
 	args := []string{"say safe"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -1113,7 +1133,7 @@ func TestRunExplainLargeFile(t *testing.T) {
 	args := []string{testFile}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runExplain(cmd, args)
@@ -1139,7 +1159,7 @@ func TestRunFixMultiLineError(t *testing.T) {
 	args := []string{"Error on line 1\nError on line 2\nStack trace here"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runFix(cmd, args)
@@ -1157,7 +1177,7 @@ func TestExecuteCommandNoShell(t *testing.T) {
 	cfg.Shell = "" // Empty shell should fallback
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeCommand("echo fallback")
@@ -1206,7 +1226,7 @@ func TestRunAskWithCopyFlagSet(t *testing.T) {
 	args := []string{"Question with copy"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -1262,7 +1282,7 @@ func TestRunExplainDifferentFileTypes(t *testing.T) {
 		args := []string{testFile}
 
 		old := os.Stdout
-		_, w, _ := os.Pipe()
+		w := discardPipe(t)
 		os.Stdout = w
 
 		err := runExplain(cmd, args)
@@ -1394,7 +1414,7 @@ func TestExecuteQuickCmdAPISuccess(t *testing.T) {
 	args := []string{"show current directory"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -1420,7 +1440,7 @@ func TestRunCopyWithCodeBlocks(t *testing.T) {
 	args := []string{"Give me code"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCopy(cmd, args)
@@ -1464,7 +1484,7 @@ func TestRunAskStreamingWithContent(t *testing.T) {
 	args := []string{"Streaming test"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -1492,7 +1512,7 @@ func TestRunCmdWithWhitespaceCommand(t *testing.T) {
 	args := []string{"say hello with spaces"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -1519,7 +1539,7 @@ func TestRunFixWithLongError(t *testing.T) {
 	args := []string{longError}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runFix(cmd, args)
@@ -1568,9 +1588,6 @@ func TestSaveHistoryManyEntries(t *testing.T) {
 }
 
 func TestExecuteCommandVariations(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Skipping shell test on Windows")
-	}
 	setupTestConfig("http://unused")
 	cfg.Shell = "/bin/sh"
 
@@ -1586,8 +1603,8 @@ func TestExecuteCommandVariations(t *testing.T) {
 	for _, tc := range commands {
 		old := os.Stdout
 		oldErr := os.Stderr
-		_, w, _ := os.Pipe()
-		_, wErr, _ := os.Pipe()
+		w := discardPipe(t)
+		wErr := discardPipe(t)
 		os.Stdout = w
 		os.Stderr = wErr
 
@@ -1620,7 +1637,7 @@ func TestRunCopyAPIError(t *testing.T) {
 	args := []string{"Copy this"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCopy(cmd, args)
@@ -1646,7 +1663,7 @@ func TestExecuteQuickCmdAPIError(t *testing.T) {
 	args := []string{"Quick command"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -1705,7 +1722,7 @@ func TestRunAskWithCopyFlagStreaming(t *testing.T) {
 	args := []string{"Copy streaming response"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -1739,7 +1756,7 @@ func TestRunCmdWithRealExecution(t *testing.T) {
 	args := []string{"print working directory"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -1797,7 +1814,7 @@ func TestRunExplainWithBinaryFile(t *testing.T) {
 	args := []string{testFile}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runExplain(cmd, args)
@@ -1823,7 +1840,7 @@ func TestExecuteQuickCmdWithComplexCommand(t *testing.T) {
 	args := []string{"print hello and world"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeQuickCmd(cmd, args)
@@ -1897,7 +1914,7 @@ func TestRunFixWithEmptyResponse(t *testing.T) {
 	args := []string{"Error message"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runFix(cmd, args)
@@ -2114,7 +2131,7 @@ func TestRunAskWithLongQuestion(t *testing.T) {
 	args := []string{longQuestion}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runAsk(cmd, args)
@@ -2152,7 +2169,7 @@ func TestChatCmdViaStdin(t *testing.T) {
 	defer func() { stdinForChat = nil }()
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runChat(nil, nil)
@@ -2230,7 +2247,7 @@ func TestRootCmdExecute(t *testing.T) {
 	os.Args = []string{"lt", "--help"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	// Execute should not panic - though it might print usage
@@ -2280,7 +2297,7 @@ func TestRunCopyViaStdin(t *testing.T) {
 	args := []string{"What to copy?"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCopy(cmd, args)
@@ -2310,7 +2327,7 @@ func TestRunCmdAutoRun(t *testing.T) {
 	args := []string{"say success"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2372,7 +2389,7 @@ func TestRunCmdNoConfirmNeeded(t *testing.T) {
 	args := []string{"list files"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2398,7 +2415,7 @@ func TestRunCmdWithCodeFence(t *testing.T) {
 	args := []string{"print test"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2466,7 +2483,7 @@ func TestRunCmdConfirmationYes(t *testing.T) {
 	args := []string{"print hello"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2500,7 +2517,7 @@ func TestRunCmdConfirmationNo(t *testing.T) {
 	args := []string{"print hello"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2531,7 +2548,7 @@ func TestRunCmdConfirmationEmpty(t *testing.T) {
 	args := []string{"print hello"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2587,7 +2604,7 @@ func TestRunCmdEmptyChoices(t *testing.T) {
 	args := []string{"do something"}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCmd(cmd, args)
@@ -2644,7 +2661,7 @@ func TestHandleCopyFlagSuccess(t *testing.T) {
 	copyOutput = true
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	handleCopyFlag("test content")
@@ -2669,7 +2686,7 @@ func TestHandleCopyFlagError(t *testing.T) {
 	copyOutput = true
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	handleCopyFlag("test content")
@@ -2812,7 +2829,7 @@ func TestRunFixNoErrorNoInput(t *testing.T) {
 
 func TestExecuteCommandSuccess(t *testing.T) {
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeCommand("echo hello")
@@ -2827,7 +2844,7 @@ func TestExecuteCommandSuccess(t *testing.T) {
 
 func TestExecuteCommandWithPipe(t *testing.T) {
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := executeCommand("echo hello | cat")
@@ -2848,7 +2865,7 @@ func TestRunCopyNoQuestionNoInput(t *testing.T) {
 	args := []string{}
 
 	old := os.Stdout
-	_, w, _ := os.Pipe()
+	w := discardPipe(t)
 	os.Stdout = w
 
 	err := runCopy(cmd, args)

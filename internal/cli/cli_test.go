@@ -13,7 +13,27 @@ import (
 // statuses don't incur real retry delays.
 func TestMain(m *testing.M) {
 	client.DisableRetryBackoffForTest()
-	os.Exit(m.Run())
+	// Point every user folder at a temporary one: agent runs in tests append
+	// to the audit log, which must never be the developer's own.
+	dir, err := os.MkdirTemp("", "lt-cli-test")
+	if err != nil {
+		panic(err)
+	}
+	for _, key := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME", "USERPROFILE"} {
+		if err := os.Setenv(key, dir); err != nil {
+			panic(err)
+		}
+	}
+	// A git hook or wrapper may export these; the scratch repositories of the
+	// tests must not resolve to the repository around them.
+	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
+		if err := os.Unsetenv(key); err != nil {
+			panic(err)
+		}
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 func TestGetQuestion(t *testing.T) {

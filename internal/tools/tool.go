@@ -41,6 +41,9 @@ type Tool interface {
 type Registry struct {
 	tools map[string]Tool
 	order []string
+	// hidden names the tools ReadOnly left out, so the agent can tell the
+	// model "not available in read-only mode" instead of "unknown tool".
+	hidden map[string]bool
 }
 
 // NewRegistry returns an empty registry.
@@ -96,6 +99,45 @@ func (r *Registry) Filter(names []string) *Registry {
 	for _, n := range names {
 		if t, ok := r.tools[n]; ok {
 			sub.Register(t)
+		}
+	}
+	return sub
+}
+
+// ReadOnly returns a new registry with only the RiskRead tools, in the same
+// order. The tools it leaves out are remembered and reported by Hidden.
+func (r *Registry) ReadOnly() *Registry {
+	sub := NewRegistry()
+	sub.hidden = make(map[string]bool)
+	for name := range r.hidden {
+		sub.hidden[name] = true
+	}
+	for _, name := range r.order {
+		if t := r.tools[name]; t.Risk() == RiskRead {
+			sub.Register(t)
+		} else {
+			sub.hidden[name] = true
+		}
+	}
+	return sub
+}
+
+// Hidden reports whether name is a real tool that ReadOnly left out.
+func (r *Registry) Hidden(name string) bool {
+	return r.hidden[name]
+}
+
+// Without returns a new registry with the named tools left out.
+func (r *Registry) Without(names ...string) *Registry {
+	drop := make(map[string]bool, len(names))
+	for _, n := range names {
+		drop[n] = true
+	}
+	sub := NewRegistry()
+	sub.hidden = r.hidden
+	for _, name := range r.order {
+		if !drop[name] {
+			sub.Register(r.tools[name])
 		}
 	}
 	return sub

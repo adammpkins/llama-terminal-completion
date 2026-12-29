@@ -30,8 +30,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.ConfirmCommands != true {
 		t.Error("Expected default ConfirmCommands to be true")
 	}
-	if cfg.Shell != "/bin/zsh" {
-		t.Errorf("Expected default Shell /bin/zsh, got %s", cfg.Shell)
+	if cfg.Shell != "" {
+		t.Errorf("Expected no default Shell (it is detected), got %s", cfg.Shell)
 	}
 }
 
