@@ -51,6 +51,7 @@ func resetSetup(t *testing.T) {
 		setupPromptReader = bufio.NewReader(os.Stdin)
 		setupCheckModel = checkModelReply
 		setupWSLDetect = wsl.Detect
+		setupWindow = askWindow
 	})
 }
 
@@ -368,6 +369,7 @@ func TestSetupCmdDownloadsThroughOllama(t *testing.T) {
 	setupIsTerminal = func() bool { return true }
 	setupGoos = func() string { return "linux" }
 	setupReader(t, "\n\n")
+	setupWindow = func(context.Context, string, string, string) int { return 4096 }
 
 	// A fake clock. The part starts at 50 MB of an earlier try, so the second
 	// line has 50 MB in 2 s.
@@ -392,7 +394,8 @@ func TestSetupCmdDownloadsThroughOllama(t *testing.T) {
 		"50 MB / 100 MB (50%) at 0 B/s",
 		"100 MB / 100 MB (100%) at 25 MB/s",
 		"Downloaded qwen3.5:4b.",
-		"OLLAMA_CONTEXT_LENGTH=32768",
+		"only 4096 tokens of context; lt agent needs at least 8192",
+		"OLLAMA_CONTEXT_LENGTH=32768 ollama serve",
 		"Configuration saved.",
 		`Ready. Try: lt agent "what does this project do?"`,
 	} {
@@ -807,5 +810,30 @@ func TestSetupCmdWriteConfigKeepsTheFile(t *testing.T) {
 	put(t, path, "- a list\n")
 	if err := writeConfig(path, "http://s", "new"); err == nil {
 		t.Error("a file that is not a mapping was overwritten")
+	}
+}
+
+func TestContextNudge(t *testing.T) {
+	resetSetup(t)
+	for _, c := range []struct {
+		window int
+		ollama bool
+		goos   string
+		want   string
+	}{
+		{0, true, "windows", ""},
+		{8192, true, "windows", ""},
+		{4096, true, "windows", "setx OLLAMA_CONTEXT_LENGTH 32768"},
+		{4096, true, "darwin", "launchctl setenv OLLAMA_CONTEXT_LENGTH 32768"},
+		{4096, true, "linux", "OLLAMA_CONTEXT_LENGTH=32768 ollama serve"},
+		{4096, false, "windows", "in the server's settings"},
+	} {
+		setupWindow = func(context.Context, string, string, string) int { return c.window }
+		setupGoos = func() string { return c.goos }
+		var out strings.Builder
+		contextNudge(context.Background(), &out, "http://x/v1", "", "m", c.ollama)
+		if got := out.String(); (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%+v: %q", c, got)
+		}
 	}
 }

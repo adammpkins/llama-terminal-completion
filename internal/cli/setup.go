@@ -80,7 +80,12 @@ var (
 	setupPromptReader  = bufio.NewReader(os.Stdin)
 	setupCheckModel    = checkModelReply
 	setupWSLDetect     = wsl.Detect
+	setupWindow        = askWindow
 )
+
+func askWindow(ctx context.Context, baseURL, key, model string) int {
+	return client.NewClient(baseURL, key, model).DiscoverContextWindow(ctx)
+}
 
 func currentGoos() string { return runtime.GOOS }
 
@@ -187,7 +192,7 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	}
 
 	cfgPath := config.GetConfigPath()
-	if err := saveConfigStep(out, mode, cfgPath, chosen.baseURL, chosen.model, chosen.download); err != nil {
+	if err := saveConfigStep(out, mode, cfgPath, chosen.baseURL, chosen.model); err != nil {
 		return err
 	}
 	cfg.BaseURL = chosen.baseURL
@@ -200,8 +205,40 @@ func runSetup(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintln(out, "Run lt doctor to check the setup.")
 		return fmt.Errorf("model check failed: %w; run lt doctor", err)
 	}
+	ollama := slices.ContainsFunc(servers, func(s foundServer) bool { return s.ollama && s.url == chosen.baseURL })
+	contextNudge(ctx, out, chosen.baseURL, cfg.APIKey, chosen.model, ollama)
 	_, _ = fmt.Fprintln(out, `Ready. Try: lt agent "what does this project do?"`)
 	return nil
+}
+
+// setupMinWindow is the smallest context window lt agent works well with.
+const setupMinWindow = 8192
+
+// contextNudge warns when the server runs the model with a window too small
+// for the agent. Call it after the model has answered: Ollama only reports
+// the window of a loaded model.
+func contextNudge(ctx context.Context, out io.Writer, baseURL, key, model string, ollama bool) {
+	window := setupWindow(ctx, baseURL, key, model)
+	if window <= 0 || window >= setupMinWindow {
+		return
+	}
+	_, _ = fmt.Fprintf(out, "The server gives this model only %d tokens of context; lt agent needs at least %d.\n", window, setupMinWindow)
+	_, _ = fmt.Fprintln(out, raiseContextHelp(ollama, setupGoos()))
+}
+
+// raiseContextHelp says how to give the model a larger context window.
+func raiseContextHelp(ollama bool, goos string) string {
+	if !ollama {
+		return "Raise the context length to 32768 in the server's settings."
+	}
+	switch goos {
+	case "windows":
+		return "To raise it, run this, then quit Ollama from the tray and start it again:\n  setx OLLAMA_CONTEXT_LENGTH 32768"
+	case "darwin":
+		return "To raise it, run this, then quit Ollama and start it again:\n  launchctl setenv OLLAMA_CONTEXT_LENGTH 32768"
+	default:
+		return "To raise it, stop Ollama and start it with:\n  OLLAMA_CONTEXT_LENGTH=32768 ollama serve\nWhen it runs as a service: sudo systemctl edit ollama, add these lines, then restart it:\n  [Service]\n  Environment=\"OLLAMA_CONTEXT_LENGTH=32768\""
+	}
 }
 
 // setupMode picks how lt setup talks to the user: auto accepts the
@@ -725,9 +762,8 @@ func humanRate(bps float64) string {
 
 // saveConfigStep shows the change to base_url and model, asks first, then
 // writes the user config keeping everything else (yaml.v3 nodes keep
-// comments), with a backup at config.yaml.bak. For Ollama it adds the
-// context-window tip as text only.
-func saveConfigStep(out io.Writer, mode, cfgPath, baseURL, model string, ollama bool) error {
+// comments), with a backup at config.yaml.bak.
+func saveConfigStep(out io.Writer, mode, cfgPath, baseURL, model string) error {
 	oldBase, oldModel, existed, err := readConfigValues(cfgPath)
 	if err != nil {
 		return err
@@ -752,10 +788,6 @@ func saveConfigStep(out io.Writer, mode, cfgPath, baseURL, model string, ollama 
 		return err
 	}
 	_, _ = fmt.Fprintln(out, "Configuration saved.")
-	if ollama {
-		_, _ = fmt.Fprintln(out, "Tip: Ollama limits the context to 4096 tokens by default.")
-		_, _ = fmt.Fprintln(out, "Set OLLAMA_CONTEXT_LENGTH=32768 before starting the server to raise it.")
-	}
 	return nil
 }
 
