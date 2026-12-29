@@ -1,4 +1,5 @@
-// Package swarm schedules model requests onto GPUs by their VRAM budget.
+// Package swarm runs one task on several models, one GPU budget at a time, and
+// picks among the results.
 //
 // A Scheduler admits requests so that, on each GPU, the VRAM of the distinct
 // loaded models never exceeds the card's capacity and no model serves more
