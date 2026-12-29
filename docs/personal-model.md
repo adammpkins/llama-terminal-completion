@@ -60,15 +60,15 @@ ollama create my-lt -f Modelfile
 
 ## 7. Compare before you switch
 
-Run both models through the same checks you use to pick a model:
+Declare both under `models:` in the config, measure them, and give both the
+same tasks from your own work, some of them from the test set:
 
 ```console
-lt bench
 lt models probe
+lt swarm --no-judge "a question you know the answer to"
 ```
 
-plus a few tasks from your own work, judged partly on the test set. Switch
-the default only if the new model wins.
+Switch the default only if the new model wins.
 
 ## 8. Go back if it is not better
 
