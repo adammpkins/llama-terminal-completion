@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -148,6 +151,112 @@ func TestAFirstAnswerCutOffIsAskedAgainWithTheRealLimit(t *testing.T) {
 			t.Errorf("limit %d: text %q, err %v, %d requests", tt.learned, text, err, len(bodies()))
 		}
 		srv.Close()
+	}
+}
+
+func TestAnAnswerCutOffGetsOneMoreTry(t *testing.T) {
+	cut := func(n int) string {
+		return fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":900,"completion_tokens":%d,"total_tokens":%d}}`, n, n+900)
+	}
+	call := toolCallResp("c1", "list_dir", `{"path":"."}`)
+	for _, tt := range []struct {
+		name    string
+		window  int
+		retry   bool
+		replies []string
+		limits  []int
+		ok      bool
+	}{
+		{"room for twice as much", 32768, true, []string{cut(2000), finalResp("whole")}, []int{2000, 4000}, true},
+		{"only what the window has left", 4096, true, []string{cut(2000), finalResp("whole")}, []int{2000, 4096 - 900 - 256}, true},
+		{"never less than before", 2500, true, []string{cut(2000), finalResp("whole")}, []int{2000, 2000}, true},
+		{"window unknown", 0, true, []string{cut(2000), finalResp("whole")}, []int{2000, 2000}, true},
+		{"one more try, not two", 32768, true, []string{cut(2000), cut(4000)}, []int{2000, 4000}, false},
+		{"every answer has its own", 32768, true, []string{cut(2000), call, cut(2000), finalResp("whole")}, []int{2000, 4000, 2000, 4000}, true},
+		{"a wall of text", 32768, true, []string{strings.Replace(cut(2000), `"content":""`, `"content":"`+strings.Repeat("la ", 2000)+`"`, 1)}, []int{2000}, false},
+		{"a limit the user set", 32768, false, []string{cut(2000)}, []int{2000}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, bodies := bodyCaptureServer(t, tt.replies)
+			defer srv.Close()
+			a, _ := newAgent(t, srv.URL)
+			a.MaxTokens, a.ContextWindow, a.RetryCutAnswer = 2000, tt.window, tt.retry
+			text, err := a.Run(context.Background(), "x")
+			if (err == nil) != tt.ok || tt.ok && text != "whole" {
+				t.Errorf("text %q, err %v", text, err)
+			}
+			var limits []int
+			for _, b := range bodies() {
+				var req struct {
+					MaxTokens int `json:"max_tokens"`
+				}
+				if err := json.Unmarshal([]byte(b), &req); err != nil {
+					t.Fatal(err)
+				}
+				limits = append(limits, req.MaxTokens)
+			}
+			if !slices.Equal(limits, tt.limits) {
+				t.Errorf("limits %v, want %v", limits, tt.limits)
+			}
+		})
+	}
+}
+
+func TestThinkingStaysUntilTheTurnIsOver(t *testing.T) {
+	for _, field := range []string{"reasoning", "reasoning_content"} {
+		for _, stream := range []bool{false, true} {
+			call := strings.Replace(toolCallResp("c1", "list_dir", `{"path":"."}`), `"role":`, `"`+field+`":"I look first","role":`, 1)
+			replies := []string{call, finalResp("done")}
+			if stream {
+				for i, r := range replies {
+					replies[i] = "data: " + strings.Replace(r, `"message":`, `"delta":`, 1) + "\n\ndata: [DONE]\n\n"
+				}
+			}
+			srv, bodies := bodyCaptureServer(t, replies)
+			a, _ := newAgent(t, srv.URL)
+			a.Stream = stream
+			history, _, err := a.RunTurn(context.Background(), []client.ChatMessage{{Role: "system", Content: "s"}, {Role: "user", Content: "x"}})
+			srv.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(bodies()[1], `"`+field+`":"I look first"`) {
+				t.Errorf("%s, stream %v: the model does not get its thinking back: %s", field, stream, bodies()[1])
+			}
+			if kept, _ := json.Marshal(history); strings.Contains(string(kept), "I look first") {
+				t.Errorf("%s, stream %v: the thinking is in the saved history", field, stream)
+			}
+		}
+	}
+}
+
+func TestARefusedCallDoesNotGetItsThinkingBack(t *testing.T) {
+	call := strings.Replace(toolCallResp("c1", "write_file", `{"path":"a.txt","content":"a"}`), `"role":`, `"reasoning":"I must write","role":`, 1)
+	srv, bodies := bodyCaptureServer(t, []string{call, finalResp("done")})
+	defer srv.Close()
+	a, _ := newAgent(t, srv.URL)
+	a.Confirm = func(string, string) (bool, error) { return false, nil }
+	if _, err := a.Run(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if b := bodies()[1]; strings.Contains(b, "I must write") || !strings.Contains(b, "declined this call") {
+		t.Errorf("second request: %s", b)
+	}
+}
+
+func TestCompactionLeavesOutOldThinkingFirst(t *testing.T) {
+	round := func(id string) []client.ChatMessage {
+		c := client.ToolCall{ID: id, Type: "function", Function: client.FunctionCall{Name: "list_dir", Arguments: "{}"}}
+		return []client.ChatMessage{
+			{Role: "assistant", Reasoning: strings.Repeat("hm ", 2000), ToolCalls: []client.ToolCall{c}},
+			{Role: "tool", ToolCallID: id, Content: strings.Repeat("f", 2500)},
+		}
+	}
+	msgs := append([]client.ChatMessage{{Role: "user", Content: "x"}}, append(round("1"), round("2")...)...)
+	a := &Agent{ContextWindow: 5000, MaxTokens: 500}
+	out, ok := a.compactOnce(context.Background(), msgs, nil)
+	if !ok || out[1].Reasoning != "" || out[3].Reasoning == "" || out[4].Content != msgs[4].Content || msgs[1].Reasoning == "" {
+		t.Errorf("ok %v, thinking %d and %d bytes, result %d bytes", ok, len(out[1].Reasoning), len(out[3].Reasoning), len(out[4].Content))
 	}
 }
 

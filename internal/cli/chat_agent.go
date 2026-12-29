@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
@@ -19,12 +17,8 @@ import (
 // agent frontend (one-shot `agent`, the plain REPL, and the Bubble Tea TUI):
 // built-in tools, an optional rag_search tool, and any mounted MCP servers. The
 // returned cleanup closes MCP sessions and must be called by the caller.
-func buildAgentRuntime() (*tools.Workspace, *tools.Registry, func(), error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, nil, func() {}, fmt.Errorf("cannot determine working directory: %w", err)
-	}
-	ws := &tools.Workspace{Root: cwd, AllowOutside: agentAllowOutside, Shell: cfg.Shell}
+func buildAgentRuntime(dir string) (*tools.Workspace, *tools.Registry, func(), error) {
+	ws := &tools.Workspace{Root: dir, AllowOutside: agentAllowOutside, Shell: cfg.Shell}
 	registry := tools.DefaultRegistry(ws, nil)
 	if len(agentTools) > 0 {
 		registry = registry.Filter(agentTools)
@@ -36,7 +30,19 @@ func buildAgentRuntime() (*tools.Workspace, *tools.Registry, func(), error) {
 	if err != nil {
 		return nil, nil, func() {}, err
 	}
-	return ws, registry, cleanup, nil
+	return ws, roleTools(registry), cleanup, nil
+}
+
+// roleTools leaves out the tools that the active role does not allow, whatever
+// else let them in.
+func roleTools(reg *tools.Registry) *tools.Registry {
+	var drop []string
+	for _, t := range reg.List() {
+		if !activeRole.AllowsTool(t.Name()) {
+			drop = append(drop, t.Name())
+		}
+	}
+	return reg.Without(drop...)
 }
 
 // runAgenticChat is an interactive REPL where each turn can use tools (read,
@@ -61,7 +67,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	a := rt.newAgent()
 	a.Emit = printer
-	a.Confirm = replConfirm(reader, output)
+	a.Confirm, a.Review = plainApproval(reader, output)
 	a.Audit = auditLogger()
 
 	base := agentSystemPrompt(rt.full)
@@ -176,9 +182,12 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}
 
 		rawInput := input
-		// Inline @file/@url references like the other commands.
-		if expanded, eerr := expandReferences(input); eerr == nil {
-			input = expanded
+		// Inline @file/@url references like the other commands: only in what
+		// somebody typed, not in piped lines.
+		if !stdinStatFunc() {
+			if expanded, eerr := expandReferences(input); eerr == nil {
+				input = expanded
+			}
 		}
 
 		sent := input
@@ -196,7 +205,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		history := messages
 		if !mapReady {
-			history = rt.withRepoMap(ctx, messages)
+			history = rt.withProjectContext(ctx, messages)
 		}
 		updated, out, rerr := a.RunTurn(ctx, history)
 		tr.finish()
@@ -293,29 +302,4 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 // tool errors are for the model, which can react to them.
 func isHookBlock(msg string) bool {
 	return strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ")
-}
-
-// replConfirm returns a ConfirmFunc that reads y/n from the REPL's reader so it
-// does not double-buffer stdin against the main prompt loop.
-func replConfirm(reader *bufio.Reader, output io.Writer) agent.ConfirmFunc {
-	if agentYes || !cfg.ConfirmCommands {
-		return nil
-	}
-	return func(action, detail string) (bool, error) {
-		_, _ = fmt.Fprintln(output)
-		printInfo(fmt.Sprintf("%s\n", action))
-		if detail != "" {
-			_, _ = fmt.Fprintln(output, detail)
-		}
-		if action == "run_command" && shellrun.IsDangerous(detail) {
-			printWarning("⚠️  This command may be dangerous!")
-		}
-		_, _ = fmt.Fprint(output, "Proceed? [y/N]: ")
-		resp, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return false, err
-		}
-		resp = strings.TrimSpace(strings.ToLower(resp))
-		return resp == "y" || resp == "yes", nil
-	}
 }

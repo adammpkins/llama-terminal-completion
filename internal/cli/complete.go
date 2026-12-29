@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -47,7 +48,7 @@ func runComplete(cmd *cobra.Command, args []string) error {
 Rules:
 - Output ONLY the command — no explanations, no markdown, no code fences, no surrounding quotes.
 - Keep the user's intent; if they typed a partial command, complete it sensibly.
-- Prefer common, portable POSIX/Unix tooling.`
+- The command runs in ` + shellrun.Describe(cfg.Shell) + `: use its syntax and common commands.`
 
 	// Use the configured token budget (with a floor) so reasoning models have
 	// room to finish their thinking and still emit the command in content.

@@ -24,6 +24,16 @@ go test ./... -cover # Coverage report
 - **`internal/gitsafe/`** - Runs git without the programs a hostile `.git/config` names. Every git call goes through `gitsafe.Command`; commands that read or write file contents (even `write-tree`) also need `FilterArgs`.
 - **`internal/hooks/`** - User commands before/after tool calls. Read only from the user's config folder, never from a project.
 - **`internal/plans/`** - Saved plans (`lt agent --plan`), in the user's config folder.
+- **`internal/models/`** - Registry of declared models (`models:`/`gpus:`), probing, stored profiles.
+- **`internal/swarm/`** - `Scheduler` (who may use a GPU now), `RunAll`, `Judge`.
+- **`internal/worktree/`** - The only code that creates or removes lt's git worktrees. Never remove one any other way: it unlinks junctions first, so that git cannot empty their targets.
+- **`internal/jobs/`** - Records of `lt bg` jobs, process identity (a pid alone is not one), detaching and killing.
+- **`internal/memory/`** - Notes per project, keyed by the main worktree of its repository.
+- **`internal/offline/`** - `lt pack`. Knows both layouts of Ollama's model folder.
+- **`internal/doctor/`, `internal/hardware/`, `internal/wsl/`** - Checks, hardware detection and starter models, WSL state.
+- **`internal/githooks/`, `internal/rituals/`** - lt's block in git hooks; stored recurring prompts.
+- **`internal/acp/`** - Agent Client Protocol server; `cli/acp.go` connects it to the agent.
+- **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
 - **`internal/bench/`** - Reliability scenarios (`lt bench run`, only with `-tags bench`).
@@ -60,9 +70,9 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 ### Tool calling & the agent loop
 
 - The client exposes `ChatCompletionWithOptions(messages, CompletionOptions{...})` (non-streamed) and `ChatCompletionStreamWithOptions(...)` which reassembles fragmented streaming `tool_calls` deltas by index. `Agent.Stream` selects which is used.
-- The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early).
+- The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early). What a thinking model thought (`ChatMessage.Reasoning`/`ReasoningContent`) goes back with its tool calls until the turn ends; it is dropped after a declined call, first in compaction, and before the history is returned.
 - `Agent.Audit` records every tool call; the CLI writes it to `agent-audit.jsonl` in the config folder and warns if a run invokes zero tools (endpoint may not support function calling).
-- New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match.
+- New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match, counted with all line endings treated alike, and writes the file's own endings.
 
 ### Evented agent core + frontends
 
@@ -76,8 +86,15 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 
 ### Context, plan mode and failures
 
-- **Compaction** (`agent/compact.go`): before a request that would not fit, old tool results are shortened first, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
-- **Repo map**: `withRepoMap` puts it at the head of the first *user* message, between markers. It is rebuilt in place on resume and stays byte-identical when the repository did not change, to keep the server's prompt cache. Show messages to people through `visibleText`.
+- **Compaction** (`agent/compact.go`): before a request that would not fit, old thinking goes first, then old tool results are shortened, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
+- **Repo map and notes**: `withProjectContext` puts them at the head of the first *user* message, between markers. They are rebuilt in place on resume and stay byte-identical when nothing changed, to keep the server's prompt cache. Show messages to people through `visibleText`.
+- **Typed and piped text**: `readInput` keeps them apart. Only typed text goes through `expandReferences`; piped text, transcripts and file contents never do, or a log could name a local file to send. `agent`, `cmd` and `ci` leave stdin alone when they have an argument.
+- **Role tools**: `roleTools` wraps every registry an agent gets and `toolWanted` decides about tools added later. A role's list only ever takes tools away.
+- **`--config`**: `loadConfig` in `root.go` is the way to load the config. It calls `config.UseFile`; commands that may create the file carry the `createsConfig` annotation.
+- **Folders**: a runtime works in `agentRuntime.dir`, not in the process's folder (`newAgentRuntimeIn`): tools, hooks, `AGENTS.md` and commands follow it. An editor session or a swarm has several at once.
+- **Cancelling**: pass the context on (`CompletionOptions.Context`, `shellrun.RunCaptureIn`). A turn that ends early still answers its open tool calls, or the next request is refused.
+- **Unattended runs** (`lt ci`, `lt bg`, git hooks) get their tools from `ciRun.allowed`, an allow list by name. New tools stay out unless they only read.
+- **Partial approval**: tools that change one file implement `tools.Planner`. When `Agent.Review` is set it replaces `Confirm` for them, and accepted hunks are written by the core instead of the tool (audit decision `partial`).
 - **Plan mode** swaps the agent to `Registry.ReadOnly()`. The checkpoint emitter always gets the full registry, so it also sees writes by subagents.
 - **Failures** are `agent.FailureError` with a code; `cmd/lt/main.go` maps them to exit codes 3-6.
 - **Shell**: `shellrun.ResolveShell` picks one that exists; use `shellrun.Describe` in any prompt that asks a model for a command.
@@ -103,12 +120,14 @@ Many functions use injectable dependencies for testing:
 
 ## Testing
 
-Coverage targets, with the figures for v2.1.0 (`go test -cover ./...`, Windows):
-- `internal/client`: >90% (currently 92.1%)
-- `internal/config`: >85% (currently 94.4%)
-- `internal/cli`: Lower due to TUI complexity (currently 61.3%)
+**A test must never start its own test binary** (no `os.Args[0]`, no `os.Executable()`): one unguarded copy starts all tests again, without end. Put the function that starts a program behind a variable and replace it (`ltProgram` names no real program in the cli tests), or build a small helper with `go build` into a temporary folder, as `internal/hooks` does with `testdata/helper`.
 
-The other packages: agent 85.7, bench 93.0, checkpoint 79.2, fetch 79.3, gitsafe 49.0, hooks 94.4, instructions 95.7, mcp 58.6, plans 83.7, rag 61.9, repomap 92.7, roles 73.2, search 72.4, shellrun 68.9, tools 81.2, cmd/lt 71.4.
+Coverage targets, with the figures for v2.2.0 (`go test -cover ./...`, Windows):
+- `internal/client`: >90% (currently 92.4%)
+- `internal/config`: >85% (currently 95.8%)
+- `internal/cli`: Lower due to TUI complexity (currently 76.4%)
+
+The other packages: acp 92.8, agent 90.1, bench 93.0, checkpoint 75.7, dataset 95.7, doctor 87.6, fetch 79.3, githooks 92.1, gitsafe 49.0, hardware 86.4, hooks 95.3, hunks 99.3, instructions 95.7, jobs 82.9, mcp 58.6, memory 94.2, models 86.9, offline 84.1, plans 83.7, rag 61.9, repomap 92.7, rituals 85.8, roles 68.8, search 72.4, shellrun 76.1, swarm 94.9, tools 78.5, tune 96.6, voice 97.8, worktree 84.4, wsl 83.3, cmd/lt 71.4.
 
 Most TUI code is difficult to unit test. Focus tests on:
 - Command execution logic

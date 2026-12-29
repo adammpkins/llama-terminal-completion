@@ -2,8 +2,8 @@
 # ~/Library/Application Support/lt on macOS, %AppData%\lt on Windows.
 # `lt config path` prints the file's path.
 #
-# Every key can also be set with an LT_ environment variable (LT_BASE_URL,
-# LT_MAX_TOKENS, ...). OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL work
+# Every key except models and gpus can also be set with an LT_ environment
+# variable (LT_BASE_URL, LT_MAX_TOKENS, ...). OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL work
 # too. Flags win over variables, variables win over this file.
 
 # Default endpoint configuration
@@ -34,6 +34,22 @@ agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the w
                       # (4096 if unknown, else window/4 up to 8192, never below max_tokens)
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
+memory: true          # keep notes about a project between sessions (see lt memory)
+
+# More models, for lt swarm and for subagents (see "Several models" in the README)
+# gpus:
+#   - id: "0"
+#     vram_gb: 16
+# models:
+#   - name: quick              # how you and the agent call it
+#     model: qwen3.5:9b        # how the server calls it
+#     base_url: ""             # default: the base_url above
+#     api_key_env: ""          # variable with the key; api_key above is only sent to base_url above
+#     gpu: "0"                 # default: the first card
+#     vram_gb: 7               # 0 = unknown, it gets the card to itself
+#     max_parallel: 1          # requests at once
+#     context_window: 0        # 0 = ask the server
+#     good_for: short read-only lookups
 
 # Examples for different providers:
 #

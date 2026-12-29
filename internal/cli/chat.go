@@ -151,6 +151,8 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(output)
 
+	saved := newConversation(cfg.Model) // what /save writes, again and again
+
 	for {
 		// Print prompt
 		_, _ = fmt.Fprint(output, "You: ")
@@ -176,6 +178,7 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 		// Special commands
 		if input == "/clear" {
 			messages = messages[:1] // Keep system prompt
+			saved = newConversation(cfg.Model)
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
 			_, _ = fmt.Fprintln(output)
 			continue
@@ -185,7 +188,8 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 			continue
 		}
 		if input == "/save" {
-			if err := saveHistory(messages, cfg.Model); err != nil {
+			saved.Messages = messages
+			if err := saveConversation(saved); err != nil {
 				_, _ = fmt.Fprintf(output, "Failed to save: %v\n", err)
 			} else {
 				_, _ = fmt.Fprintln(output, "✓ Conversation saved")

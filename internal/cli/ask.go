@@ -9,6 +9,7 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -23,30 +24,43 @@ var askCmd = &cobra.Command{
 Examples:
   lt ask "What is the capital of France?"
   lt ask "Explain how TCP/IP works"
-  echo "What is 2+2?" | lt ask`,
+  echo "What is 2+2?" | lt ask
+  git diff | lt ask "What changed here?"
+
+Text piped in is added to the question. Only the question expands @file, @glob
+and @url references, piped text never does.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runAsk,
 }
 
 func runAsk(cmd *cobra.Command, args []string) error {
-	// Get the question from args or stdin
-	question, err := getQuestion(args)
+	typed, piped, err := readInput(args, stdinForQuestion)
 	if err != nil {
 		return err
 	}
+	if typed, err = expandReferences(typed); err != nil {
+		return err
+	}
+	return askModel(typed, piped)
+}
 
+// askModel sends the question the user typed and the text that came from
+// somewhere else, either of which may be empty.
+func askModel(typed, piped string) error {
+	question := joinInput(typed, piped)
 	if question == "" {
 		return fmt.Errorf("no question provided")
 	}
-
-	if question, err = expandReferences(question); err != nil {
-		return err
-	}
+	var err error
 
 	// Augment with retrieved context if --rag was given.
 	var ragSources []string
 	if ragFlag != "" {
-		ctxText, sources, err := ragContext(ragFlag, question, 5)
+		search := typed
+		if search == "" {
+			search = piped
+		}
+		ctxText, sources, err := ragContext(ragFlag, search, 5)
 		if err != nil {
 			return err
 		}
@@ -154,11 +168,36 @@ func runAsk(cmd *cobra.Command, args []string) error {
 
 // stdinStatFunc returns whether stdin is a pipe (can be overridden in tests)
 var stdinStatFunc = func() bool {
-	stat, _ := os.Stdin.Stat()
-	return (stat.Mode() & os.ModeCharDevice) == 0
+	stat, err := os.Stdin.Stat()
+	if err != nil || stat.Mode()&os.ModeCharDevice != 0 {
+		return false
+	}
+	// Git Bash without a pseudo console: a pipe with a person at the other end.
+	return !isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
-// getQuestion gets the question from args or stdin
+// readInput returns the first argument, which the user typed, and what is
+// piped in. They are kept apart because only typed text may name files to read
+// with "@": a log or a diff is anybody's text.
+func readInput(args []string, stdin io.Reader) (typed, piped string, err error) {
+	if len(args) > 0 {
+		typed = strings.TrimSpace(args[0])
+	}
+	if stdin == nil && stdinStatFunc() {
+		stdin = os.Stdin
+	}
+	if stdin != nil {
+		piped, err = readFromStdin(stdin)
+	}
+	return typed, piped, err
+}
+
+func joinInput(typed, piped string) string {
+	return strings.TrimSpace(typed + "\n\n" + piped)
+}
+
+// getQuestion gets the question from args or, without one, from stdin. It is for
+// commands that may still have to read an answer from stdin.
 func getQuestion(args []string) (string, error) {
 	// If argument provided, use it
 	if len(args) > 0 {

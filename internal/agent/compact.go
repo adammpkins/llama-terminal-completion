@@ -45,9 +45,15 @@ func newestRoundStart(messages []client.ChatMessage) int {
 	return len(messages)
 }
 
+// dropReasoning returns a copy of messages in which those before the index to
+// no longer carry what the model thought.
+func dropReasoning(messages []client.ChatMessage, to int) []client.ChatMessage {
+	return append(client.WithoutReasoning(messages[:to]), messages[to:]...)
+}
+
 // compactOnce proactively shrinks messages so the next request fits the known
-// context window. In this order, stopping when it is enough: shorten old tool
-// results, shorten the newest ones too (a single huge file must not end the
+// context window. In this order, stopping when it is enough: leave out what the
+// model thought in earlier rounds, shorten old tool results, shorten the newest ones too (a single huge file must not end the
 // run), summarize the middle. If the summary fails it keeps what shortening
 // achieved. It emits one EventCompacted when the result is smaller.
 func (a *Agent) compactOnce(ctx context.Context, messages []client.ChatMessage, defs []client.Tool) ([]client.ChatMessage, bool) {
@@ -57,7 +63,8 @@ func (a *Agent) compactOnce(ctx context.Context, messages []client.ChatMessage, 
 
 	// Go some way below the limit, or the next round would be over it again
 	// and every round would invalidate the server's prompt cache.
-	out := shortenResults(messages, 0, newestRoundStart(messages), 1500, func(m []client.ChatMessage) bool { return fits(m, limit*2/3) })
+	newest := newestRoundStart(messages)
+	out := shortenResults(dropReasoning(messages, newest), 0, newest, 1500, func(m []client.ChatMessage) bool { return fits(m, limit*2/3) })
 	if !fits(out, limit) {
 		out = shortenNewestRound(out, limit*4/2)
 	}
@@ -75,12 +82,12 @@ func (a *Agent) compactOnce(ctx context.Context, messages []client.ChatMessage, 
 }
 
 // compactAfterOverflow shrinks messages after the server refused or cut the
-// prompt. The estimate said it would fit, so it is not consulted: every long
-// tool result is shortened and the middle summarized.
+// prompt. The estimate said it would fit, so it is not consulted: all thinking
+// goes, every long tool result is shortened and the middle summarized.
 func (a *Agent) compactAfterOverflow(ctx context.Context, messages []client.ChatMessage, defs []client.Tool) ([]client.ChatMessage, bool) {
 	before := a.estimate(messages, defs)
 	never := func([]client.ChatMessage) bool { return false }
-	out := shortenResults(messages, 0, newestRoundStart(messages), 1500, never)
+	out := shortenResults(dropReasoning(messages, len(messages)), 0, newestRoundStart(messages), 1500, never)
 	out = shortenNewestRound(out, 12000)
 	if compacted, ok := a.compactHistory(ctx, out); ok {
 		out = compacted
@@ -201,7 +208,7 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 	resp, err := a.Client.ChatCompletionWithOptions([]client.ChatMessage{
 		{Role: "system", Content: "You faithfully summarize conversations."},
 		{Role: "user", Content: prompt},
-	}, client.CompletionOptions{MaxTokens: maxTok, Temperature: a.Temperature})
+	}, client.CompletionOptions{MaxTokens: maxTok, Temperature: a.Temperature, Context: ctx})
 	if err != nil || len(resp.Choices) == 0 {
 		return nil, false
 	}

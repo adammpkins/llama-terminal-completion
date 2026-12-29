@@ -18,6 +18,10 @@ lt cmd "compress all images in this folder"
 - 🧰 **Tools & MCP** — Built-in toolset plus any Model Context Protocol server
 - 🗺️ **Plans & repo map** — `lt agent --plan` plans first; the agent starts with a map of your repository
 - ↩️ **Undo** — every agent turn that changes files can be rolled back (`lt undo`)
+- 🐝 **Many models** — `lt swarm` asks several local models and keeps the best answer
+- 🧠 **Memory** — notes about a project survive between sessions (`lt memory`)
+- 🏗️ **Unattended** — `lt ci` for scripts and pipelines, `lt git-hook` for commits, `lt bg` for background jobs
+- ✈️ **Offline** — `lt pack` carries lt and a model to a computer without a network
 - 🎭 **Roles** — Named system-prompt presets (`-r code-reviewer`)
 - 🧵 **Sessions** — Named, persistent context across invocations (`--session`)
 - 📚 **RAG** — Index files/dirs/URLs and retrieve cited context for answers
@@ -46,6 +50,15 @@ make install
 ```
 
 The quick install builds the `main` branch and installs to `/usr/local/bin` (set `INSTALL_DIR` to change it), so `lt version` shows `dev`. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Release files and `checksums.txt` are on the releases page.
+
+### First run
+
+```bash
+lt setup     # finds a model server or helps install Ollama, downloads a model that fits this computer
+lt doctor    # checks the config, the server, the model, tool calls and the context window
+```
+
+`lt setup` says what each step does and asks before it does it. Without a terminal it only reports what it found. It also says when the model's context window is too small for the agent, and on Windows it suggests WSL2 once.
 
 ### Shell Completion
 
@@ -79,13 +92,13 @@ lt ask "What's wrong here? @error.log"
 cat error.log | lt fix
 ```
 
-Piped input is read only when you give no question argument. `cat error.log | lt ask "What's wrong?"` sends the question alone and drops the log. To send both, put both in the pipe:
+`ask` and `fix` take an argument and piped input together. The argument comes first, then a blank line and the piped text:
 
 ```bash
-{ echo "What changed here?"; git diff; } | lt ask
+git diff | lt ask "What changed here?"
 ```
 
-In PowerShell: `"What changed here?", (git diff | Out-String) | lt ask`
+`lt agent` and `lt cmd` read piped input as the task only when there is no argument; with one, standard input answers their questions. A script that runs `lt ask "..."` with an open standard input it never writes to should add `</dev/null`, or `lt` waits for that input.
 
 ### Configuration
 
@@ -107,7 +120,7 @@ export LT_MODEL=gpt-4o-mini
 export LT_API_KEY=sk-...
 ```
 
-Every setting has an `LT_` variable (`LT_MAX_TOKENS`, `LT_SHELL` and so on). `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `OPENAI_MODEL` work too.
+Every setting has an `LT_` variable (`LT_MAX_TOKENS`, `LT_SHELL` and so on). `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `OPENAI_MODEL` work too. `models:` and `gpus:` can only be set in the file. `LT_WHISPER_MODEL` names the model for `lt listen`, and `lt pack` follows `OLLAMA_MODELS`.
 
 3. **CLI flags**:
 ```bash
@@ -124,9 +137,9 @@ The config folder is:
 | macOS | `~/Library/Application Support/lt` |
 | Windows | `%AppData%\lt` |
 
-`lt config init` creates `config.yaml` there, and `lt config path` prints where it is. `lt` also reads `~/.config/lt/config.yaml` on macOS and Windows when the folder above has none. It never reads a config file from the current folder. The `--config` flag is listed in `lt --help` but has no effect in 2.1.0.
+`lt config init` creates `config.yaml` there, and `lt config path` prints where it is. `lt` also reads `~/.config/lt/config.yaml` on macOS and Windows when the folder above has none. It never reads a config file from the current folder. `lt --config <file>` uses that file instead, for one command; a file that is missing is an error, except for the commands that create one (`lt setup`, `lt config init`, `lt pack install`). Background jobs use the same file. `lt ritual install` does not remember it: scheduled rituals read the default config.
 
-The config folder also holds `mcp.yaml`, `hooks.yaml`, `roles/`, saved plans, sessions, chat history, RAG indexes and the agent's audit log (`agent-audit.jsonl`).
+The config folder also holds `mcp.yaml`, `hooks.yaml`, `roles/`, saved plans, sessions, chat history, RAG indexes, the agent's audit log (`agent-audit.jsonl`), project notes (`memory/`), measured model profiles, rituals and the records of background jobs. The worktrees of background jobs are in your cache folder, under `lt/worktrees`.
 
 Every setting, with its default, is in [config.example.yaml](config.example.yaml).
 
@@ -150,13 +163,26 @@ Every setting, with its default, is in [config.example.yaml](config.example.yaml
 | `lt copy <question>` | Ask and copy to clipboard |
 | `lt chat` | Interactive chat session (`--agent` for tools in chat) |
 | `lt agent <task>` | Run a multi-step agentic task with tools (alias: `lt do`) |
+| `lt setup` | Find or install a model server, pick a model, save the config |
+| `lt doctor` | Check that everything the agent needs works |
+| `lt models [probe]` | Declared models, and what measuring them showed |
+| `lt swarm <task>` | Give one task to several models, keep the best result |
+| `lt bg start\|list\|show\|merge\|drop` | Agent runs in the background, in their own worktree (experimental) |
+| `lt ci <task>` | Agent run without questions, for scripts and pipelines |
+| `lt ritual add\|list\|run\|log\|install` | Prompts on a schedule |
+| `lt git-hook install\|list\|remove` | Run lt from a repository's git hooks |
+| `lt memory` | Notes lt keeps about a project |
+| `lt pack make\|install` | Take lt and a model to a computer without a network |
+| `lt listen` | Speak instead of typing, transcribed on this computer (experimental) |
+| `lt acp` | Serve the agent to an editor that speaks the Agent Client Protocol (experimental) |
 | `lt plan list\|show <name\|last>` | Saved plans from `lt agent --plan` |
 | `lt undo [restore <n\|last>]` | List and restore the states before agent turns |
 | `lt stats` | Tokens, time and tool calls of past agent runs (`--days`, `--json`) |
 | `lt explain <file>` | Explain code or file contents |
 | `lt fix <error>` | Get help fixing an error |
-| `lt role list\|show\|add` | Manage roles (system-prompt presets) |
+| `lt role list\|show\|add\|tune` | Manage roles (system-prompt presets), learn from past mistakes |
 | `lt session list\|show\|rm` | Manage named sessions (persistent context) |
+| `lt export lora` | Saved conversations as a training set |
 | `lt rag add\|list\|search\|rm` | Build and query embeddings-backed indexes |
 | `lt mcp list\|tools <server>` | List configured MCP servers and their tools |
 | `lt complete <buffer>` | Complete a command line into a shell command |
@@ -215,6 +241,34 @@ lt rag:
 lt stats:
   --days        Only count the last N days (default: everything)
   --json        Print JSON
+
+lt ci:
+  --write           Let the agent change files in this folder
+  --allow-exec      Let it change files and run shell commands
+  --check           Command that must exit with 0 afterwards
+  --retries         How often a failing check goes back (default 2)
+  --timeout         Time limit for everything, 0 for none (default 30m)
+  --json            One JSON object per line
+  --max-iterations, --mcp   As for lt agent
+
+lt swarm:
+  --models          Models to ask, by their names in the config (default: all)
+  --judge           Model that picks the best answer (default: the default model)
+  --no-judge        Print every answer
+  --json            Print one JSON object
+
+lt setup:  -y, --yes   Accept the preselected answers (never installs Ollama)
+lt doctor: --json      Print the results as JSON
+lt models: --json; probe --tries N (1 to 20, default 5)
+lt bg:     start --check --allow-exec --wait; merge and drop -y
+lt git-hook install:  --run (required) --blocking --force
+lt ritual: add --at (required) --dir --write --force; install --every (minutes, default 10); log --raw
+lt memory: add --kind decision|fact|task|session|fix; list --json; clear -y
+lt undo:   --session (checkpoints of a run with that session)
+lt role tune:  --days (default 30, 0 = all) --yes --undo
+lt export lora:  -o --session --keep-tools --force --dry-run
+lt pack:   make --model --add --models-dir; install --models-dir -y
+lt listen: --seconds (default 15) --file --language --model-file --device --ask --agent -y
 ```
 
 ### Chat
@@ -237,13 +291,15 @@ Roles are named system prompts, chosen with `-r`/`--role` or the `default_role` 
 
 ```bash
 lt -r code-reviewer ask "review @main.go"
-{ echo "write a commit message"; git diff; } | lt -r commit-message ask
+git diff | lt -r commit-message ask "write a commit message"
 lt role add sql "You are a senior SQL expert. Answer with portable SQL."
 ```
 
 A role's prompt is used by `ask`, `agent`, `chat --agent` and the plain (non-terminal) chat. `cmd`, `quick`, `copy`, `explain`, `fix`, `complete` and the full-screen chat keep their own prompts. A role's `model` applies to every command. Its `temperature` applies wherever the temperature setting does.
 
-Built-in roles: `shell`, `code-reviewer`, `commit-message`. Your own roles are YAML files in `roles/` in the config folder, with `name`, `system` and optionally `model`, `temperature` and `tools`. They replace built-ins of the same name. `tools` is shown by `lt role show` but does not limit the agent; use `lt agent --tools` for that.
+Built-in roles: `shell`, `code-reviewer`, `commit-message`. Your own roles are YAML files in `roles/` in the config folder, with `name`, `system` and optionally `model`, `temperature` and `tools`. They replace built-ins of the same name. `tools` limits what the agent may use with that role, in every kind of agent run. Names can be patterns such as `mcp__*`, an empty list (`tools: []`) means no tools, and no list means no limit. It only takes tools away: it never adds one that the run would not have, and with `lt agent --tools` a tool must be in both lists.
+
+`lt role tune sql` looks for mistakes that keep happening in the agent's audit log and proposes sentences for the role that prevent them. You see the change as a diff and confirm it; `lt role tune sql --undo` takes it out again.
 
 ### Agent (tool use)
 
@@ -255,11 +311,13 @@ lt agent --yes "list the Go files under internal and summarize them"
 lt do --tools read_file,run_command "find and explain the failing test"
 ```
 
-The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents and `rag_search` with `--rag`.
+The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents, `rag_search` with `--rag`, and `remember` and `recall` for project notes.
 
 Writing files and running commands ask first, and a dangerous-looking command gets a warning. `--yes`, or `confirm_commands: false`, skips both. File tools stay inside the working directory unless you pass `--allow-outside`; shell commands are not confined. Every tool call is recorded in `agent-audit.jsonl` in the config folder.
 
 > **Tool calling needs an endpoint and a model that support function calling** (for example `qwen3.5` or `gpt-oss` in Ollama, or OpenAI). If no tool is called, `lt` warns you that the model may only be describing what it would do.
+
+**Part of a change.** Asked about a write or an edit in `lt agent` or an agent chat, answer `r` to go through it hunk by hunk: `y` keeps one, `n` refuses it, `a` keeps all the rest, `q` refuses everything. The agent learns what you refused.
 
 **Plan first.** With `--plan` the agent only has read-only tools and its answer is saved as a plan:
 
@@ -269,11 +327,13 @@ lt plan show last
 lt agent --from-plan last
 ```
 
-**Undo.** The state before a turn's first change is kept: `lt undo` lists the checkpoints, `lt undo restore last` goes back. Your branch, HEAD and index are never touched. Files that git ignores are not saved. In 2.1.0, `lt undo` cannot reach checkpoints from runs started with `--session`.
+**Undo.** The state before a turn's first change is kept: `lt undo` lists the checkpoints, `lt undo restore last` goes back. Your branch, HEAD and index are never touched. Files that git ignores are not saved. For a run with `--session <name>`, say so here too: `lt undo --session <name>`. `lt undo` tells you when other sessions have checkpoints in this folder.
 
 **Context.** Inside a git repository the agent starts with a map of the most used definitions, sized to the model's window. It covers Go, Python, JavaScript, TypeScript, Java, C, C++, Rust, PHP and Ruby. Long conversations are compacted before they overflow. If your server does not report its window, set `context_window` in the config (or `LT_CONTEXT_WINDOW`). `repo_map: false` turns the map off.
 
 **Subagents.** The model can hand a side task to a subagent with its own fresh context, which reports back only its answer. `subagents: false` turns this off.
+
+**Memory.** The agent keeps notes about a project (decisions, facts, open tasks, fixes) and sees the relevant ones at the start of the next run. They are plain files in your config folder, never in the repository. The agent writes and reads them with its `remember` and `recall` tools. `lt memory` lists them, `lt memory add "We use tabs"` adds one, `lt memory search tabs` finds it, `lt memory forget <id>` removes one, `memory: false` turns them off.
 
 **Web search** needs no key. Your queries go to the first service that answers: TinyFish, Tavily (only if `TAVILY_API_KEY` is set), Bing, a public SearXNG server, then Wikipedia. Set `LT_SEARCH_URL` to use only your own SearXNG server, or `LT_SEARCH_DISABLE_BING=1` to leave Bing out.
 
@@ -287,6 +347,114 @@ lt agent --from-plan last
 | 4 | The model kept calling a tool that does not exist |
 | 5 | The context overflowed, or the answer was cut off, and compaction could not fix it |
 | 6 | The model repeated the same call, or hit the iteration limit |
+
+`lt ci` uses the same codes, and 1 also for a failed check or a timeout. `lt doctor` exits with 1 when a check fails.
+
+### Several models
+
+Declare more models, and how much memory your graphics cards have, in the config:
+
+```yaml
+model: gemma4:12b          # the default model
+gpus:
+  - id: "0"
+    vram_gb: 16
+models:
+  - name: quick
+    model: qwen3.5:9b
+    vram_gb: 7
+    good_for: short read-only lookups
+  - name: big
+    model: some-model
+    base_url: https://llm.example.com/v1
+    api_key_env: BIG_API_KEY   # the main api_key is only sent to the main base_url
+    gpu: remote                # its own card, so it does not wait for the local ones
+```
+
+Models that do not fit on a card together wait for each other. The agent can hand a side task to a declared model by name, and `lt stats` shows what each of them did. `lt models probe` measures speed, tool use, vision and context window.
+
+```bash
+lt swarm "how does the scheduler decide who goes first?"
+lt swarm --models quick,big --judge big "find the bug in the retry loop"
+lt swarm --no-judge "summarize the TODO comments"
+```
+
+`lt swarm` is read-only: every model answers, and a judge (the default model, or `--judge`) picks the best answer. `--no-judge` prints every answer and `--json` prints one JSON object. Entries under `models:` take `name`, `model`, `base_url`, `api_key_env`, `gpu`, `vram_gb`, `max_parallel`, `context_window` and `good_for`; see [config.example.yaml](config.example.yaml).
+
+### Unattended runs
+
+`lt ci` never asks. It can only read unless you add `--write` (change files here) or `--allow-exec` (also run commands); commands that look dangerous are refused even then.
+
+```bash
+lt ci "List the exported functions without a doc comment"
+lt ci --write --check "go test ./..." "Fix the failing tests"
+(echo "Review this change:"; git diff main) | lt ci -
+```
+
+`--check` runs a command after the agent is done; with `--write` a failing check goes back to the agent, up to `--retries` times (default 2). `--timeout` limits the whole run (default 30m), `--json` prints one JSON object per line, and `--mcp` needs `--allow-exec`. Exit codes: 0 success, 1 error, failed check or timeout, 3 to 6 as for `lt agent`.
+
+`lt git-hook install` puts such a command into a git hook without touching the rest of the hook, and `lt git-hook remove` takes it out again:
+
+```bash
+lt git-hook install pre-push --run 'ci --check "go vet ./..." "Look for leftover debug output"' --blocking
+lt git-hook list
+```
+
+`lt ritual` runs a prompt on a schedule in a fixed folder, read-only unless you add `--write`:
+
+```bash
+lt ritual add standup --at "weekdays 08:30" --dir ~/work/app "What changed in this repository since yesterday?"
+lt ritual run standup     # try it now
+lt ritual install         # prints the one command that lets your system's scheduler call lt
+lt ritual log standup
+lt ritual disable standup   # also: enable, remove, list
+```
+
+Times: `every 30m`, `daily 07:30`, `weekdays 07:30`, `weekly mon 09:00`, `monthly 1 09:00`.
+
+`lt bg` (experimental) does the work while you do something else. A job starts from your last commit in a git worktree of its own. It never merges or pushes, that is up to you:
+
+```bash
+lt bg start "fix the failing test" --check "go test ./..."
+lt bg list
+lt bg show <id>           # the first characters of an id are enough
+lt bg merge <id>
+```
+
+`--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder. `lt bg log <id>` shows what a job did, `lt bg stop <id>` stops it, `lt bg drop <id>` throws its changes away, and `lt bg start --wait` stays until the job is done. If a job changed the tests that its own `--check` runs, `lt bg` says so: read those first, because a check can also be passed by weakening the tests.
+
+### Without a network
+
+`lt` itself needs no network with a local model. To set up a computer that has none, fill a USB stick on one that does:
+
+```bash
+lt pack make /media/stick/lt-pack --model gemma4:12b --add OllamaSetup.exe
+```
+
+On the other computer install Ollama from the stick, then run `lt pack install` there. It checks every file, gives the model to Ollama and saves the config. The tools `web_search` and `web_fetch` do need a network; without one they fail and the agent goes on.
+
+### Speak instead of typing
+
+`lt listen` (experimental) records from the microphone, transcribes on this computer with [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and prints the text. It needs `whisper-cli`, a ggml model file and a recorder (`ffmpeg`, `sox` or `arecord`).
+
+```bash
+export LT_WHISPER_MODEL=~/models/ggml-base.en.bin
+lt listen --seconds 30     # print what you said
+lt listen --ask            # send it as a question
+lt listen --agent          # send it to the agent as a task
+```
+
+It asks before it sends, unless you pass `--yes`. On Windows with ffmpeg, name the microphone with `--device`.
+
+### In an editor
+
+`lt acp` (experimental) speaks the [Agent Client Protocol](https://agentclientprotocol.com). In Zed, for example:
+
+```json
+{ "agent_servers": { "LlamaTerm": { "command": "lt", "args": ["acp"] } } }
+```
+
+The editor shows what the agent does and asks you before it changes files or runs commands.
 
 ### Hooks
 
@@ -316,7 +484,7 @@ lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. When the output is not a terminal there are also `/clear`, `/tools` and `/help`; the full-screen view sends those to the model.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands.
 
 ### Sessions
 
@@ -329,6 +497,8 @@ lt session list
 lt session show debug
 lt session rm debug
 ```
+
+`lt export lora` turns saved sessions and chats into a training set for a model of your own, with common secrets replaced by `[redacted]` (not every one, so read the file). [docs/personal-model.md](docs/personal-model.md) goes from there to a model `lt` can use.
 
 ### Shell completion widget
 
@@ -362,7 +532,7 @@ lt ask "summarize @README.md and compare to @https://example.com/spec"
 
 This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Each is cut at 32 KB, all together at 128 KB. Use `\@` to write a literal `@`.
 
-References are also expanded in piped text, so an `@word` in a piped log can pull in a local file of that name.
+Only what you type is searched for references. Piped text and spoken text are sent as they are, so an `@word` in a log cannot pull in a local file.
 
 ### Retrieval (RAG)
 

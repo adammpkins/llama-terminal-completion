@@ -3,11 +3,49 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// Change is what a call of a file-writing tool would do to one file.
+type Change struct {
+	Path     string // as the model wrote it
+	Old, New string // the whole text; Old is empty for a new file
+
+	abs    string
+	exists bool
+}
+
+// Planner is implemented by tools that change one file and can say beforehand
+// what the change is. Plan writes nothing.
+type Planner interface {
+	Plan(args json.RawMessage) (*Change, error)
+}
+
+// Check returns an error when the file is no longer what the change was
+// computed from.
+func (c *Change) Check() error {
+	data, err := os.ReadFile(c.abs)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("read %s: %w", c.Path, err)
+	}
+	if (err == nil) != c.exists || string(data) != c.Old {
+		return fmt.Errorf("%s changed while the user was reviewing; nothing was written", c.Path)
+	}
+	return nil
+}
+
+// Write stores text, usually a part of the change, in the file, unless Check
+// refuses.
+func (c *Change) Write(text string) error {
+	if err := c.Check(); err != nil {
+		return err
+	}
+	return writeWithParents(c.abs, c.Path, text)
+}
 
 // writeFileTool creates or overwrites a file within the workspace.
 type writeFileTool struct{ ws *Workspace }
@@ -28,6 +66,30 @@ func (t *writeFileTool) Parameters() json.RawMessage {
 	}`)
 }
 
+// Plan implements Planner.
+func (t *writeFileTool) Plan(args json.RawMessage) (*Change, error) {
+	var a struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, err
+	}
+	abs, err := t.ws.resolve(a.Path)
+	if err != nil {
+		return nil, err
+	}
+	c := &Change{Path: a.Path, New: a.Content, abs: abs}
+	data, err := os.ReadFile(abs)
+	switch {
+	case err == nil:
+		c.Old, c.exists = string(data), true
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("read %s: %w", a.Path, err)
+	}
+	return c, nil
+}
+
 func (t *writeFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var a struct {
 		Path    string `json:"path"`
@@ -40,21 +102,28 @@ func (t *writeFileTool) Execute(ctx context.Context, args json.RawMessage) (stri
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		return "", fmt.Errorf("create parent dirs: %w", err)
-	}
-	if err := os.WriteFile(abs, []byte(a.Content), 0o644); err != nil {
-		return "", fmt.Errorf("write %s: %w", a.Path, err)
+	if err := writeWithParents(abs, a.Path, a.Content); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("Wrote %d bytes to %s", len(a.Content), a.Path), nil
 }
 
-// editFileTool replaces the first occurrence of a literal string in a file.
+func writeWithParents(abs, path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		return fmt.Errorf("create parent dirs: %w", err)
+	}
+	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// editFileTool replaces a literal string that occurs exactly once in a file.
 type editFileTool struct{ ws *Workspace }
 
 func (t *editFileTool) Name() string { return "edit_file" }
 func (t *editFileTool) Description() string {
-	return "Replace the first occurrence of an exact string in a file with new text."
+	return "Replace a piece of text, which must occur exactly once in the file, with new text."
 }
 func (t *editFileTool) Risk() RiskLevel { return RiskWrite }
 func (t *editFileTool) Parameters() json.RawMessage {
@@ -62,48 +131,104 @@ func (t *editFileTool) Parameters() json.RawMessage {
 		"type": "object",
 		"properties": {
 			"path": {"type": "string", "description": "Path to the file, relative to the working directory."},
-			"old": {"type": "string", "description": "Exact text to find (must be unique enough to locate)."},
+			"old": {"type": "string", "description": "Exact text to replace. It must occur exactly once in the file: include surrounding lines to make it unique."},
 			"new": {"type": "string", "description": "Replacement text."}
 		},
 		"required": ["path", "old", "new"]
 	}`)
 }
 
-func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+// Plan implements Planner.
+func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 	var a struct {
 		Path string `json:"path"`
 		Old  string `json:"old"`
 		New  string `json:"new"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
-		return "", err
+		return nil, err
 	}
 	abs, err := t.ws.resolveWrite(a.Path)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", a.Path, err)
+		return nil, fmt.Errorf("read %s: %w", a.Path, err)
 	}
 	content := string(data)
 	if a.Old == "" {
-		return "", fmt.Errorf("'old' must not be empty")
+		return nil, fmt.Errorf("'old' must not be empty")
 	}
-	count := strings.Count(content, a.Old)
-	switch count {
+	// Models write "\n" whatever the file has, so line endings do not count.
+	text, old, repl := unixEndings(content), unixEndings(a.Old), unixEndings(a.New)
+	if old == repl && a.Old != a.New {
+		return nil, fmt.Errorf("'old' and 'new' differ only in their line endings, and edit_file keeps those of the file")
+	}
+	switch count := strings.Count(text, old); count {
 	case 0:
-		return "", fmt.Errorf("'old' text not found in %s", a.Path)
+		return nil, fmt.Errorf("'old' text not found in %s", a.Path)
 	case 1:
 		// unique match — proceed
 	default:
-		return "", fmt.Errorf("'old' text matches %d times in %s; include more surrounding context so it is unique", count, a.Path)
+		return nil, fmt.Errorf("'old' text matches %d times in %s; include more surrounding context so it is unique", count, a.Path)
 	}
-	updated := strings.Replace(content, a.Old, a.New, 1)
-	if err := os.WriteFile(abs, []byte(updated), 0o644); err != nil {
-		return "", fmt.Errorf("write %s: %w", a.Path, err)
+	edited := replaceKeepingEndings(content, strings.Index(text, old), old, repl)
+	return &Change{Path: a.Path, Old: content, New: edited, abs: abs, exists: true}, nil
+}
+
+func unixEndings(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
+// replaceKeepingEndings replaces old, found at byte offset at of content with
+// its line endings unified, by repl. Bytes that both have in common stay as
+// they are in the file, and new line breaks look like the others there.
+func replaceKeepingEndings(content string, at int, old, repl string) string {
+	start, end := fileOffset(content, at), fileOffset(content, at+len(old))
+	around := content[start:end]
+	if !strings.Contains(around, "\n") {
+		around = content
 	}
-	return fmt.Sprintf("Edited %s\n%s", a.Path, PreviewEdit(a.Old, a.New)), nil
+	for old != "" && repl != "" && old[0] == repl[0] {
+		old, repl, at = old[1:], repl[1:], at+1
+	}
+	for old != "" && repl != "" && old[len(old)-1] == repl[len(repl)-1] {
+		old, repl = old[:len(old)-1], repl[:len(repl)-1]
+	}
+	if crlf := strings.Count(around, "\r\n"); crlf > 0 && 2*crlf >= strings.Count(around, "\n") {
+		repl = strings.ReplaceAll(repl, "\n", "\r\n")
+	}
+	return content[:fileOffset(content, at)] + repl + content[fileOffset(content, at+len(old)):]
+}
+
+// fileOffset turns an offset into unixEndings(content) into one into content.
+// Next to a line break it is the place before the whole of it.
+func fileOffset(content string, n int) int {
+	i := 0
+	for ; n > 0; n-- {
+		if strings.HasPrefix(content[i:], "\r\n") {
+			i++
+		}
+		i++
+	}
+	return i
+}
+
+func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	c, err := t.Plan(args)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(c.abs, []byte(c.New), 0o644); err != nil {
+		return "", fmt.Errorf("write %s: %w", c.Path, err)
+	}
+	var a struct {
+		Old string `json:"old"`
+		New string `json:"new"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Edited %s\n%s", c.Path, PreviewEdit(a.Old, a.New)), nil
 }
 
 // PreviewEdit returns a short unified-style preview of an edit for confirmation
