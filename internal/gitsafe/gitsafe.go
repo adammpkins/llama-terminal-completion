@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -27,15 +28,21 @@ func Command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// lfsHarmless matches the settings that Git LFS itself leaves in a repository.
+var lfsHarmless = regexp.MustCompile(`^lfs\.(repositoryformatversion|(.*\.)?(access|locksverify))$`)
+
 // FilterArgs returns the options that switch off every filter the repository
 // itself configures. Filters from the user's own configuration, such as Git
-// LFS, are kept. It returns nil when there is nothing to switch off.
+// LFS, are kept. Git LFS is a special case: it takes programs to run (its
+// extensions, transfer agents and the login helpers) from the repository's
+// configuration too, so it is switched off when there is any such setting.
+// FilterArgs returns nil when there is nothing to switch off.
 func FilterArgs(ctx context.Context, dir string) ([]string, error) {
 	out, err := Command(ctx, dir, "config", "--show-scope", "--includes", "--null", "--name-only",
-		"--get-regexp", `^filter\..*`).Output()
+		"--get-regexp", `^(filter|lfs|credential)\.|^core\.(sshcommand|askpass|gitproxy)$`).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
-			return nil, nil // no filters at all
+			return nil, nil // no such setting
 		}
 		return nil, err
 	}
@@ -45,10 +52,16 @@ func FilterArgs(ctx context.Context, dir string) ([]string, error) {
 	for i := 0; i+1 < len(fields); i += 2 {
 		scope, key := fields[i], fields[i+1]
 		dot := strings.LastIndex(key, ".")
-		if scope == "global" || scope == "system" || scope == "command" || dot < len("filter.") {
+		if scope == "global" || scope == "system" || scope == "command" || lfsHarmless.MatchString(key) {
 			continue
 		}
-		name := key[:dot]
+		name := "filter.lfs"
+		if strings.HasPrefix(key, "filter.") {
+			if dot < len("filter.") {
+				continue
+			}
+			name = key[:dot]
+		}
 		if seen[name] {
 			continue
 		}
