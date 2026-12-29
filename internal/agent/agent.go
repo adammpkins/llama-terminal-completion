@@ -117,6 +117,15 @@ type TaskMetrics struct {
 	Cost             float64 // currently always $0 for local models
 }
 
+// ModelOption is one model a subagent can be pinned to.
+type ModelOption struct {
+	Name          string
+	GoodFor       string // hint for the orchestrating model, may be empty
+	Client        *client.Client
+	ContextWindow int // 0 = unknown
+	MaxTokens     int // 0 = same as the parent
+}
+
 // Agent runs the tool-use loop.
 type Agent struct {
 	Client        *client.Client
@@ -162,6 +171,16 @@ type Agent struct {
 	// ContextWindow is still 0: servers such as Ollama only know the window
 	// once the model is loaded.
 	WindowFunc func(context.Context) int
+	// Models lists the models a delegated subagent can be pinned to through
+	// the delegate_task model parameter; empty disables pinning and the tool's
+	// schema omits the parameter.
+	Models []ModelOption
+	// Acquire, when set, holds a slot on the model a subagent will run on for
+	// the subagent's whole run: called with the option's Name for a pinned
+	// subagent, or "" for the parent's own model, which nobody holds
+	// meanwhile. The returned release always runs, even when the subagent
+	// fails; an error aborts the delegation before anything runs. May be nil.
+	Acquire func(ctx context.Context, model string) (release func(), err error)
 
 	windowAsked bool
 	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
@@ -561,11 +580,14 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 // AuditEntry records a single tool invocation for the audit log.
 type AuditEntry struct {
-	Tool       string       `json:"tool"`
-	Args       string       `json:"args"`
-	Decision   string       `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
-	Result     string       `json:"result,omitempty"`
-	Error      string       `json:"error,omitempty"`
+	Tool     string `json:"tool"`
+	Args     string `json:"args"`
+	Decision string `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
+	Result   string `json:"result,omitempty"`
+	Error    string `json:"error,omitempty"`
+	// Model is the model that handled the call; audit fills it from the
+	// agent's client when empty, so every row carries it.
+	Model      string       `json:"model,omitempty"`
 	Usage      client.Usage `json:"usage,omitempty"`
 	DurationMs int64        `json:"duration_ms,omitempty"`
 	Cost       float64      `json:"cost,omitempty"`
@@ -651,8 +673,13 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 	return out, true
 }
 
-// audit invokes the Audit hook if one is configured.
+// audit invokes the Audit hook if one is configured. It stamps the entry
+// with this agent's model first, so every row — tool calls, unknown tools,
+// task_metrics — carries it.
 func (a *Agent) audit(e AuditEntry) {
+	if e.Model == "" && a.Client != nil {
+		e.Model = a.Client.Model
+	}
 	if a.Audit != nil {
 		a.Audit(e)
 	}
