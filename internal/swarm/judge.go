@@ -166,7 +166,7 @@ type judgeEntry struct {
 // eligibleFor reports whether a candidate may be judged: it did not error,
 // has non-blank text, and did not fail a check it ran.
 func eligibleFor(c Candidate) bool {
-	return c.Err == nil && strings.TrimSpace(c.Text) != "" && !(c.CheckRan && !c.CheckOK)
+	return c.Err == nil && strings.TrimSpace(c.Text) != "" && (!c.CheckRan || c.CheckOK)
 }
 
 // noEligibleReason explains, for every candidate, why it was not eligible.
@@ -182,7 +182,11 @@ func noEligibleReason(cs []Candidate) string {
 		default:
 			why = "check failed"
 		}
-		parts = append(parts, fmt.Sprintf("candidate %d: %s", i, why))
+		name := c.Name
+		if name == "" {
+			name = fmt.Sprintf("candidate %d", i)
+		}
+		parts = append(parts, name+": "+why)
 	}
 	return "no eligible candidates: " + strings.Join(parts, "; ")
 }
@@ -220,11 +224,12 @@ func fenceToken(seed uint64, k int) string {
 }
 
 // buildUserMessage lays out the task and the candidate blocks. Every
-// candidate gets an equal share of the bytes left after the fixed parts,
+// candidate gets an equal share of the bytes left after the fixed parts (the
+// task takes a quarter at most),
 // and a text over its share is cut in the middle to fit. The result is at
 // most maxBytes long whenever the fixed parts alone fit.
 func buildUserMessage(task string, entries []judgeEntry, maxBytes int) string {
-	head := userHeader + "Task:\n" + task + "\n\n"
+	head := userHeader + "Task:\n" + truncateMiddle(task, maxBytes/4) + "\n\n"
 	overhead := len(head) + len(userFooter)
 	for _, e := range entries {
 		overhead += len("Candidate "+e.label+":\n") + 2*len(e.fence) + 4
@@ -312,14 +317,9 @@ type judgeReply struct {
 // fence, and reports the first problem found, or "" when the reply is
 // usable.
 func parseJudgeReply(reply string, labels []string) (judgeReply, string) {
-	start := strings.IndexByte(reply, '{')
-	end := strings.LastIndexByte(reply, '}')
-	if start < 0 || end <= start {
-		return judgeReply{}, "no JSON object found in the reply"
-	}
-	var r judgeReply
-	if err := json.Unmarshal([]byte(reply[start:end+1]), &r); err != nil {
-		return judgeReply{}, "the reply is not valid JSON: " + err.Error()
+	r, problem := lastReply(reply)
+	if problem != "" {
+		return judgeReply{}, problem
 	}
 	known := make(map[string]bool, len(labels))
 	for _, l := range labels {
@@ -348,6 +348,33 @@ func parseJudgeReply(reply string, labels []string) (judgeReply, string) {
 		}
 	}
 	return r, ""
+}
+
+// lastReply decodes the last JSON object in the reply that has scores: a model
+// that thinks aloud may write drafts before its answer.
+func lastReply(reply string) (judgeReply, string) {
+	problem := "no JSON object found in the reply"
+	var last judgeReply
+	for i := 0; i < len(reply); i++ {
+		if reply[i] != '{' {
+			continue
+		}
+		var r judgeReply
+		dec := json.NewDecoder(strings.NewReader(reply[i:]))
+		if err := dec.Decode(&r); err != nil {
+			if last.Scores == nil {
+				problem = "the reply is not valid JSON: " + err.Error()
+			}
+			continue
+		}
+		if r.Scores != nil {
+			last, problem = r, ""
+		} else if last.Scores == nil {
+			problem = "the reply has no scores"
+		}
+		i += int(dec.InputOffset()) - 1
+	}
+	return last, problem
 }
 
 // fallbackWinner picks the first eligible candidate that passed its check,

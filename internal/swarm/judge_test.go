@@ -51,7 +51,7 @@ func TestJudgeNoneEligible(t *testing.T) {
 	if a.calls != 0 {
 		t.Errorf("ask called %d times, want 0", a.calls)
 	}
-	for _, want := range []string{"candidate 0: error: boom", "candidate 1: blank text", "candidate 2: check failed"} {
+	for _, want := range []string{"m0: error: boom", "m1: blank text", "m2: check failed"} {
 		if !strings.Contains(v.Reason, want) {
 			t.Errorf("Reason %q missing %q", v.Reason, want)
 		}
@@ -196,7 +196,7 @@ func TestJudgeFenceTokensUniqueAndRepeated(t *testing.T) {
 
 func isHex(s string) bool {
 	for _, c := range s {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if !strings.ContainsRune("0123456789abcdef", c) {
 			return false
 		}
 	}
@@ -477,5 +477,19 @@ func TestJudgeAlwaysSayingAPicksDifferentOriginals(t *testing.T) {
 	}
 	if v.Winner != first {
 		t.Errorf("same input picked %d, want %d", v.Winner, first)
+	}
+}
+
+func TestJudgeReadsTheAnswerAfterDrafts(t *testing.T) {
+	r, problem := parseJudgeReply("<think>maybe {\"scores\":{\"A\":1,\"B\":2},\"winner\":\"B\"} or {not json}</think>\n{\"scores\":{\"A\":9,\"B\":2},\"winner\":\"A\",\"reason\":\"clear\"} Done.", []string{"A", "B"})
+	if problem != "" || r.Winner != "A" || r.Scores["A"] != 9 || r.Reason != "clear" {
+		t.Errorf("reply = %+v, problem %q", r, problem)
+	}
+}
+
+func TestJudgeLongTaskLeavesRoomForCandidates(t *testing.T) {
+	msg := buildUserMessage(strings.Repeat("t", 10000), []judgeEntry{{label: "A", text: "first answer", fence: "f1"}, {label: "B", text: "second answer", fence: "f2"}}, 4000)
+	if len(msg) > 4000 || !strings.Contains(msg, "first answer") || !strings.Contains(msg, "second answer") {
+		t.Errorf("%d bytes:\n%s", len(msg), msg)
 	}
 }
