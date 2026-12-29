@@ -18,15 +18,16 @@ import (
 
 // usageStats aggregates the audit log over a time window.
 type usageStats struct {
-	Tasks             int         `json:"tasks"`
-	FailedTasks       int         `json:"failed_tasks"`
-	TasksWithoutUsage int         `json:"tasks_without_usage"`
-	PromptTokens      int64       `json:"prompt_tokens"`
-	CompletionTokens  int64       `json:"completion_tokens"`
-	TotalTokens       int64       `json:"total_tokens"`
-	DurationMs        int64       `json:"duration_ms"`
-	SkippedLines      int         `json:"skipped_lines"`
-	Tools             []toolStats `json:"tools"`
+	Tasks             int          `json:"tasks"`
+	FailedTasks       int          `json:"failed_tasks"`
+	TasksWithoutUsage int          `json:"tasks_without_usage"`
+	PromptTokens      int64        `json:"prompt_tokens"`
+	CompletionTokens  int64        `json:"completion_tokens"`
+	TotalTokens       int64        `json:"total_tokens"`
+	DurationMs        int64        `json:"duration_ms"`
+	SkippedLines      int          `json:"skipped_lines"`
+	Tools             []toolStats  `json:"tools"`
+	Models            []modelStats `json:"models"`
 }
 
 // toolStats holds the per-tool call counts.
@@ -38,12 +39,27 @@ type toolStats struct {
 	Blocked  int    `json:"blocked"`
 }
 
+// modelStats holds the per-model task, token and tool-call counts. An empty
+// Model means the log rows did not record a model.
+type modelStats struct {
+	Model            string `json:"model"`
+	Tasks            int    `json:"tasks"`
+	FailedTasks      int    `json:"failed_tasks"`
+	PromptTokens     int64  `json:"prompt_tokens"`
+	CompletionTokens int64  `json:"completion_tokens"`
+	TotalTokens      int64  `json:"total_tokens"`
+	DurationMs       int64  `json:"duration_ms"`
+	ToolCalls        int    `json:"tool_calls"`
+	FailedCalls      int    `json:"failed_calls"`
+}
+
 // statsRow is the subset of an audit-log line that stats care about.
 // Deliberately not agent.AuditEntry so the CLI does not depend on the
 // agent package's internal shape beyond the on-disk contract.
 type statsRow struct {
 	Time       string `json:"time"`
 	Tool       string `json:"tool"`
+	Model      string `json:"model"`
 	Decision   string `json:"decision"`
 	DurationMs int64  `json:"duration_ms"`
 	Usage      struct {
@@ -62,10 +78,11 @@ func readStats(r io.Reader, since time.Time) (usageStats, error) {
 	var s usageStats
 	br := bufio.NewReaderSize(r, 1<<16)
 	idx := make(map[string]int)
+	mIdx := make(map[string]int)
 	for {
 		line, rerr := br.ReadString('\n')
 		if strings.TrimSpace(line) != "" {
-			processAuditLine(&s, idx, line, since)
+			processAuditLine(&s, idx, mIdx, line, since)
 		}
 		if rerr != nil {
 			if rerr != io.EOF {
@@ -81,13 +98,24 @@ func readStats(r io.Reader, since time.Time) (usageStats, error) {
 		}
 		return s.Tools[i].Tool < s.Tools[j].Tool
 	})
+	// Highest token use first, then most tool calls, then name.
+	sort.Slice(s.Models, func(i, j int) bool {
+		if s.Models[i].TotalTokens != s.Models[j].TotalTokens {
+			return s.Models[i].TotalTokens > s.Models[j].TotalTokens
+		}
+		if s.Models[i].ToolCalls != s.Models[j].ToolCalls {
+			return s.Models[i].ToolCalls > s.Models[j].ToolCalls
+		}
+		return s.Models[i].Model < s.Models[j].Model
+	})
 	return s, nil
 }
 
 // processAuditLine folds one raw line into s. Skips broken lines and rows
 // outside the window; updates the tool table via idx (tool name -> slot in
-// s.Tools) so the table stays allocation-light.
-func processAuditLine(s *usageStats, idx map[string]int, line string, since time.Time) {
+// s.Tools) and the model table via mIdx (model name -> slot in s.Models) so
+// both stay allocation-light.
+func processAuditLine(s *usageStats, idx map[string]int, mIdx map[string]int, line string, since time.Time) {
 	var row statsRow
 	if err := json.Unmarshal([]byte(line), &row); err != nil {
 		s.SkippedLines++
@@ -103,10 +131,17 @@ func processAuditLine(s *usageStats, idx map[string]int, line string, since time
 	if !since.IsZero() && t.Before(since) {
 		return
 	}
+	mi, ok := mIdx[row.Model]
+	if !ok {
+		mi = len(s.Models)
+		mIdx[row.Model] = mi
+		s.Models = append(s.Models, modelStats{Model: row.Model})
+	}
 	if row.Tool == "task_metrics" {
 		s.Tasks++
 		if row.Decision == "error" {
 			s.FailedTasks++
+			s.Models[mi].FailedTasks++
 		}
 		s.PromptTokens += row.Usage.PromptTokens
 		s.CompletionTokens += row.Usage.CompletionTokens
@@ -115,6 +150,11 @@ func processAuditLine(s *usageStats, idx map[string]int, line string, since time
 			s.TasksWithoutUsage++
 		}
 		s.DurationMs += row.DurationMs
+		s.Models[mi].Tasks++
+		s.Models[mi].PromptTokens += row.Usage.PromptTokens
+		s.Models[mi].CompletionTokens += row.Usage.CompletionTokens
+		s.Models[mi].TotalTokens += row.Usage.TotalTokens
+		s.Models[mi].DurationMs += row.DurationMs
 		return
 	}
 	i, ok := idx[row.Tool]
@@ -124,9 +164,11 @@ func processAuditLine(s *usageStats, idx map[string]int, line string, since time
 		s.Tools = append(s.Tools, toolStats{Tool: row.Tool})
 	}
 	s.Tools[i].Calls++
+	s.Models[mi].ToolCalls++
 	switch row.Decision {
 	case "error", "unknown_tool":
 		s.Tools[i].Failed++
+		s.Models[mi].FailedCalls++
 	case "declined":
 		s.Tools[i].Declined++
 	case "blocked":
@@ -159,17 +201,30 @@ func renderStats(w io.Writer, s usageStats) {
 	_, _ = fmt.Fprintf(w, "tasks       %s\n", tasks)
 	_, _ = fmt.Fprintf(w, "tokens      in %s  out %s  total %s\n", formatThousands(s.PromptTokens), formatThousands(s.CompletionTokens), formatThousands(s.TotalTokens))
 	_, _ = fmt.Fprintf(w, "model time  %s\n", time.Duration(s.DurationMs)*time.Millisecond)
-	if len(s.Tools) == 0 {
-		return
-	}
-	_, _ = fmt.Fprintln(w)
+	if len(s.Tools) > 0 {
+		_, _ = fmt.Fprintln(w)
 
-	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "tool\tcalls\tfailed\tdeclined\tblocked")
-	for _, t := range s.Tools {
-		_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\n", t.Tool, t.Calls, t.Failed, t.Declined, t.Blocked)
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "tool\tcalls\tfailed\tdeclined\tblocked")
+		for _, t := range s.Tools {
+			_, _ = fmt.Fprintf(tw, "%s\t%d\t%d\t%d\t%d\n", t.Tool, t.Calls, t.Failed, t.Declined, t.Blocked)
+		}
+		_ = tw.Flush()
 	}
-	_ = tw.Flush()
+	if len(s.Models) > 0 && !(len(s.Models) == 1 && s.Models[0].Model == "") {
+		_, _ = fmt.Fprintln(w)
+
+		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "model\ttasks\ttokens\ttime\tcalls\tfailed")
+		for _, m := range s.Models {
+			name := m.Model
+			if name == "" {
+				name = "(not recorded)"
+			}
+			_, _ = fmt.Fprintf(tw, "%s\t%d\t%s\t%s\t%d\t%d\n", name, m.Tasks, formatThousands(m.TotalTokens), time.Duration(m.DurationMs)*time.Millisecond, m.ToolCalls, m.FailedCalls)
+		}
+		_ = tw.Flush()
+	}
 }
 
 // formatThousands renders n with thousands separators (1234 -> "1,234").
