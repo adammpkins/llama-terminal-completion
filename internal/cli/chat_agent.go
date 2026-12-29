@@ -10,7 +10,6 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
@@ -56,7 +55,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	a := rt.newAgent()
 	a.Emit = printer
-	a.Confirm = replConfirm(reader, output)
+	a.Confirm, a.Review = plainApproval(reader, output)
 	a.Audit = auditLogger()
 
 	base := agentSystemPrompt(rt.full)
@@ -288,29 +287,4 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 // tool errors are for the model, which can react to them.
 func isHookBlock(msg string) bool {
 	return strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ")
-}
-
-// replConfirm returns a ConfirmFunc that reads y/n from the REPL's reader so it
-// does not double-buffer stdin against the main prompt loop.
-func replConfirm(reader *bufio.Reader, output io.Writer) agent.ConfirmFunc {
-	if agentYes || !cfg.ConfirmCommands {
-		return nil
-	}
-	return func(action, detail string) (bool, error) {
-		_, _ = fmt.Fprintln(output)
-		printInfo(fmt.Sprintf("%s\n", action))
-		if detail != "" {
-			_, _ = fmt.Fprintln(output, detail)
-		}
-		if action == "run_command" && shellrun.IsDangerous(detail) {
-			printWarning("⚠️  This command may be dangerous!")
-		}
-		_, _ = fmt.Fprint(output, "Proceed? [y/N]: ")
-		resp, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return false, err
-		}
-		resp = strings.TrimSpace(strings.ToLower(resp))
-		return resp == "y" || resp == "yes", nil
-	}
 }

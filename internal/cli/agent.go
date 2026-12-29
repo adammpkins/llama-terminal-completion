@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/spf13/cobra"
 )
@@ -101,7 +101,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	a := rt.newAgent()
 	a.Emit = tr.emit
-	a.Confirm = agentConfirmFunc()
+	a.Confirm, a.Review = plainApproval(agentStdin(), os.Stdout)
 	a.Audit = audit
 	rt.setPlanMode(a, agentPlan)
 	base := agentSystemPrompt(rt.full)
@@ -263,21 +263,10 @@ func auditLogger() func(agent.AuditEntry) {
 	}
 }
 
-// agentConfirmFunc builds the confirmation callback honoring --yes and
-// confirm_commands, and warning on dangerous shell commands.
-func agentConfirmFunc() agent.ConfirmFunc {
-	if agentYes || !cfg.ConfirmCommands {
-		return nil // auto-approve
+// agentStdin is what the one-shot command reads answers from.
+func agentStdin() *bufio.Reader {
+	if stdinForConfirm != nil {
+		return bufio.NewReader(stdinForConfirm)
 	}
-	return func(action, detail string) (bool, error) {
-		fmt.Println()
-		printInfo(fmt.Sprintf("%s\n", action))
-		if detail != "" {
-			fmt.Println(detail)
-		}
-		if action == "run_command" && shellrun.IsDangerous(detail) {
-			printWarning("⚠️  This command may be dangerous!")
-		}
-		return shellrun.Confirm("Proceed? [y/N]: ", stdinForConfirm, os.Stdout)
-	}
+	return bufio.NewReader(os.Stdin)
 }
