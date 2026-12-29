@@ -229,13 +229,7 @@ func SaveProfile(path string, p Profile) error {
 		return fmt.Errorf("closing %s: %w", tmpName, err)
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		// Windows refuses to rename over an existing file.
-		if rmErr := os.Remove(path); rmErr == nil {
-			err = os.Rename(tmpName, path)
-		}
-		if err != nil {
-			return fmt.Errorf("replacing %s: %w", path, err)
-		}
+		return fmt.Errorf("replacing %s: %w", path, err)
 	}
 	return nil
 }
