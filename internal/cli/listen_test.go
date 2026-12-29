@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -421,6 +422,7 @@ func TestListenCmdConfirmParsing(t *testing.T) {
 		{"sure\n", true},
 		{"n\n", false},
 		{"No \n", false},
+		{"y", true},
 	}
 	for _, c := range cases {
 		listenStdin = strings.NewReader(c.in)
@@ -437,6 +439,14 @@ func TestListenCmdConfirmParsing(t *testing.T) {
 		}
 	}
 	listenStdin = nil
+}
+
+func TestListenCmdNoAnswerIsNotSent(t *testing.T) {
+	listenStdin = strings.NewReader("")
+	defer func() { listenStdin = nil }()
+	if send, err := confirmSend(io.Discard); err != nil || send {
+		t.Errorf("confirmSend without an answer = %v, %v; want false", send, err)
+	}
 }
 
 func TestListenCmdHelpMarksExperimental(t *testing.T) {

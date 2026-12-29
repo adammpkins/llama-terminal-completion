@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Tools names the local programs and model used for offline voice input.
@@ -138,6 +139,14 @@ func TranscribeArgs(t Tools, wav, language string) []string {
 // (no shell) and returns its stdout and stderr.
 func defaultExecCommand(ctx context.Context, name string, args ...string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Ask before killing: a recorder needs a moment to finish its WAV file.
+	// Windows cannot send the signal, but there Ctrl-C reaches every program
+	// in the console by itself.
+	cmd.Cancel = func() error {
+		_ = cmd.Process.Signal(os.Interrupt)
+		return nil
+	}
+	cmd.WaitDelay = 3 * time.Second
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

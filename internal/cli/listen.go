@@ -114,14 +114,14 @@ func runListen(cmd *cobra.Command, args []string) error {
 		created = true
 	}
 	if created {
-		defer os.Remove(wav)
+		defer func() { _ = os.Remove(wav) }()
 	}
 
 	text, err := listenTranscribeFn(context.Background(), tools, wav, listenLanguage)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), text)
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), text)
 
 	if !listenAsk && !listenAgent {
 		return nil
@@ -144,8 +144,8 @@ func runListen(cmd *cobra.Command, args []string) error {
 }
 
 // confirmSend prints "Send this? [Y/n] " to out and reads the answer from
-// listenStdin (or the real stdin). Anything except an explicit "n" or "no"
-// counts as yes.
+// listenStdin (or the real stdin). Enter counts as yes; no answer at all, as
+// without a terminal, counts as no.
 func confirmSend(out io.Writer) (bool, error) {
 	in := listenStdin
 	if in == nil {
@@ -155,6 +155,10 @@ func confirmSend(out io.Writer) (bool, error) {
 	response, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && err != io.EOF {
 		return false, err
+	}
+	if response == "" {
+		_, _ = fmt.Fprintln(out)
+		return false, nil
 	}
 	switch strings.TrimSpace(strings.ToLower(response)) {
 	case "n", "no":
@@ -176,7 +180,7 @@ func recordForListen(cmd *cobra.Command, tools voice.Tools) (string, error) {
 	wav := f.Name()
 	_ = f.Close()
 
-	fmt.Fprintf(cmd.ErrOrStderr(), "Recording for up to %d s, press Ctrl-C to stop early.\n", listenSeconds)
+	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Recording for up to %d s, press Ctrl-C to stop early.\n", listenSeconds)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -189,6 +193,7 @@ func recordForListen(cmd *cobra.Command, tools voice.Tools) (string, error) {
 			if interrupts == 1 {
 				cancel()
 			} else {
+				_ = os.Remove(wav)
 				listenExit(130)
 			}
 		}
