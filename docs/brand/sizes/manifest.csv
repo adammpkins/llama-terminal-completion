@@ -1,0 +1,30 @@
+file,pixels,use
+badge-1024.png,1024,"badge, README and website"
+square-1024.png,1024,full square: GitHub or social avatar
+badge-512.png,512,"badge, README and website"
+square-512.png,512,full square: GitHub or social avatar
+badge-256.png,256,"badge, README and website"
+square-256.png,256,full square: GitHub or social avatar
+web/icon-16.png,16,website
+web/icon-32.png,32,website
+web/icon-48.png,48,website
+web/icon-192.png,192,website
+web/icon-512.png,512,website
+web/apple-touch-icon.png,180,"iOS home screen, opaque"
+web/favicon.ico,16-256,multi-size icon
+windows/lt.ico,16-256,multi-size icon
+windows/Square44x44Logo.png,44,packaged Windows app
+windows/Square150x150Logo.png,150,packaged Windows app
+windows/StoreLogo.png,50,packaged Windows app
+macos.iconset/icon_16x16.png,16,macOS
+macos.iconset/icon_16x16@2x.png,32,macOS
+macos.iconset/icon_32x32.png,32,macOS
+macos.iconset/icon_32x32@2x.png,64,macOS
+macos.iconset/icon_128x128.png,128,macOS
+macos.iconset/icon_128x128@2x.png,256,macOS
+macos.iconset/icon_256x256.png,256,macOS
+macos.iconset/icon_256x256@2x.png,512,macOS
+macos.iconset/icon_512x512.png,512,macOS
+macos.iconset/icon_512x512@2x.png,1024,macOS
+linux/llamaterm-256.png,256,Linux
+linux/llamaterm-512.png,512,Linux
