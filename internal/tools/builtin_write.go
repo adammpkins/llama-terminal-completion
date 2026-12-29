@@ -118,12 +118,12 @@ func writeWithParents(abs, path, content string) error {
 	return nil
 }
 
-// editFileTool replaces the first occurrence of a literal string in a file.
+// editFileTool replaces a literal string that occurs exactly once in a file.
 type editFileTool struct{ ws *Workspace }
 
 func (t *editFileTool) Name() string { return "edit_file" }
 func (t *editFileTool) Description() string {
-	return "Replace the first occurrence of an exact string in a file with new text."
+	return "Replace a piece of text, which must occur exactly once in the file, with new text."
 }
 func (t *editFileTool) Risk() RiskLevel { return RiskWrite }
 func (t *editFileTool) Parameters() json.RawMessage {
@@ -131,7 +131,7 @@ func (t *editFileTool) Parameters() json.RawMessage {
 		"type": "object",
 		"properties": {
 			"path": {"type": "string", "description": "Path to the file, relative to the working directory."},
-			"old": {"type": "string", "description": "Exact text to find (must be unique enough to locate)."},
+			"old": {"type": "string", "description": "Exact text to replace. It must occur exactly once in the file: include surrounding lines to make it unique."},
 			"new": {"type": "string", "description": "Replacement text."}
 		},
 		"required": ["path", "old", "new"]
@@ -160,8 +160,12 @@ func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 	if a.Old == "" {
 		return nil, fmt.Errorf("'old' must not be empty")
 	}
-	count := strings.Count(content, a.Old)
-	switch count {
+	// Models write "\n" whatever the file has, so line endings do not count.
+	text, old, repl := unixEndings(content), unixEndings(a.Old), unixEndings(a.New)
+	if old == repl && a.Old != a.New {
+		return nil, fmt.Errorf("'old' and 'new' differ only in their line endings, and edit_file keeps those of the file")
+	}
+	switch count := strings.Count(text, old); count {
 	case 0:
 		return nil, fmt.Errorf("'old' text not found in %s", a.Path)
 	case 1:
@@ -169,7 +173,44 @@ func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 	default:
 		return nil, fmt.Errorf("'old' text matches %d times in %s; include more surrounding context so it is unique", count, a.Path)
 	}
-	return &Change{Path: a.Path, Old: content, New: strings.Replace(content, a.Old, a.New, 1), abs: abs, exists: true}, nil
+	edited := replaceKeepingEndings(content, strings.Index(text, old), old, repl)
+	return &Change{Path: a.Path, Old: content, New: edited, abs: abs, exists: true}, nil
+}
+
+func unixEndings(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
+
+// replaceKeepingEndings replaces old, found at byte offset at of content with
+// its line endings unified, by repl. Bytes that both have in common stay as
+// they are in the file, and new line breaks look like the others there.
+func replaceKeepingEndings(content string, at int, old, repl string) string {
+	start, end := fileOffset(content, at), fileOffset(content, at+len(old))
+	around := content[start:end]
+	if !strings.Contains(around, "\n") {
+		around = content
+	}
+	for old != "" && repl != "" && old[0] == repl[0] {
+		old, repl, at = old[1:], repl[1:], at+1
+	}
+	for old != "" && repl != "" && old[len(old)-1] == repl[len(repl)-1] {
+		old, repl = old[:len(old)-1], repl[:len(repl)-1]
+	}
+	if crlf := strings.Count(around, "\r\n"); crlf > 0 && 2*crlf >= strings.Count(around, "\n") {
+		repl = strings.ReplaceAll(repl, "\n", "\r\n")
+	}
+	return content[:fileOffset(content, at)] + repl + content[fileOffset(content, at+len(old)):]
+}
+
+// fileOffset turns an offset into unixEndings(content) into one into content.
+// Next to a line break it is the place before the whole of it.
+func fileOffset(content string, n int) int {
+	i := 0
+	for ; n > 0; n-- {
+		if strings.HasPrefix(content[i:], "\r\n") {
+			i++
+		}
+		i++
+	}
+	return i
 }
 
 func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
