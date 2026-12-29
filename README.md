@@ -18,6 +18,10 @@ lt cmd "compress all images in this folder"
 - 🧰 **Tools & MCP** — Built-in toolset plus any Model Context Protocol server
 - 🗺️ **Plans & repo map** — `lt agent --plan` plans first; the agent starts with a map of your repository
 - ↩️ **Undo** — every agent turn that changes files can be rolled back (`lt undo`)
+- 🐝 **Many models** — `lt swarm` asks several local models and keeps the best answer
+- 🧠 **Memory** — notes about a project survive between sessions (`lt memory`)
+- 🏗️ **Unattended** — `lt ci` for scripts and pipelines, `lt git-hook` for commits, `lt bg` for background jobs
+- ✈️ **Offline** — `lt pack` carries lt and a model to a computer without a network
 - 🎭 **Roles** — Named system-prompt presets (`-r code-reviewer`)
 - 🧵 **Sessions** — Named, persistent context across invocations (`--session`)
 - 📚 **RAG** — Index files/dirs/URLs and retrieve cited context for answers
@@ -44,6 +48,15 @@ git clone https://github.com/adammpkins/llama-terminal-completion.git
 cd llama-terminal-completion
 make install
 ```
+
+### First run
+
+```bash
+lt setup     # finds a model server or helps install Ollama, downloads a model that fits this computer
+lt doctor    # checks the config, the server, the model, tool calls and the context window
+```
+
+`lt setup` says what each step does and asks before it does it.
 
 ### Shell Completion
 
@@ -120,6 +133,17 @@ On Windows the file is `%AppData%\lt\config.yaml`, on macOS `~/Library/Applicati
 | `lt copy <question>` | Ask and copy to clipboard |
 | `lt chat` | Interactive chat session (`--agent` for tools in chat) |
 | `lt agent <task>` | Run a multi-step agentic task with tools (alias: `lt do`) |
+| `lt setup` | Find or install a model server, pick a model, save the config |
+| `lt doctor` | Check that everything the agent needs works |
+| `lt models [probe]` | Declared models, and what measuring them showed |
+| `lt swarm <task>` | Give one task to several models, keep the best result |
+| `lt bg start\|list\|show\|merge\|drop` | Agent runs in the background, in their own worktree (experimental) |
+| `lt ci <task>` | Agent run without questions, for scripts and pipelines |
+| `lt git-hook install\|list\|remove` | Run lt from a repository's git hooks |
+| `lt memory` | Notes lt keeps about a project |
+| `lt pack make\|install` | Take lt and a model to a computer without a network |
+| `lt listen` | Speak instead of typing, transcribed on this computer (experimental) |
+| `lt acp` | Serve the agent to an editor that speaks the Agent Client Protocol (experimental) |
 | `lt plan list\|show` | Saved plans from `lt agent --plan` |
 | `lt undo [restore <n\|last>]` | List and restore the states before agent turns |
 | `lt stats` | Tokens, time and tool calls of past agent runs (`--days`, `--json`) |
@@ -215,9 +239,85 @@ lt agent --from-plan last
 
 **Subagents.** The model can hand a side task to a subagent with its own fresh context, which reports back only its answer. `subagents: false` turns this off.
 
+**Memory.** The agent keeps notes about a project (decisions, facts, open tasks, fixes) and sees the relevant ones at the start of the next run. They are plain files in your config folder, never in the repository. `lt memory` lists them, `lt memory forget <id>` removes one, `memory: false` turns them off.
+
 **Web search** needs no key. Set `LT_SEARCH_URL` to use your own SearXNG server, or `LT_SEARCH_DISABLE_BING=1` to leave Bing out.
 
 **Exit codes.** `lt agent` never reports a failed run as success: 3 = retries used up, 4 = the model called a tool that does not exist, 5 = the context overflowed, 6 = stopped in a loop or at the iteration limit, 1 = anything else.
+
+### Several models
+
+Declare more models, and how much memory your graphics cards have, in the config:
+
+```yaml
+model: gemma4:12b          # the default model
+gpus:
+  - id: "0"
+    vram_gb: 16
+models:
+  - name: quick
+    model: qwen3.5:9b
+    vram_gb: 7
+    good_for: short read-only lookups
+  - name: big
+    model: some-model
+    base_url: https://llm.example.com/v1
+    api_key_env: BIG_API_KEY   # the main api_key is only sent to the main base_url
+    gpu: remote                # its own card, so it does not wait for the local ones
+```
+
+Models that do not fit on a card together wait for each other. The agent can hand a side task to a declared model by name, and `lt stats` shows what each of them did. `lt models probe` measures speed, tool use, vision and context window.
+
+```bash
+lt swarm "how does the scheduler decide who goes first?"
+lt swarm --models quick,big --judge big "find the bug in the retry loop"
+lt swarm --edit --check "go test ./..." "fix the failing test"    # experimental
+```
+
+`lt swarm` is read-only: every model answers, a judge picks the best answer. With `--edit` each model works in a git worktree of its own, results that fail `--check` are out, and you are asked before the winner's changes reach your folder.
+
+### Unattended runs
+
+`lt ci` never asks. It can only read unless you add `--write` (change files here) or `--allow-exec` (also run commands); commands that look dangerous are refused even then.
+
+```bash
+lt ci "List the exported functions without a doc comment"
+lt ci --write --check "go test ./..." "Fix the failing tests"
+(echo "Review this change:"; git diff main) | lt ci -
+```
+
+`lt git-hook install` puts such a command into a git hook without touching the rest of the hook, and `lt git-hook remove` takes it out again.
+
+`lt bg` (experimental) does the work while you do something else. A job starts from your last commit in a git worktree of its own. It never merges or pushes, that is up to you:
+
+```bash
+lt bg start "fix the failing test" --check "go test ./..."
+lt bg list
+lt bg show 20261229      # the first characters of an id are enough
+lt bg merge 20261229
+```
+
+`--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder.
+
+### Without a network
+
+`lt` itself needs no network with a local model. To set up a computer that has none, fill a USB stick on one that does:
+
+```bash
+lt pack make /media/stick/lt-pack --model gemma4:12b --add OllamaSetup.exe
+```
+
+On the other computer install Ollama from the stick, then run `lt pack install` there. It checks every file, gives the model to Ollama and saves the config. The tools `web_search` and `web_fetch` do need a network; without one they fail and the agent goes on.
+
+### In an editor
+
+`lt acp` (experimental) speaks the [Agent Client Protocol](https://agentclientprotocol.com). In Zed, for example:
+
+```json
+{ "agent_servers": { "LlamaTerm": { "command": "lt", "args": ["acp"] } } }
+```
+
+The editor shows what the agent does and asks you before it changes files or runs commands.
 
 ### Hooks
 
