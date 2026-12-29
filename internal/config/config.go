@@ -36,6 +36,32 @@ type Config struct {
 	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
 	RepoMap        bool `mapstructure:"repo_map"`
 	Subagents      bool `mapstructure:"subagents"`
+
+	// Orchestration. Models are extra models subagents and swarms may use;
+	// GPUs tell the scheduler how much memory each card has.
+	Models []ModelEntry `mapstructure:"models"`
+	GPUs   []GPUEntry   `mapstructure:"gpus"`
+}
+
+// ModelEntry declares one model the user can pin work to by Name.
+type ModelEntry struct {
+	Name  string `mapstructure:"name"`  // the short handle, e.g. "fast"
+	Model string `mapstructure:"model"` // the server's model ID
+	// BaseURL defaults to the main base_url. The main API key is only ever
+	// sent to the main base_url; another server needs APIKeyEnv.
+	BaseURL       string  `mapstructure:"base_url"`
+	APIKeyEnv     string  `mapstructure:"api_key_env"`
+	GPU           string  `mapstructure:"gpu"`          // a GPUEntry ID; "" is the first card
+	VRAMGB        float64 `mapstructure:"vram_gb"`      // 0 = unknown: it gets the card to itself
+	MaxParallel   int     `mapstructure:"max_parallel"` // requests at once; 0 = 1
+	ContextWindow int     `mapstructure:"context_window"`
+	GoodFor       string  `mapstructure:"good_for"` // a hint shown to the orchestrating model
+}
+
+// GPUEntry declares one graphics card.
+type GPUEntry struct {
+	ID     string  `mapstructure:"id"`
+	VRAMGB float64 `mapstructure:"vram_gb"`
 }
 
 // DefaultConfig returns the default configuration
