@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-21, updated 2026-12-29 (gemini-cli added, commits recorded, outdated claims corrected; see §9)
 **Purpose:** Implementation prior-art reference for LlamaTerm (`lt`) roadmap decisions. Organized by mechanism area (not by repo) so a reader can look up how competitors solved a specific problem.
-**Method:** Read-only source reads of shallow clones, facts in our own words, no code copied into LlamaTerm. The first version came from six per-repo notes. On 2026-12-29 its `path:line` references were compared with the commits below: moved lines were updated, claims that no longer hold were corrected. "Not captured in notes" still means that nobody looked, not that the feature is missing. What this means for lt, ranked: [lessons-from-references-2026-12-29.md](lessons-from-references-2026-12-29.md).
+**Method:** Read-only source reads of shallow clones, facts in our own words, no code copied into LlamaTerm. The first version came from six per-repo notes. On 2026-12-29 the references written as `path:line` were compared with the commits below: moved lines were updated and the outdated claims we found were corrected (limits in §9). "Not captured in notes" still means that nobody looked, not that the feature is missing. What this means for lt, ranked: [lessons-from-references-2026-12-29.md](lessons-from-references-2026-12-29.md).
 
 ## Contents
 
@@ -477,5 +477,5 @@
 - goose: no undo found. opencode: no repeated-call detection found.
 - aider: nothing specific to LM Studio or llama.cpp found, only Ollama.
 - t3code runs other agents, so it says little about model loops.
-- Not every older reference was opened again by a person: a script compared all of them with the commits above, and the ones behind lessons and corrections were read. References to ranges of lines and to code outside these repositories (fantasy, used by crush) can still be slightly off.
+- Not every older reference was opened again by a person: a script looked up those written as `path:line`, and the ones behind lessons and corrections were read. References written as "line N" or as ranges, and to code outside these repositories (fantasy, used by crush) can still be slightly off.
 - Nothing was built or run.
