@@ -210,6 +210,10 @@ type Agent struct {
 // continueNudge is sent once when the model stops with an empty answer.
 const continueNudge = "Continue with the task. If it is already complete, briefly summarize what you did."
 
+// textCallNudge is sent once when the model wrote a tool call as text instead
+// of making it; %s is the tool name.
+const textCallNudge = "Your call of %s was written as text and was not run. Make it through the tool interface now, or answer in plain words if you need no tool."
+
 // add adds what m counted, times sign.
 func (t *TaskMetrics) add(m TaskMetrics, sign int) {
 	t.PromptTokens += sign * m.PromptTokens
@@ -345,6 +349,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 	a.emit(Event{Kind: EventStarted})
 
 	nudged := false
+	textNudged := false      // the model already got its one ask to make a text call real
 	overflowRetried := false // compact-once guard: at most one compaction per turn
 	compactedTo := 0         // estimate after the last proactive compaction attempt
 	maxTokens := a.MaxTokens // limit for the next answer
@@ -537,10 +542,34 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				})
 				continue
 			}
+			// ...or unless the whole answer is a tool call written as text.
+			// Ask once for the real call; a second time fails the run.
+			if name, ok := textToolCall(msg.Content, a.Registry); ok {
+				args := msg.Content
+				if len(args) > 2000 {
+					args = args[:2000]
+				}
+				a.audit(AuditEntry{Tool: name, Args: args, Decision: "text_call"})
+				if !textNudged {
+					textNudged = true
+					messages = append(messages, client.ChatMessage{
+						Role:    "user",
+						Content: fmt.Sprintf(textCallNudge, name),
+					})
+					continue
+				}
+				fe := &FailureError{
+					Code: FailureRetriesExhausted,
+					Msg:  fmt.Sprintf("the model keeps writing its tool calls as text (%s) instead of making them; the server or the model may not support tool calls", name),
+				}
+				a.emitFailure(fe)
+				return messages, "", fe
+			}
 			a.emit(Event{Kind: EventDone, Final: msg.Content, Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
 			return messages, msg.Content, nil
 		}
-		nudged = false // made progress via tools; reset the nudge budget
+		nudged = false     // made progress via tools; reset the nudge budget
+		textNudged = false // a real call happened; the model can make them
 
 		// Validate every call in the batch before executing any of them, so a
 		// bad call can never leave its siblings' results unanswered.
@@ -690,7 +719,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 type AuditEntry struct {
 	Tool     string `json:"tool"`
 	Args     string `json:"args"`
-	Decision string `json:"decision"` // "executed" | "partial" | "declined" | "blocked" | "error" | "unknown_tool"
+	Decision string `json:"decision"` // "executed" | "partial" | "declined" | "blocked" | "error" | "unknown_tool" | "text_call"
 	Result   string `json:"result,omitempty"`
 	Error    string `json:"error,omitempty"`
 	// Model is the model that handled the call; audit fills it from the
