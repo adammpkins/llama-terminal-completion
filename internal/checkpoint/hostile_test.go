@@ -194,6 +194,59 @@ func TestGitCheckpointsRunNoProgramsOfTheRepository(t *testing.T) {
 	}
 }
 
+// git add looks into submodules with a second git, which has a configuration
+// of its own.
+func TestGitCheckpointsRunNoProgramsOfASubmodule(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	dir, trace := t.TempDir(), filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
+	sub := filepath.Join(dir, "sub [1]")
+	commit := []string{"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"}
+	gitIn(t, dir, "init", "-q")
+	write(t, filepath.Join(dir, "a.txt"), "one")
+	write(t, filepath.Join(sub, "x.txt"), "x")
+	write(t, filepath.Join(sub, ".gitattributes"), "*.txt filter=x\n")
+	gitIn(t, sub, "init", "-q")
+	gitIn(t, sub, "add", "-A")
+	gitIn(t, sub, commit...)
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, commit...)
+	gitIn(t, sub, "config", "core.fsmonitor", "echo fsmonitor >> '"+trace+"'; false")
+	gitIn(t, sub, "config", "filter.x.clean", "echo clean >> '"+trace+"'; cat")
+	// Another time and the same size: git has to read the file to compare it.
+	touch := func() {
+		t.Helper()
+		old := time.Now().Add(-time.Hour)
+		if err := os.Chtimes(filepath.Join(sub, "x.txt"), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	touch()
+	m := NewManager(dir, "s")
+	cp, err := m.Capture()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "a.txt"), "two")
+	touch()
+	if err := m.Restore(cp.Turn); err != nil {
+		t.Fatal(err)
+	}
+	if a, x := read(t, filepath.Join(dir, "a.txt")), read(t, filepath.Join(sub, "x.txt")); a != "one" || x != "x" {
+		t.Errorf("restored %q and %q", a, x)
+	}
+	if ran, err := os.ReadFile(trace); err == nil {
+		t.Errorf("programs of the submodule ran:\n%s", ran)
+	}
+	touch()
+	gitIn(t, sub, "status", "--porcelain")
+	if _, err := os.Stat(trace); err != nil {
+		t.Error("the trap does not work, so this test proves nothing")
+	}
+}
+
 // core.worktree can make git treat any folder as the project.
 func TestAForeignWorkTreeIsNotUsed(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

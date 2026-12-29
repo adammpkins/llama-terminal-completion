@@ -83,12 +83,42 @@ func buildTreeIndex(root string) (topLevel, indexPath string, run gitRunner, cle
 	run = func(args ...string) (string, error) {
 		return execGitEnvFunc(topLevel, []string{"GIT_INDEX_FILE=" + indexPath}, append(slices.Clone(filters), args...)...)
 	}
+	nested, err := nestedRepos(topLevel, run)
+	if err != nil {
+		cleanup()
+		return "", "", nil, nil, err
+	}
 	// Stage the complete working tree into the temporary index.
-	if _, err := run("add", "-A"); err != nil {
+	if _, err := run(append([]string{"add", "-A"}, nested...)...); err != nil {
 		cleanup()
 		return "", "", nil, nil, fmt.Errorf("git add -A: %w", err)
 	}
 	return topLevel, indexPath, run, cleanup, nil
+}
+
+// nestedRepos returns the pathspecs that keep git add out of the submodules
+// in the index. To see whether one changed, git starts a second git in it,
+// which runs the filters that the submodule's own configuration names. A
+// checkpoint records only the commit of a submodule, never its files.
+func nestedRepos(topLevel string, run gitRunner) ([]string, error) {
+	out, err := run("ls-files", "--stage", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("git ls-files: %w", err)
+	}
+	var specs []string
+	for _, entry := range strings.Split(out, "\x00") {
+		info, path, ok := strings.Cut(entry, "\t")
+		if !ok || !strings.HasPrefix(info, "160000 ") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(topLevel, filepath.FromSlash(path), ".git")); err == nil {
+			specs = append(specs, ":(top,literal,exclude)"+path)
+		}
+	}
+	if specs == nil {
+		return nil, nil
+	}
+	return append([]string{"--", "."}, specs...), nil
 }
 
 // captureGit creates a shadow-ref commit capturing the full working tree.
