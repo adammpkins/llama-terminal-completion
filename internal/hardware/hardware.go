@@ -89,6 +89,7 @@ func detectGPUs(ctx context.Context) ([]GPU, []string) {
 		return gpus, notes
 	}
 	notes = append(notes, commandNote("nvidia-smi", err))
+	nvidiaMissing := errors.Is(err, exec.ErrNotFound)
 	if runtime.GOOS != "linux" {
 		return nil, notes
 	}
@@ -99,6 +100,9 @@ func detectGPUs(ctx context.Context) ([]GPU, []string) {
 	gpus, perr := parseROCMSMI(out)
 	if perr != nil {
 		return nil, append(notes, "rocm-smi output could not be parsed: "+perr.Error())
+	}
+	if nvidiaMissing {
+		notes = nil // a computer with an AMD card needs no nvidia-smi
 	}
 	return gpus, notes
 }
