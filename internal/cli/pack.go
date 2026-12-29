@@ -114,7 +114,7 @@ func packInstall(cmd *cobra.Command, args []string) error {
 	if packFlags.yes {
 		mode = "auto"
 	}
-	if err := saveConfigStep(out, mode, config.GetConfigPath(), ollamaBaseURL(), info.Model, true); err != nil {
+	if err := saveConfigStep(out, mode, config.GetConfigPath(), ollamaBaseURL(), info.Model); err != nil {
 		return err
 	}
 	if !ollamaUp() {
@@ -124,6 +124,7 @@ func packInstall(cmd *cobra.Command, args []string) error {
 	if err := setupCheckModel(ctx, ollamaBaseURL(), "", info.Model); err != nil {
 		return fmt.Errorf("ollama has the model but it does not answer: %w; if Ollama is a system service, its models are in another folder: see --models-dir", err)
 	}
+	contextNudge(ctx, out, ollamaBaseURL(), "", info.Model, true)
 	_, _ = fmt.Fprintln(out, `Ready. Try: lt agent "what does this project do?"`)
 	return nil
 }
