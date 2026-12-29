@@ -363,12 +363,24 @@ func checkModel(in Input, list []string, endpointStatus Status) Result {
 }
 
 // modelFix suggests pulling the model, but only for Ollama's default port;
-// other servers manage their model lists differently.
+// other servers manage their model lists differently. Without a config file
+// the missing model is most likely just the built-in default, so lt setup
+// comes first.
 func modelFix(in Input) string {
+	pull := ""
 	if portOf(in.BaseURL) == "11434" {
-		return "ollama pull " + in.Model
+		pull = "ollama pull " + in.Model
 	}
-	return ""
+	if in.ConfigPath == "" {
+		return pull
+	}
+	if _, err := os.Stat(in.ConfigPath); !os.IsNotExist(err) {
+		return pull
+	}
+	if pull == "" {
+		return "lt setup"
+	}
+	return "lt setup (or: " + pull + ")"
 }
 
 // checkChat sends "Reply with OK.". An empty answer is

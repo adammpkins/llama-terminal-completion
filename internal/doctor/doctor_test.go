@@ -552,6 +552,13 @@ func TestPortFixes(t *testing.T) {
 	if got := modelFix(Input{BaseURL: "http://localhost:1234/v1", Model: "llama3.2"}); got != "" {
 		t.Errorf("modelFix other port = %q, want empty", got)
 	}
+	missing := filepath.Join(t.TempDir(), "config.yaml")
+	if got := modelFix(Input{BaseURL: "http://localhost:11434/v1", Model: "llama3.2", ConfigPath: missing}); got != "lt setup (or: ollama pull llama3.2)" {
+		t.Errorf("modelFix without a config file = %q", got)
+	}
+	if got := modelFix(Input{BaseURL: "http://localhost:1234/v1", Model: "llama3.2", ConfigPath: missing}); got != "lt setup" {
+		t.Errorf("modelFix without a config file, other port = %q", got)
+	}
 	if got := contextFix(Input{BaseURL: "http://localhost:11434"}); got != "set OLLAMA_CONTEXT_LENGTH=32768" {
 		t.Errorf("contextFix 11434 = %q", got)
 	}
