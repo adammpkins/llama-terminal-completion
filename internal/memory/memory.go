@@ -300,7 +300,8 @@ func (s *Store) Prompt(query string, maxBytes int) string {
 // ("ghp_", "gho_" or "github_pat_" plus 16 or more characters of
 // [A-Za-z0-9_]), AWS access key ids ("AKIA" plus 16 uppercase alphanumerics),
 // "Bearer " followed by a token of 20 or more non-space characters, and the
-// value after password|passwd|secret|token|api_key|api-key|apikey, quoted or not,
+// value after password|passwd|secret|token or an api, access, secret or private
+// key ("api_key", "api-key", "apikey"), quoted or not,
 // followed by "=" or ":" (whitespace between the separator and the value is allowed). Ordinary
 // prose such as "the token count is 5" is left untouched.
 func Redact(text string) string {
@@ -318,7 +319,7 @@ var (
 	ghTokenRe  = regexp.MustCompile(`(?:ghp_|gho_)[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}`)
 	awsKeyRe   = regexp.MustCompile(`AKIA[A-Z0-9]{16}`)
 	bearerRe   = regexp.MustCompile(`Bearer \S{20,}`)
-	kvSecretRe = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)`)
+	kvSecretRe = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|(?:api|access|secret|private)[_-]?key)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)`)
 	wordRe     = regexp.MustCompile(`[\p{L}\p{N}]+`)
 	wsRe       = regexp.MustCompile(`\s+`)
 )
