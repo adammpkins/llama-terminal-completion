@@ -14,12 +14,13 @@ type Report struct {
 	Summary Summary
 }
 
-// Summary holds aggregate pass/fail counts and total duration.
+// Summary holds aggregate pass/fail counts, total counters, and duration.
 type Summary struct {
 	Total    int
 	Passed   int
 	Failed   int
 	Duration time.Duration
+	Counters Counters
 }
 
 // NewReport builds a Report from a model name and scored results.
@@ -31,6 +32,7 @@ func NewReport(model string, scores []Score) *Report {
 		} else {
 			summary.Failed++
 		}
+		summary.Counters = summary.Counters.Add(s.Counters)
 	}
 	return &Report{Model: model, Scores: scores, Summary: summary}
 }
@@ -57,6 +59,48 @@ func (r Report) String() string {
 			fmt.Fprintf(&b, "         · %s: %s\n", iss.Type, iss.Detail)
 		}
 	}
+	return b.String()
+}
+
+// Table renders the report as a Markdown table: one row per scenario, in
+// order of first appearance, and a last row for all runs.
+func (r Report) Table() string {
+	type totals struct {
+		passed, runs int
+		counters     Counters
+	}
+	order := make([]string, 0, len(r.Scores))
+	byName := make(map[string]*totals, len(r.Scores))
+	for _, s := range r.Scores {
+		t, ok := byName[s.Scenario]
+		if !ok {
+			t = &totals{}
+			byName[s.Scenario] = t
+			order = append(order, s.Scenario)
+		}
+		t.runs++
+		if s.Passed {
+			t.passed++
+		}
+		t.counters = t.counters.Add(s.Counters)
+	}
+	var b strings.Builder
+	b.WriteString("| Scenario | Passed | Tool calls | Failed calls | Edits missed | Calls as text | Seconds |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
+	row := func(name string, t *totals) {
+		seconds := 0.0
+		if t.runs > 0 {
+			seconds = float64(t.counters.DurationMs) / 1000 / float64(t.runs)
+		}
+		fmt.Fprintf(&b, "| %s | %d/%d | %d | %d | %d | %d | %.1f |\n",
+			name, t.passed, t.runs, t.counters.ToolCalls, t.counters.FailedCalls,
+			t.counters.EditMisses, t.counters.TextCalls, seconds)
+	}
+	for _, name := range order {
+		row(name, byName[name])
+	}
+	all := &totals{passed: r.Summary.Passed, runs: r.Summary.Total, counters: r.Summary.Counters}
+	row("**All**", all)
 	return b.String()
 }
 

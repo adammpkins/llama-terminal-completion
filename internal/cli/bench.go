@@ -23,6 +23,7 @@ var (
 	benchEndpoint  string
 	benchModel     string
 	benchMaxIter   int
+	benchRounds    int
 	benchAllowExec bool
 	benchScenario  []string
 )
@@ -32,9 +33,10 @@ var benchCmd = &cobra.Command{
 	Short: "Reliability benchmark harness (experimental; build with -tags bench)",
 	Long: `Run reliability scenarios against a live model endpoint to grade its
 tool-calling behaviour (malformed JSON, unknown tools, truncation, false
-calls, non-convergence). The scenarios run for real; by default the model may
-not run shell commands. Pass --allow-exec to let it (they run on this machine,
-in a temporary folder).
+calls, non-convergence) and real tasks it must complete end to end. The
+scenarios run for real; by default the model may not run shell commands.
+Pass --allow-exec to let it (they run on this machine, in a temporary
+folder).
 
 --endpoint and --model default to the values in your config file.
 
@@ -53,6 +55,7 @@ func init() {
 	benchRunCmd.Flags().StringVar(&benchEndpoint, "endpoint", "", "API endpoint URL (default: value from config)")
 	benchRunCmd.Flags().StringVarP(&benchModel, "model", "m", "", "Model name to use (default: value from config)")
 	benchRunCmd.Flags().IntVar(&benchMaxIter, "max-iterations", 0, "Max agent iterations per scenario (0 = default)")
+	benchRunCmd.Flags().IntVar(&benchRounds, "rounds", 1, "Run every scenario this many times (default 1)")
 	benchRunCmd.Flags().BoolVar(&benchAllowExec, "allow-exec", false, "Let the model run shell commands (they run on this machine, in a temporary folder)")
 	benchRunCmd.Flags().StringSliceVar(&benchScenario, "scenario", nil, "Run only named scenarios (default: all standard scenarios)")
 
@@ -69,8 +72,9 @@ func runBench(cmd *cobra.Command, args []string) error {
 	}
 
 	// Live scenarios are the standard ones without their scripted responses
-	// and with expectations that grade a well-behaved model.
-	all := bench.LiveScenarios()
+	// and with expectations that grade a well-behaved model, followed by the
+	// real tasks a model must complete.
+	all := append(bench.LiveScenarios(), bench.TaskScenarios()...)
 
 	var scenarios []bench.Scenario
 	if len(names) == 0 {
@@ -117,12 +121,13 @@ func runBench(cmd *cobra.Command, args []string) error {
 	}
 
 	ctx := context.Background()
-	report, err := bench.RunAll(ctx, scenarios, runCfg)
+	report, err := bench.RunRounds(ctx, scenarios, runCfg, benchRounds)
 	if err != nil {
 		return fmt.Errorf("bench run: %w", err)
 	}
 
 	fmt.Print(report.String())
+	fmt.Print(report.Table())
 
 	if report.AllPassed() {
 		fmt.Println("GATE_PASS")
