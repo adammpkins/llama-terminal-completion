@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
+	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
@@ -36,6 +37,9 @@ type ciOptions struct {
 	check     string
 	retries   int
 	timeout   time.Duration
+	// isolated runs work on a copy: they leave no checkpoints, which the
+	// repository would share with the user's checkout, and no notes.
+	isolated bool
 }
 
 var ciFlags ciOptions
@@ -116,21 +120,7 @@ func runCI(cmd *cobra.Command, args []string) error {
 	start := time.Now()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if r.opts.timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.opts.timeout)
-		defer cancel()
-	}
-
-	result, err := r.run(ctx, args)
-	switch {
-	case err == nil:
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		err = fmt.Errorf("timed out after %s", r.opts.timeout)
-	case ctx.Err() != nil:
-		err = errors.New("interrupted")
-	}
-
+	result, err := r.runLimited(ctx, args)
 	if !r.opts.json {
 		if strings.TrimSpace(result) != "" {
 			_, _ = fmt.Fprintln(r.out, strings.TrimSpace(result))
@@ -153,6 +143,24 @@ func runCI(cmd *cobra.Command, args []string) error {
 	return err
 }
 
+// runLimited is run with the time limit, and says so when a run was cut short.
+func (r *ciRun) runLimited(ctx context.Context, args []string) (string, error) {
+	if r.opts.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.opts.timeout)
+		defer cancel()
+	}
+	result, err := r.run(ctx, args)
+	switch {
+	case err == nil:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		err = fmt.Errorf("timed out after %s", r.opts.timeout)
+	case ctx.Err() != nil:
+		err = errors.New("interrupted")
+	}
+	return result, err
+}
+
 // run does the task and its check. The answer comes back with an error too,
 // when there is one.
 func (r *ciRun) run(ctx context.Context, args []string) (string, error) {
@@ -172,7 +180,10 @@ func (r *ciRun) run(ctx context.Context, args []string) (string, error) {
 	}
 	defer rt.cleanup()
 
-	cpMgr, _ := newCheckpointManager()
+	var cpMgr *checkpoint.Manager
+	if !r.opts.isolated {
+		cpMgr, _ = newCheckpointManager()
+	}
 	emitter := newCheckpointEmitter(r.event, rt.full, cpMgr)
 	defer emitter.finish()
 	a := rt.newAgent()
@@ -240,6 +251,9 @@ func (r *ciRun) mayWrite() bool { return r.opts.write || r.opts.allowExec }
 // allowed returns the tools this run may use. Nothing is let in because of
 // what it claims to be: beyond reading, only the named tools are.
 func (r *ciRun) allowed(full *tools.Registry) *tools.Registry {
+	if r.opts.isolated {
+		full = full.Without("remember")
+	}
 	if r.opts.allowExec {
 		return full
 	}

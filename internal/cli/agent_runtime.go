@@ -303,8 +303,19 @@ func (rt *agentRuntime) notes(task string) string {
 }
 
 // memoryRoot is the folder a project's notes belong to: the top of the git
-// repository around dir, or dir itself outside of one.
+// repository around dir, or dir itself outside of one. All worktrees of a
+// repository share the notes of its main one.
 func memoryRoot(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	common := filepath.FromSlash(strings.TrimSpace(string(out)))
+	if err == nil && filepath.Base(common) == ".git" {
+		return filepath.Dir(common)
+	}
+	return repoTop(ctx, dir)
+}
+
+// repoTop is the top of the checkout around dir, or dir itself outside of one.
+func repoTop(ctx context.Context, dir string) string {
 	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
 	if top := strings.TrimSpace(string(out)); err == nil && top != "" {
 		return filepath.FromSlash(top)
