@@ -459,6 +459,22 @@ func TestRunCmdWithConfirmation(t *testing.T) {
 	}
 }
 
+func TestRunCmdShowsControlCharacters(t *testing.T) {
+	server := setupMockServer(`{"choices": [{"message": {"role": "assistant", "content": "rm notes.txt # \u001b[2K\recho hi"}}]}`)
+	defer server.Close()
+	setupTestConfig(server.URL)
+	dryRun = true
+	defer func() { dryRun = false }()
+	out := captureStdout(t, func() {
+		if err := runCmd(&cobra.Command{}, []string{"say hi"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(out, `rm notes.txt # \x1b[2K\recho hi`) {
+		t.Errorf("shown as %q", out)
+	}
+}
+
 func TestExecuteCommand(t *testing.T) {
 	setupTestConfig("http://unused")
 	cfg.Shell = "/bin/sh"
@@ -1856,7 +1872,7 @@ func TestExecuteQuickCmdWithComplexCommand(t *testing.T) {
 func TestConfigInitCreatesFile(t *testing.T) {
 	// Test that lt config init writes all expected keys
 	tmpDir := t.TempDir()
-	
+
 	// Override config path functions to use tmpDir
 	oldUserConfigDir := config.ConfigUserConfigDirFunc
 	oldUserHomeDir := config.ConfigUserHomeDirFunc
