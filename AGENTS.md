@@ -23,6 +23,16 @@ go test ./... -cover # Coverage report
 - **`internal/checkpoint/`** - Undo: git shadow refs inside repositories, sidecar copies outside. Never touches branch, HEAD or index.
 - **`internal/hooks/`** - User commands before/after tool calls. Read only from the user's config folder, never from a project.
 - **`internal/plans/`** - Saved plans (`lt agent --plan`), in the user's config folder.
+- **`internal/models/`** - Registry of declared models (`models:`/`gpus:`), probing, stored profiles.
+- **`internal/swarm/`** - `Scheduler` (who may use a GPU now), `RunAll`, `Judge`.
+- **`internal/worktree/`** - The only code that creates or removes lt's git worktrees. Never remove one any other way: it unlinks junctions first, so that git cannot empty their targets.
+- **`internal/jobs/`** - Records of `lt bg` jobs, process identity (a pid alone is not one), detaching and killing.
+- **`internal/memory/`** - Notes per project, keyed by the main worktree of its repository.
+- **`internal/offline/`** - `lt pack`. Knows both layouts of Ollama's model folder.
+- **`internal/doctor/`, `internal/hardware/`, `internal/wsl/`** - Checks, hardware detection and starter models, WSL state.
+- **`internal/githooks/`, `internal/rituals/`** - lt's block in git hooks; stored recurring prompts.
+- **`internal/acp/`** - Agent Client Protocol server; `cli/acp.go` connects it to the agent.
+- **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
 - **`internal/bench/`** - Reliability scenarios (`lt bench run`, only with `-tags bench`).
@@ -76,7 +86,10 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 ### Context, plan mode and failures
 
 - **Compaction** (`agent/compact.go`): before a request that would not fit, old tool results are shortened first, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
-- **Repo map**: `withRepoMap` puts it at the head of the first *user* message, between markers. It is rebuilt in place on resume and stays byte-identical when the repository did not change, to keep the server's prompt cache. Show messages to people through `visibleText`.
+- **Repo map and notes**: `withProjectContext` puts them at the head of the first *user* message, between markers. They are rebuilt in place on resume and stay byte-identical when nothing changed, to keep the server's prompt cache. Show messages to people through `visibleText`.
+- **Folders**: a runtime works in `agentRuntime.dir`, not in the process's folder (`newAgentRuntimeIn`): tools, hooks, `AGENTS.md` and commands follow it. An editor session or a swarm has several at once.
+- **Cancelling**: pass the context on (`CompletionOptions.Context`, `shellrun.RunCaptureIn`). A turn that ends early still answers its open tool calls, or the next request is refused.
+- **Unattended runs** (`lt ci`, `lt bg`, git hooks) get their tools from `ciRun.allowed`, an allow list by name. New tools stay out unless they only read.
 - **Plan mode** swaps the agent to `Registry.ReadOnly()`. The checkpoint emitter always gets the full registry, so it also sees writes by subagents.
 - **Failures** are `agent.FailureError` with a code; `cmd/lt/main.go` maps them to exit codes 3-6.
 - **Shell**: `shellrun.ResolveShell` picks one that exists; use `shellrun.Describe` in any prompt that asks a model for a command.
@@ -101,6 +114,8 @@ Many functions use injectable dependencies for testing:
 - New packages follow the same seam: package-level `var xFunc = realImpl` for FS/network (e.g. `roles.configDirFunc`, `rag.readFileFunc`, `mcp.readFileFunc`, `referenceFetchFunc`). Tests use `t.TempDir()` + `httptest` + the MCP SDK's `NewInMemoryTransports`.
 
 ## Testing
+
+**A test must never start its own test binary** (no `os.Args[0]`, no `os.Executable()`): one unguarded copy starts all tests again, without end. Put the function that starts a program behind a variable and replace it.
 
 Coverage targets:
 - `internal/client`: >90% (currently 93.9%)

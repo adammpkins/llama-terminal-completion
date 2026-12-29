@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `lt setup` takes a new computer to a working model: it finds servers, helps install Ollama, picks a model that fits the hardware and saves the config. A first request that finds no server points there.
+- `lt doctor` checks the config, the server, the model, tool calls, the context window and git.
+- Several models: declare `models:` and `gpus:` in the config. Subagents can be pinned to one of them, models that do not fit on a card together wait for each other, `lt models probe` measures them and `lt stats` counts them apart.
+- `lt swarm` gives one task to several models and a judge picks the best answer. With `--edit` (experimental) each model changes files in a git worktree of its own.
+- Project memory: the agent keeps notes between sessions, `lt memory` manages them (`memory: false` turns them off).
+- `lt ci` runs the agent without questions, read-only unless told otherwise; `lt git-hook` calls lt from git hooks.
+- `lt pack` carries lt and an Ollama model to a computer without a network.
+- Experimental: `lt bg` (background jobs in their own worktree), `lt listen` (speech, transcribed locally), `lt acp` (the agent inside an editor).
+
+### Changed
+
+- Stopping a run stops its request to the server too.
+- The warning after a run without tool calls says what it means and where to check.
+
 ## [2.1.0] - 2026-12-29
 
 ### Added

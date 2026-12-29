@@ -155,7 +155,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	// Carrying a plan out without tools is as wrong as any other task without
 	// them; only planning may need none.
 	if toolCalls == 0 {
-		printWarning("\n⚠️  The model did not call any tools. If your endpoint doesn't support function calling, the agent cannot act (and may describe actions it didn't take). Use a tool-capable model/endpoint.")
+		printWarning("\n⚠️  The model did not call any tools: it answered from what it was given. If it says that it changed or checked something, it did not. `lt doctor` tests whether your model and server support tools.")
 	} else if strings.TrimSpace(result) == "" {
 		printSuccess("\n✓ Done")
 	}
