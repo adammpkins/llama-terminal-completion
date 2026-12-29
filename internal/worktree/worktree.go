@@ -8,12 +8,14 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 )
 
 // namePattern is the only accepted worktree name: it is also used as a
@@ -37,12 +39,24 @@ type Tree struct {
 	Repo   string // repository the tree belongs to
 }
 
+// readsFiles are the git commands that read or write the files of a working
+// tree, and would run the filters the repository configures.
+var readsFiles = map[string]bool{"add": true, "commit": true, "status": true, "worktree": true}
+
 // gitRun runs git in dir with explicit arguments (no shell) and returns its
-// stdout. On non-zero exit the error carries git's stderr. Tests replace it.
+// stdout. On non-zero exit the error carries git's stderr. No program that
+// the repository's configuration names is run. Tests replace it.
 var gitRun = func(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = dir
-	cmd.Env = gitEnv()
+	full := args
+	if slices.ContainsFunc(args, func(a string) bool { return readsFiles[a] }) {
+		filters, err := gitsafe.FilterArgs(ctx, dir)
+		if err != nil {
+			return "", fmt.Errorf("read the git filters: %w", err)
+		}
+		full = append(filters, args...)
+	}
+	cmd := gitsafe.Command(ctx, dir, full...)
+	cmd.Env = append(gitEnv(), "GIT_NO_LAZY_FETCH=1")
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -273,7 +287,7 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	if _, err := gitOut(ctx, t.Dir, "add", "-A"); err != nil {
 		return "", false, err
 	}
-	status, err := gitOut(ctx, t.Dir, "status", "--porcelain")
+	status, err := gitOut(ctx, t.Dir, "status", "--porcelain", "--ignore-submodules=dirty")
 	if err != nil {
 		return "", false, err
 	}
@@ -291,8 +305,6 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	args := []string{
 		"-c", "user.name=" + name,
 		"-c", "user.email=" + email,
-		// --no-verify leaves post-commit hooks on, and one of them may start lt.
-		"-c", "core.hooksPath=/dev/null",
 		"commit", "--no-verify", "--no-gpg-sign", "-m", message,
 	}
 	if _, err := gitRun(ctx, t.Dir, args...); err != nil {
@@ -382,6 +394,10 @@ func (t *Tree) Remove(ctx context.Context, deleteBranch bool) error {
 	} else if !st.IsDir() {
 		return fmt.Errorf("%s is a link, not a folder", t.Dir)
 	}
+	// The registration may be out of date: the folder can be another one by now.
+	if err := t.checkLink(ctx); err != nil {
+		return err
+	}
 	if err := removeLinks(t.Dir); err != nil {
 		return err
 	}
@@ -423,7 +439,7 @@ func List(ctx context.Context, repo string) ([]Tree, error) {
 // Dirty reports whether repo's working tree has uncommitted changes,
 // staged or not, including untracked files.
 func Dirty(ctx context.Context, repo string) (bool, error) {
-	out, err := gitOut(ctx, repo, "status", "--porcelain")
+	out, err := gitOut(ctx, repo, "status", "--porcelain", "--ignore-submodules=dirty")
 	if err != nil {
 		return false, err
 	}
@@ -432,7 +448,8 @@ func Dirty(ctx context.Context, repo string) (bool, error) {
 
 // checkLink makes sure that the tree still belongs to its repository. Its .git
 // is a plain file an agent can write; one that points into the tree would
-// make git run what a configuration of the agent's own says.
+// make git run what a configuration of the agent's own says, and one that
+// points to another worktree would commit onto that one's branch.
 func (t *Tree) checkLink(ctx context.Context) error {
 	common, err := gitOut(ctx, t.Repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -453,6 +470,14 @@ func (t *Tree) checkLink(ctx context.Context) error {
 	}
 	target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
 	if !ok || !samePath(filepath.Dir(target), filepath.Join(common, "worktrees")) {
+		return changed
+	}
+	// Git keeps the way back to the tree in a place the agent cannot write.
+	back, err := os.ReadFile(filepath.Join(target, "gitdir"))
+	if err != nil {
+		return changed
+	}
+	if own := strings.TrimSpace(string(back)); !samePath(own, link) {
 		return changed
 	}
 	return nil

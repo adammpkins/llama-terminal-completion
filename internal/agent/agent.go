@@ -690,9 +690,9 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 		}
 	}
 
-	var partial toolFunc
+	run, decision := toolFunc(tool.Execute), "executed"
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
-		ok, part, err := a.approve(tool, args)
+		ok, reviewed, partial, err := a.approve(tool, args)
 		if err != nil {
 			entry.Decision = "error"
 			entry.Error = err.Error()
@@ -706,15 +706,14 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
 			return "The user declined this call. Do not get the same effect another way. Continue with what does not need it, or stop and ask the user what they want.", false
 		}
-		partial = part
+		if reviewed != nil {
+			run = reviewed
+		}
+		if partial {
+			decision = "partial"
+		}
 	}
 
-	run := tool.Execute
-	decision := "executed"
-	if partial != nil {
-		run = partial
-		decision = "partial"
-	}
 	out, err := run(ctx, args)
 	toolOut := out // preserve the tool's own output for the event and audit
 
@@ -753,16 +752,17 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 // toolFunc is the signature of tools.Tool.Execute.
 type toolFunc func(ctx context.Context, args json.RawMessage) (string, error)
 
-// approve asks the user about one call. When they accept only some hunks of a
-// file change, the returned function writes those and must run instead of the
-// tool.
-func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (bool, toolFunc, error) {
+// approve asks the user about one call. A file change that they reviewed comes
+// with a function that must run instead of the tool: it writes only what they
+// accepted, and nothing when the file changed meanwhile. partial tells that
+// they refused some of it.
+func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (ok bool, run toolFunc, partial bool, err error) {
 	name := tool.Name()
 	detail := confirmDetail(name, args)
-	planner, ok := tool.(tools.Planner)
-	if a.Review == nil || !ok {
+	planner, plans := tool.(tools.Planner)
+	if a.Review == nil || !plans {
 		ok, err := a.Confirm(name, detail)
-		return ok, nil, err
+		return ok, nil, false, err
 	}
 	change, err := planner.Plan(args)
 	var hs []hunks.Hunk
@@ -772,11 +772,11 @@ func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (bool, toolFunc, 
 	if len(hs) == 0 {
 		// Nothing to choose from; the tool reports what is wrong, if anything.
 		ok, err := a.Confirm(name, detail)
-		return ok, nil, err
+		return ok, nil, false, err
 	}
 	accept, err := a.Review(name, detail, hs)
 	if err != nil {
-		return false, nil, err
+		return false, nil, false, err
 	}
 	var refused []hunks.Hunk
 	for i, h := range hs {
@@ -786,13 +786,18 @@ func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (bool, toolFunc, 
 	}
 	switch len(refused) {
 	case 0:
-		return true, nil, nil
+		return true, func(ctx context.Context, args json.RawMessage) (string, error) {
+			if err := change.Check(); err != nil {
+				return "", err
+			}
+			return tool.Execute(ctx, args)
+		}, false, nil
 	case len(hs):
-		return false, nil, nil
+		return false, nil, false, nil
 	}
 	text, err := hunks.Apply(change.Old, change.New, hs, accept)
 	if err != nil {
-		return false, nil, err
+		return false, nil, false, err
 	}
 	return true, func(context.Context, json.RawMessage) (string, error) {
 		if err := change.Write(text); err != nil {
@@ -804,7 +809,7 @@ func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (bool, toolFunc, 
 		}
 		return fmt.Sprintf("The user accepted only part of this change: %d of %d hunks were written to %s. Read the file again before editing it further, and do not make the refused changes another way. Refused hunks:\n%s",
 			len(hs)-len(refused), len(hs), change.Path, diff), nil
-	}, nil
+	}, true, nil
 }
 
 // maxRefusedDiff limits the refused hunks the model is shown, in bytes.

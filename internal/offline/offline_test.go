@@ -1,6 +1,7 @@
 package offline
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -176,5 +177,21 @@ func TestInstallRefusesAChangedPack(t *testing.T) {
 		if got := tree(t, to); len(got) != 0 {
 			t.Errorf("%s: wrote %v", name, got)
 		}
+	}
+}
+
+func TestCopyFileKeepsTheOldFileWhenTheSumIsWrong(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "out", "to")
+	write(t, from, "changed")
+	write(t, to, "good")
+	if _, err := copyFile(context.Background(), from, to, 0o644, "0000"); err == nil {
+		t.Error("no error")
+	}
+	if data, err := os.ReadFile(to); err != nil || string(data) != "good" {
+		t.Errorf("file = %q, %v", data, err)
+	}
+	if left, _ := os.ReadDir(filepath.Dir(to)); len(left) != 1 {
+		t.Errorf("left behind: %v", left)
 	}
 }

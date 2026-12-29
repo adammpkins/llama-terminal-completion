@@ -652,3 +652,50 @@ func TestCommitRefusesAnotherRepository(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestAWorktreeCannotPoseAsAnother(t *testing.T) {
+	r := newRepo(t, true)
+	mine, err := Create(r.ctx, r.repo, r.parent, "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Create(r.ctx, r.repo, r.parent, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.ReadFile(filepath.Join(other.Dir, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(mine.Dir, ".git"), string(link))
+	writeFile(t, filepath.Join(mine.Dir, "new.txt"), "x")
+	if _, _, err := mine.Commit(r.ctx, "work"); err == nil || !strings.Contains(err.Error(), "refusing") {
+		t.Errorf("Commit: %v", err)
+	}
+	if err := mine.Remove(r.ctx, true); err == nil {
+		t.Error("removed a folder that is not the worktree any more")
+	}
+	if _, err := os.Stat(filepath.Join(mine.Dir, "new.txt")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCommitRunsNoFiltersOfTheRepository(t *testing.T) {
+	r := newRepo(t, true)
+	trace := filepath.ToSlash(filepath.Join(t.TempDir(), "ran"))
+	r.run(t, r.repo, "config", "filter.x.clean", "echo clean >> '"+trace+"'; cat")
+	r.run(t, r.repo, "config", "filter.x.smudge", "echo smudge >> '"+trace+"'; cat")
+	r.run(t, r.repo, "config", "core.fsmonitor", "echo fsmonitor >> '"+trace+"'; false")
+	tree, err := Create(r.ctx, r.repo, r.parent, "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(tree.Dir, ".gitattributes"), "* filter=x\n")
+	writeFile(t, filepath.Join(tree.Dir, "new.txt"), "x")
+	if _, changed, err := tree.Commit(r.ctx, "work"); err != nil || !changed {
+		t.Fatalf("changed = %v, err = %v", changed, err)
+	}
+	if ran, err := os.ReadFile(trace); err == nil {
+		t.Errorf("programs of the repository ran:\n%s", ran)
+	}
+}

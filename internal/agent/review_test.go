@@ -98,11 +98,13 @@ func TestReviewAllOrNothing(t *testing.T) {
 }
 
 func TestReviewRefusesWhenTheFileChangedMeanwhile(t *testing.T) {
-	file, entry, _, history := reviewRun(t, func(path string, _ []hunks.Hunk) ([]bool, error) {
-		return []bool{true, false}, os.WriteFile(path, []byte("mine\n"), 0o644)
-	})
-	if file != "mine\n" || entry.Decision != "error" || !strings.Contains(history, "nothing was written") {
-		t.Errorf("file %q, decision %q, history %q", file, entry.Decision, history)
+	for _, accept := range [][]bool{{true, false}, {true, true}} {
+		file, entry, _, history := reviewRun(t, func(path string, _ []hunks.Hunk) ([]bool, error) {
+			return accept, os.WriteFile(path, []byte("mine\n"), 0o644)
+		})
+		if file != "mine\n" || entry.Decision != "error" || !strings.Contains(history, "nothing was written") {
+			t.Errorf("%v: file %q, decision %q, history %q", accept, file, entry.Decision, history)
+		}
 	}
 }
 

@@ -199,6 +199,7 @@ func (m *agentChatModel) askApproval(action, detail string) {
 	m.awaitConfirm = true
 	m.confirmAction = action
 	m.confirmDanger = action == "run_command" && shellrun.IsDangerous(detail)
+	detail = shellrun.Visible(detail)
 	m.confirmDetail = detail
 	if lipgloss.Height(m.wrap(detail)) > m.height/3 {
 		// Too tall for the box below: everything that is being approved

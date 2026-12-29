@@ -104,8 +104,8 @@ func shellArgs(path, command string) []string {
 func shellCommand(ctx context.Context, command, shell string) *exec.Cmd {
 	path := ResolveShell(shell)
 	cmd := exec.CommandContext(ctx, path, shellArgs(path, command)...)
-	// A cancelled shell can leave a child holding the output pipe open; do not
-	// wait for that forever.
+	// A child that got away can hold the output pipe open; do not wait for
+	// that forever.
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
 }

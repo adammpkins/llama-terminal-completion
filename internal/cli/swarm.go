@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 	"github.com/adammpkins/llama-terminal-completion/internal/hooks"
 	"github.com/adammpkins/llama-terminal-completion/internal/models"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
@@ -387,7 +387,7 @@ func (r *swarmRun) judge(ctx context.Context, t models.Target) (swarm.Verdict, e
 func (r *swarmRun) apply(ctx context.Context, winner *swarmEntry) (bool, error) {
 	winner.keep = true
 	if !r.opts.json {
-		_, _ = fmt.Fprintln(r.out, strings.TrimSpace(winner.text))
+		_, _ = fmt.Fprintln(r.out, shellrun.Visible(strings.TrimSpace(winner.text)))
 	}
 	if !r.opts.yes {
 		if r.opts.json || stdinStatFunc() {
@@ -402,11 +402,15 @@ func (r *swarmRun) apply(ctx context.Context, winner *swarmEntry) (bool, error) 
 		return false, fmt.Errorf("taking a checkpoint: %w", err)
 	}
 	_ = mgr.Prune(checkpoint.MaxRetention)
-	cmd := exec.CommandContext(ctx, "git", "apply", "--3way")
-	cmd.Dir = r.dir
+	filters, err := gitsafe.FilterArgs(ctx, r.dir)
+	if err != nil {
+		return false, fmt.Errorf("read the git filters: %w", err)
+	}
+	// Not --3way: that one leaves conflict markers behind when it fails.
+	cmd := gitsafe.Command(ctx, r.dir, append(filters, "apply")...)
 	cmd.Stdin = strings.NewReader(winner.text)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("applying the changes: %w\n%s", err, strings.TrimSpace(string(out)))
+		return false, fmt.Errorf("the changes no longer fit your folder, which is as it was; they are kept on the branch %s: %w\n%s", winner.tree.Branch, err, strings.TrimSpace(string(out)))
 	}
 	winner.keep = false
 	return true, nil

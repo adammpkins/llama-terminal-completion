@@ -11,7 +11,6 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 )
 
 var (
@@ -20,18 +19,13 @@ var (
 )
 
 // renderHunk shows one hunk for a decision. Control characters in the text are
-// removed, so a file cannot disguise what is being approved.
+// shown as codes, so a file cannot disguise what is being approved.
 func renderHunk(h hunks.Hunk, n, total int) string {
 	var b strings.Builder
 	b.WriteString(toolLineStyle.Render(fmt.Sprintf("Change %d of %d  %s", n, total, h.Header())))
 	var added, removed []string
 	for _, l := range h.Lines {
-		text := strings.Map(func(r rune) rune {
-			if r < ' ' || r == 0x7f {
-				return -1
-			}
-			return r
-		}, ansi.Strip(strings.ReplaceAll(l.Text, "\t", "    ")))
+		text := shellrun.Visible(strings.ReplaceAll(strings.TrimSuffix(l.Text, "\r"), "\t", "    "))
 		b.WriteString("\n")
 		switch l.Op {
 		case '+':
@@ -106,7 +100,7 @@ func plainApproval(in *bufio.Reader, out io.Writer) (agent.ConfirmFunc, agent.Re
 		_, _ = fmt.Fprintln(out)
 		printInfo(fmt.Sprintf("%s\n", action))
 		if detail != "" {
-			_, _ = fmt.Fprintln(out, detail)
+			_, _ = fmt.Fprintln(out, shellrun.Visible(detail))
 		}
 		if action == "run_command" && shellrun.IsDangerous(detail) {
 			printWarning("⚠️  This command may be dangerous!")
