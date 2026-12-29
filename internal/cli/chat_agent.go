@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -43,82 +44,191 @@ func buildAgentRuntime() (*tools.Workspace, *tools.Registry, func(), error) {
 // conversation context across turns via agent.RunTurn. Tool confirmations are
 // read from the same reader as the prompt to avoid double-buffering stdin.
 func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
-	_, registry, cleanup, err := buildAgentRuntime()
+	ctx := context.Background()
+	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	defer rt.cleanup()
 
-	apiClient := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	// Checkpoint manager so each mutating turn is snapshotted.
+	cpMgr, _ := newCheckpointManager()
 
-	sys := agent.DefaultSystemPrompt
-	if s := activeRoleSystem(); s != "" {
-		sys = s
+	// The printer renders the event stream; every turn gets a fresh
+	// checkpoint emitter wrapped around this same printer, so wrappers never
+	// pile up across turns.
+	printer := plainAgentPrinter(output)
+
+	a := rt.newAgent()
+	a.Emit = printer
+	a.Confirm = replConfirm(reader, output)
+	a.Audit = auditLogger()
+
+	base := agentSystemPrompt(rt.full)
+
+	// The first message of a run, or after /clear, carries the repository map.
+	messages := []client.ChatMessage{{Role: "system", Content: base}}
+	mapReady := false
+
+	// Resume from a named session if --session was given.
+	if sessionName != "" {
+		sess, lerr := loadSessionFull(sessionName)
+		if lerr != nil {
+			return lerr
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				_, _ = fmt.Fprintln(output, notice)
+				_, _ = fmt.Fprintln(output)
+			}
+			if len(sess.Messages) > 0 {
+				messages = ensureSystemMessage(base, sess.Messages)
+			}
+		}
+		// Persist the session when the loop exits.
+		defer func() {
+			if serr := saveSession(sessionName, cfg.Model, messages); serr != nil {
+				_, _ = fmt.Fprintf(output, "Could not save session: %v\n", serr)
+			}
+		}()
 	}
 
-	a := &agent.Agent{
-		Client:        apiClient,
-		Registry:      registry,
-		MaxIterations: agentMaxIter,
-		MaxTokens:     cfg.MaxTokens,
-		Temperature:   cfg.Temperature,
-		Emit:          plainAgentPrinter(output),
-		Confirm:       replConfirm(reader, output),
-		Audit:         auditLogger(),
-		Stream:        cfg.Stream,
-	}
-
-	messages := []client.ChatMessage{{Role: "system", Content: sys}}
+	planMode, havePlan := false, false
 
 	_, _ = fmt.Fprintln(output)
-	_, _ = fmt.Fprintln(output, "╭─────────────────────────────────────────╮")
-	_, _ = fmt.Fprintln(output, "│      LlamaTerm Agentic Chat (tools)     │")
-	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools      │")
-	_, _ = fmt.Fprintln(output, "╰─────────────────────────────────────────╯")
-	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n\n", cfg.Model, len(registry.List()))
+	_, _ = fmt.Fprintln(output, "╭────────────────────────────────────────────────────╮")
+	_, _ = fmt.Fprintln(output, "│           LlamaTerm Agentic Chat (tools)           │")
+	_, _ = fmt.Fprintln(output, "│   'exit' to quit · /clear · /tools · /undo · /plan │")
+	_, _ = fmt.Fprintln(output, "╰────────────────────────────────────────────────────╯")
+	_, _ = fmt.Fprintf(output, "  Model: %s    Tools: %d\n", cfg.Model, len(rt.full.List()))
+	if sessionName != "" {
+		_, _ = fmt.Fprintf(output, "  Session: %s\n", sessionName)
+	}
+	_, _ = fmt.Fprintln(output)
+	_, _ = fmt.Fprintln(output)
 
 	for {
-		_, _ = fmt.Fprint(output, "You: ")
+		prompt := "You: "
+		if planMode {
+			prompt = "You (plan): "
+		}
+		_, _ = fmt.Fprint(output, prompt)
 		input, err := reader.ReadString('\n')
 		if err != nil {
 			return nil // EOF
 		}
 		input = strings.TrimSpace(input)
-		switch input {
-		case "":
-			continue
-		case "exit", "quit", "q":
+
+		send := true
+		switch {
+		case input == "":
+			send = false
+		case input == "exit" || input == "quit" || input == "q":
 			_, _ = fmt.Fprintln(output, "\nGoodbye! 👋")
 			return nil
-		case "/clear":
-			messages = messages[:1]
+		case input == "/clear":
+			messages = []client.ChatMessage{{Role: "system", Content: base}}
+			havePlan = false
+			mapReady = false
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
-			continue
-		case "/tools":
-			for _, t := range registry.List() {
+			send = false
+		case input == "/tools":
+			for _, t := range a.Registry.List() {
 				_, _ = fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
 			}
-			continue
-		case "/help":
-			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /help")
+			send = false
+		case input == "/undo":
+			printUndoList(output, cpMgr)
+			send = false
+		case input == "/help":
+			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /undo · /plan · /help")
+			send = false
+		case input == "/plan" || strings.HasPrefix(input, "/plan "):
+			rest := strings.TrimSpace(strings.TrimPrefix(input, "/plan"))
+			switch rest {
+			case "":
+				planMode = true
+				rt.setPlanMode(a, true)
+				_, _ = fmt.Fprintln(output, "Plan mode on: read-only tools until /plan off or /plan run.")
+				send = false
+			case "off":
+				planMode = false
+				rt.setPlanMode(a, false)
+				_, _ = fmt.Fprintln(output, "Plan mode off.")
+				send = false
+			case "run":
+				if !havePlan {
+					_, _ = fmt.Fprintln(output, "No plan yet. Turn plan mode on with /plan and describe the task.")
+					send = false
+					break
+				}
+				// End plan mode and carry the plan out.
+				planMode = false
+				rt.setPlanMode(a, false)
+				input = planRunPrompt
+			default:
+				_, _ = fmt.Fprintln(output, "Usage: /plan · /plan off · /plan run")
+				send = false
+			}
+		}
+		if !send {
 			continue
 		}
 
+		rawInput := input
 		// Inline @file/@url references like the other commands.
 		if expanded, eerr := expandReferences(input); eerr == nil {
 			input = expanded
 		}
 
-		messages = append(messages, client.ChatMessage{Role: "user", Content: input})
+		sent := input
+		if planMode {
+			sent = planModePrompt + "\n" + input
+		}
+
+		// A fresh checkpoint emitter per turn, around the same printer. It
+		// takes the snapshot lazily, just before the first mutating tool of
+		// the turn. The FULL registry: subagent writes must be seen too.
+		tr := newCheckpointEmitter(printer, rt.full, cpMgr)
+		a.Emit = tr.emit
+
+		messages = append(messages, client.ChatMessage{Role: "user", Content: sent})
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
-		updated, _, rerr := a.RunTurn(context.Background(), messages)
+		history := messages
+		if !mapReady {
+			history = rt.withRepoMap(ctx, messages)
+		}
+		updated, out, rerr := a.RunTurn(ctx, history)
+		tr.finish()
 		if rerr != nil {
-			_, _ = fmt.Fprintf(output, "\nError: %v\n\n", rerr)
+			// Structured agent failures are rendered in-band by the printer
+			// (code banner); anything else is a plain error.
+			var fe *agent.FailureError
+			if !errors.As(rerr, &fe) {
+				_, _ = fmt.Fprintf(output, "\nError: %v\n", rerr)
+			}
+			// A retries-exhausted fallback produced a real answer: keep it in
+			// history rather than dropping the turn.
+			if fe != nil && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(out) != "" {
+				messages = updated
+				mapReady = true
+				_, _ = fmt.Fprintln(output)
+				continue
+			}
 			// Drop the failed user turn so history stays consistent.
 			messages = messages[:len(messages)-1]
+			_, _ = fmt.Fprintln(output)
 			continue
 		}
 		messages = updated
+		mapReady = true
+		if planMode {
+			var notice string
+			notice, havePlan = planTurnNotice(rawInput, out)
+			_, _ = fmt.Fprintln(output, notice)
+		} else if rawInput == planRunPrompt {
+			havePlan = false // carried out; a failed run can be repeated
+		}
 		_, _ = fmt.Fprintln(output) // blank line between turns (EventDone already added one)
 	}
 }
@@ -139,22 +249,50 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 				produced = true
 			}
 			_, _ = fmt.Fprint(w, e.Token)
+		case agent.EventCompacted:
+			_, _ = fmt.Fprintf(w, "\033[2m↻ context compacted: about %s → %s tokens\033[0m\n", formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))
 		case agent.EventToolRequested:
 			produced = true
-			_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+			if e.Agent != "" {
+				// Subagent calls are indented under the main agent's line.
+				_, _ = fmt.Fprintf(w, "\033[96m  ↳ %s %s\033[0m\n", e.Tool, e.Args)
+			} else {
+				_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+			}
 		case agent.EventToolResult:
 			if e.Declined {
 				_, _ = fmt.Fprint(w, "  (declined by user)\n")
+			} else if e.Err != nil {
+				// A hook blocked the call; show its reason next to the line.
+				if msg := e.Err.Error(); isHookBlock(msg) {
+					_, _ = fmt.Fprintf(w, "  (%s)\n", msg)
+				}
 			}
 		case agent.EventError:
-			_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
+			if e.Code != "" {
+				_, _ = fmt.Fprintf(w, "\nError [%s]: %v\n", e.Code, e.Err)
+			} else {
+				_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
+			}
 		case agent.EventDone:
-			if !produced {
+			if e.Code != "" {
+				_, _ = fmt.Fprintf(w, "\n⚠ finished with failure [%s]\n", e.Code)
+			} else if !produced {
 				_, _ = fmt.Fprint(w, "(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)\n")
 			}
 			_, _ = fmt.Fprintln(w)
+			// Display per‑task metering if available.
+			if e.Usage.TotalTokens > 0 || e.DurationMs > 0 {
+				_, _ = fmt.Fprintf(w, "Tokens: prompt %d, completion %d, total %d | Time: %.2fs | Cost: $%.2f\n", e.Usage.PromptTokens, e.Usage.CompletionTokens, e.Usage.TotalTokens, float64(e.DurationMs)/1000.0, e.Cost)
+			}
 		}
 	}
+}
+
+// isHookBlock reports whether a tool error is a hook refusing the call. Other
+// tool errors are for the model, which can react to them.
+func isHookBlock(msg string) bool {
+	return strings.HasPrefix(msg, "blocked by hook") || strings.HasPrefix(msg, "hook ")
 }
 
 // replConfirm returns a ConfirmFunc that reads y/n from the REPL's reader so it

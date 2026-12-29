@@ -46,6 +46,9 @@ Examples:
   lt chat`,
 	Version: Version,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		// From here on an error is about the run, not the command line: the
+		// help text would only bury it.
+		cmd.SilenceUsage = true
 		var err error
 		cfg, err = config.Load()
 		if err != nil {

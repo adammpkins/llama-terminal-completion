@@ -17,8 +17,16 @@ go test ./... -cover # Coverage report
 - **`internal/client/`** - OpenAI-compatible API client (chat, tools, embeddings, structured output)
 - **`internal/config/`** - Viper-based configuration
 - **`internal/shellrun/`** - Shared command execution, dangerous-command detection, confirmation (used by `cmd` and the agent's `run_command` tool — single-sourced to avoid an import cycle)
-- **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, write_file, edit_file, list_dir, run_command, web_fetch). MCP tools implement the same interface and register here.
+- **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, list_dir, grep, glob, todo_write, write_file, edit_file, run_command, web_fetch, web_search). MCP tools implement the same interface and register here.
 - **`internal/agent/`** - Bounded, confirmation-gated tool-use loop (`lt agent`). Non-streamed; `Risk() >= RiskWrite` tools require confirmation.
+- **`internal/instructions/`** - Loads the nearest `AGENTS.md` (walk-up from cwd, 32KB cap) and idempotently appends it to the agent system prompt (`AppendToSystemPrompt`).
+- **`internal/checkpoint/`** - Undo: git shadow refs inside repositories, sidecar copies in the user's config folder outside. Never touches branch, HEAD or index.
+- **`internal/gitsafe/`** - Runs git without the programs a hostile `.git/config` names. Every git call goes through `gitsafe.Command`; commands that read or write file contents (even `write-tree`) also need `FilterArgs`.
+- **`internal/hooks/`** - User commands before/after tool calls. Read only from the user's config folder, never from a project.
+- **`internal/plans/`** - Saved plans (`lt agent --plan`), in the user's config folder.
+- **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
+- **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
+- **`internal/bench/`** - Reliability scenarios (`lt bench run`, only with `-tags bench`).
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `~/.config/lt/roles/*.yaml`.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
@@ -58,18 +66,27 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 
 ### Evented agent core + frontends
 
-The agent **never writes to stdout**. `Agent.Emit func(Event)` emits structured `agent.Event`s (`EventStarted/Token/ToolRequested/ToolResult/Error/Done`); `Agent.Confirm` is a **blocking** callback. This lets one engine back multiple frontends:
+The agent **never writes to stdout**. `Agent.Emit func(Event)` emits structured `agent.Event`s (`EventStarted/Token/ToolRequested/ToolResult/Error/Done`); `Agent.Confirm` is a **blocking** callback. This lets one engine back multiple frontends. Tool events carry both `Args` (a display summary, truncated to 120 chars) and `RawArgs` (the full JSON arguments) — frontends that need to parse arguments (e.g. the TUI's todo strip) use `RawArgs`.
 
 - **Plain REPL** (`chat_agent.go`, `plainAgentPrinter`): renders events to a writer; `Confirm` reads the REPL's stdin reader.
 - **Bubble Tea TUI** (`chat_agent_tui.go`): runs the agent in a worker goroutine; `Emit` sends events to the program over a buffered `events chan tea.Msg`; `Confirm` sends an `agentConfirmMsg` and blocks on `<-decision`. A confirmation blocks the **worker**, not the UI — the event loop stays live and a confirm modal answers the channel. Exactly one `waitForAgentMsg` command is outstanding at a time (single channel reader).
 - **One-shot `agent`** command uses the same core with `plainAgentPrinter`.
 
-All three build their workspace/registry via `buildAgentRuntime()`. `lt chat --agent` routes to the TUI in a real terminal, the REPL otherwise (non-TTY/tests). When adding a frontend, consume `agent.Event` — do not make the core print.
+All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtime.go`): tools, hooks, context window, token limits, subagents and the read-only registry of plan mode are wired only there. `lt chat --agent` routes to the TUI in a real terminal, the REPL otherwise (non-TTY/tests). When adding a frontend, consume `agent.Event` — do not make the core print.
+
+### Context, plan mode and failures
+
+- **Compaction** (`agent/compact.go`): before a request that would not fit, old tool results are shortened first, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
+- **Repo map**: `withRepoMap` puts it at the head of the first *user* message, between markers. It is rebuilt in place on resume and stays byte-identical when the repository did not change, to keep the server's prompt cache. Show messages to people through `visibleText`.
+- **Plan mode** swaps the agent to `Registry.ReadOnly()`. The checkpoint emitter always gets the full registry, so it also sees writes by subagents.
+- **Failures** are `agent.FailureError` with a code; `cmd/lt/main.go` maps them to exit codes 3-6.
+- **Shell**: `shellrun.ResolveShell` picks one that exists; use `shellrun.Describe` in any prompt that asks a model for a command.
+- **TUI layout**: `viewportHeight` is derived from the rendered header and footer. Put new UI in `headerView`/`footerView`, pass long text through `wrap`, and `TestTUIFitsTheWindow` will tell you if it does not fit.
 
 ### Reliability & sessions
 
 - `client.doRequest` retries transient failures (network errors, 429/5xx) with exponential backoff. Tests neutralize the sleep via `client.DisableRetryBackoffForTest()` (called in the cli/client `TestMain`).
-- Sessions (`internal/cli/session.go`) persist named conversations under `~/.config/lt/sessions/`; `--session` on `ask`/`agent` loads prior context and saves the exchange.
+- Sessions (`internal/cli/session.go`) persist named conversations under `~/.config/lt/sessions/`; `--session` on `ask`/`agent`/`chat` loads prior context and saves the exchange. The agentic TUI renders the model's `todo_write` task list as a status strip.
 - The shell widget: `lt complete` is the engine (buffer → one command, silent on error), `lt widget {bash,zsh,fish}` prints the Ctrl-G keybinding.
 
 ### Multimodal content

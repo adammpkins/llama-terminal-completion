@@ -27,8 +27,9 @@ The conversation maintains context, so you can have a back-and-forth dialogue.
 Type 'exit', 'quit', or press Ctrl+C to end the session.
 
 Examples:
-  lt chat              Start a new conversation
-  lt chat --resume     Resume a previous conversation`,
+  lt chat                    Start a new conversation
+  lt chat --resume           Resume a previous conversation
+  lt chat --session work     Resume or extend a named session`,
 	RunE: runChat,
 }
 
@@ -39,6 +40,7 @@ func init() {
 	rootCmd.AddCommand(chatCmd)
 	chatCmd.Flags().BoolVarP(&resumeFlag, "resume", "R", false, "Resume a previous conversation")
 	chatCmd.Flags().BoolVar(&agentChatFlag, "agent", false, "Enable tools in chat (agentic REPL with file/command/web tools)")
+	chatCmd.Flags().StringVar(&sessionName, "session", "", "Reuse and extend a named session for context")
 	// Agentic-chat flags (shared package vars with the agent command).
 	chatCmd.Flags().BoolVarP(&agentYes, "yes", "y", false, "Skip confirmation prompts for write/exec tools (agent mode)")
 	chatCmd.Flags().IntVar(&agentMaxIter, "max-iterations", agent.DefaultMaxIterations, "Maximum model round-trips per turn (agent mode)")
@@ -113,6 +115,29 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 		},
 	}
 
+	// Resume from a named session if --session was given.
+	if sessionName != "" {
+		sess, err := loadSessionFull(sessionName)
+		if err != nil {
+			return err
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				_, _ = fmt.Fprintln(output, notice)
+				_, _ = fmt.Fprintln(output)
+			}
+			if len(sess.Messages) > 0 {
+				messages = ensureSystemMessage(chatSystem, sess.Messages)
+			}
+		}
+		// Persist the session when the loop exits.
+		defer func() {
+			if serr := saveSession(sessionName, cfg.Model, messages); serr != nil {
+				_, _ = fmt.Fprintf(output, "Could not save session: %v\n", serr)
+			}
+		}()
+	}
+
 	// Print welcome message
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintf(output, "╭─────────────────────────────────────────╮\n")
@@ -121,6 +146,9 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 	_, _ = fmt.Fprintf(output, "╰─────────────────────────────────────────╯\n")
 	_, _ = fmt.Fprintf(output, "  Model: %s\n", cfg.Model)
 	_, _ = fmt.Fprintf(output, "  API:   %s\n", cfg.BaseURL)
+	if sessionName != "" {
+		_, _ = fmt.Fprintf(output, "  Session: %s\n", sessionName)
+	}
 	_, _ = fmt.Fprintln(output)
 
 	for {

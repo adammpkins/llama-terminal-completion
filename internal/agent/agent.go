@@ -1,39 +1,137 @@
 // Package agent implements a bounded, confirmation-gated tool-use loop on top
 // of the OpenAI-compatible client. It is intentionally not a fully autonomous
 // coding agent: write/exec tools require confirmation, iterations are capped,
-// and tool output is truncated.
+// tool output is truncated, and — when the model's context window is known —
+// the prompt is kept under it by shortening old tool output and summarizing
+// history before each request.
+//
+// Honest-failure contract: every model response is validated before its tool
+// calls are executed (JSON parse, argument schema, registered-tool check),
+// context overflow and output-limit truncation are detected and never
+// reported as success (a reply cut by its own max_tokens is reported as such,
+// since compaction cannot help it), and failures surface as structured
+// agent.FailureError values with distinct codes (see failure.go) so frontends
+// can render a specific diagnosis and the headless CLI can exit with a
+// distinct, scriptable code.
 package agent
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
+	"time"
+
+	jsonschema "github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
-// DefaultMaxIterations bounds the number of model round-trips.
-const DefaultMaxIterations = 12
+// DefaultMaxIterations bounds the number of model round-trips. Models that make
+// one tool call per answer need about 15 to 20 for an edit across a few files.
+const DefaultMaxIterations = 25
+
+// DefaultHardMaxIterations is the hard ceiling on model round-trips, layered
+// on top of MaxIterations: even a raised --max-iterations can never push a run
+// past it. It bounds worst-case cost and wall time against a looping model.
+const DefaultHardMaxIterations = 40
+
+// maxAutoRetries is how many consecutive rounds in which at least one tool
+// call failed validation (malformed JSON or schema mismatch) the loop retries
+// by feeding the error back to the model, before falling back to one final
+// plain-text request with tools stripped.
+const maxAutoRetries = 2
+
+// repetitionWindow and repetitionLimit implement the hybrid loop stop: if the
+// same tool call (name + canonical arguments) would appear more than
+// repetitionLimit times within the last repetitionWindow executed calls, the
+// run ends as FailureLoopStopped before executing the next duplicate.
+const (
+	repetitionWindow = 10
+	repetitionLimit  = 5
+)
 
 // DefaultSystemPrompt guides the model toward concise, tool-driven behavior.
 const DefaultSystemPrompt = `You are a capable terminal assistant operating in an agentic loop.
 You can call tools to read and modify files, run shell commands, and fetch URLs.
 Plan briefly, then act using the available tools. Prefer reading before writing.
+For multi-step work, keep your task list current with the todo_write tool: create it at the start, mark items in_progress as you begin them and completed as you finish them.
 When the task is complete, stop calling tools and give a short summary of what you did.`
+
+// DefaultPromptFor returns the default system prompt without the parts that
+// name tools reg lacks (see --tools). Small models call whatever the prompt
+// mentions, whether or not it is offered.
+func DefaultPromptFor(reg *tools.Registry) string {
+	if reg == nil {
+		return DefaultSystemPrompt
+	}
+	lines := strings.Split(DefaultSystemPrompt, "\n")
+	out := lines[:0]
+	for _, line := range lines {
+		if _, ok := reg.Get("todo_write"); !ok && strings.Contains(line, "todo_write") {
+			continue
+		}
+		if _, ok := reg.Get("run_command"); !ok {
+			line = strings.Replace(line, "You can call tools to read and modify files, run shell commands, and fetch URLs.",
+				"You can act only through the tools you are given; there is no shell.", 1)
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+// toolNames lists the tools of reg for an error message to the model.
+func toolNames(reg *tools.Registry) string {
+	var names []string
+	for _, t := range reg.List() {
+		names = append(names, t.Name())
+	}
+	return strings.Join(names, ", ")
+}
 
 // ConfirmFunc asks the user to approve a side-effecting action. action is a
 // short label (e.g. the tool name) and detail is the specifics (command text
 // or a diff preview). It returns true to proceed.
 type ConfirmFunc func(action, detail string) (bool, error)
 
+// ToolCall describes a single tool invocation as seen by the PreTool and
+// PostTool hooks. Result and Err are populated only for PostTool (after the
+// tool has run); PreTool sees them zero-valued.
+type ToolCall struct {
+	Tool   string
+	Args   json.RawMessage
+	Risk   tools.RiskLevel
+	Result string
+	Err    error
+}
+
+// TaskMetrics aggregates token usage, duration, and cost for a task.
+type TaskMetrics struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	DurationMs       int64
+	Cost             float64 // currently always $0 for local models
+}
+
 // Agent runs the tool-use loop.
 type Agent struct {
 	Client        *client.Client
 	Registry      *tools.Registry
 	MaxIterations int
-	MaxTokens     int
+	// HardMaxIterations is the hard ceiling on round-trips (default
+	// DefaultHardMaxIterations when zero); the effective cap is
+	// min(MaxIterations, HardMaxIterations).
+	HardMaxIterations int
+	MaxTokens         int
+	// ContextWindow is the number of tokens the serving model accepts; 0
+	// means unknown, in which case no proactive compaction happens (only the
+	// react-to-overflow path applies).
+	ContextWindow int
 	Temperature   float64
 	SystemPrompt  string
 	// Confirm is called before executing any tool whose Risk is >= RiskWrite.
@@ -41,6 +139,16 @@ type Agent struct {
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
 	// If nil, such tools are auto-approved.
 	Confirm ConfirmFunc
+	// PreTool, when non-nil, is called before confirmation and execution of
+	// every tool call. Returning an error blocks the call: the tool does not
+	// run, the model is told not to retry it unchanged, and the call counts
+	// toward the repetition guard.
+	PreTool func(context.Context, ToolCall) error
+	// PostTool, when non-nil, is called after every tool call that executed
+	// (including ones that returned an error). Non-empty return text is
+	// appended to the tool result the model sees, after a blank line. The
+	// emitted EventToolResult keeps the tool's own result.
+	PostTool func(context.Context, ToolCall) string
 	// Emit receives structured events as the turn progresses. The core never
 	// writes to stdout directly — frontends render these. If nil, events are
 	// dropped (headless use).
@@ -49,7 +157,35 @@ type Agent struct {
 	Audit func(AuditEntry)
 	// Stream, when true, streams the model's natural-language turns as
 	// EventToken events (tool calls are still reassembled before execution).
-	Stream bool
+	Stream  bool
+	Metrics TaskMetrics
+	// WindowFunc, if set, is asked once, after the first reply, when
+	// ContextWindow is still 0: servers such as Ollama only know the window
+	// once the model is loaded.
+	WindowFunc func(context.Context) int
+
+	windowAsked bool
+	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
+}
+
+// continueNudge is sent once when the model stops with an empty answer.
+const continueNudge = "Continue with the task. If it is already complete, briefly summarize what you did."
+
+// addUsage adds the tokens of one reply to the task's metrics.
+func (a *Agent) addUsage(u client.Usage) {
+	a.Metrics.PromptTokens += u.PromptTokens
+	a.Metrics.CompletionTokens += u.CompletionTokens
+	a.Metrics.TotalTokens += u.TotalTokens
+}
+
+// auditTask writes the task_metrics row that closes a task, failed ones
+// included: they cost tokens too.
+func (a *Agent) auditTask(err error) {
+	row := AuditEntry{Tool: "task_metrics", Decision: "executed", Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost}
+	if err != nil {
+		row.Decision, row.Error = "error", err.Error()
+	}
+	a.audit(row)
 }
 
 // emit delivers an event to the configured handler, if any.
@@ -59,18 +195,29 @@ func (a *Agent) emit(e Event) {
 	}
 }
 
+// emitFailure emits an EventError carrying the structured failure code.
+func (a *Agent) emitFailure(fe *FailureError) {
+	a.emit(Event{Kind: EventError, Code: string(fe.Code), Err: fe})
+}
+
 // Run executes the loop for the given task and returns the model's final
 // natural-language response.
 func (a *Agent) Run(ctx context.Context, task string) (string, error) {
+	// reset metrics for a new task
+	a.Metrics = TaskMetrics{}
 	sys := a.SystemPrompt
 	if sys == "" {
-		sys = DefaultSystemPrompt
+		sys = DefaultPromptFor(a.Registry)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		sys = instructions.AppendToSystemPrompt(sys, cwd)
 	}
 	messages := []client.ChatMessage{
 		{Role: "system", Content: sys},
 		{Role: "user", Content: task},
 	}
 	_, out, err := a.loop(ctx, messages)
+	a.auditTask(err)
 	return out, err
 }
 
@@ -80,7 +227,16 @@ func (a *Agent) Run(ctx context.Context, task string) (string, error) {
 // messages) and the assistant's final content. This is what the agentic chat
 // REPL uses to preserve context across turns.
 func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]client.ChatMessage, string, error) {
-	return a.loop(ctx, history)
+	// reset metrics for a new turn/task
+	a.Metrics = TaskMetrics{}
+	if len(history) > 0 && history[0].Role == "system" {
+		if cwd, err := os.Getwd(); err == nil {
+			history[0].Content = instructions.AppendToSystemPrompt(history[0].Content, cwd)
+		}
+	}
+	messages, out, err := a.loop(ctx, history)
+	a.auditTask(err)
+	return messages, out, err
 }
 
 // loop drives the tool-use loop over the given messages, returning the final
@@ -90,12 +246,38 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 	if maxIter <= 0 {
 		maxIter = DefaultMaxIterations
 	}
+	hardCap := a.HardMaxIterations
+	if hardCap <= 0 {
+		hardCap = DefaultHardMaxIterations
+	}
+	if maxIter > hardCap {
+		maxIter = hardCap
+	}
 	defs := a.Registry.Definitions()
+	validators := buildValidators(defs)
 
 	a.emit(Event{Kind: EventStarted})
 
 	nudged := false
+	overflowRetried := false // compact-once guard: at most one compaction per turn
+	compactedTo := 0         // estimate after the last proactive compaction attempt
+	consecutiveFailedRounds := 0
+	var recentCalls []string // canonical keys of recently executed tool calls
+
 	for iter := 0; iter < maxIter; iter++ {
+		// Proactive compaction: keep the request inside the known window. The
+		// history must have grown by a tenth of the window since the last
+		// attempt, so one that cannot shrink does not cost a summary call
+		// every round.
+		if a.ContextWindow > 0 {
+			if est := a.estimate(messages, defs); est > a.compactLimit() && est-compactedTo >= a.ContextWindow/10 {
+				if compacted, ok := a.compactOnce(ctx, messages, defs); ok {
+					messages = compacted
+				}
+				compactedTo = a.estimate(messages, defs)
+			}
+		}
+
 		opts := client.CompletionOptions{
 			MaxTokens:   a.MaxTokens,
 			Temperature: a.Temperature,
@@ -103,20 +285,62 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			ToolChoice:  "auto",
 		}
 
-		var msg client.ChatMessage
+		var (
+			msg          client.ChatMessage
+			finishReason string
+			usage        client.Usage
+		)
+		start := time.Now()
 		if a.Stream {
 			// Stream natural-language content live; tool calls are reassembled.
 			res, err := a.Client.ChatCompletionStreamWithOptions(messages, opts, func(s string) {
 				a.emit(Event{Kind: EventToken, Token: s})
 			})
+			elapsed := time.Since(start)
+			// Accumulate duration; token usage is reported by servers such as
+			// Ollama in the final stream chunk and added below.
+			elapsedMs := elapsed.Milliseconds()
+			if elapsedMs == 0 {
+				elapsedMs = 1
+			}
+			a.Metrics.DurationMs += elapsedMs
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
 			msg = client.ChatMessage{Role: "assistant", Content: res.Content, ToolCalls: res.ToolCalls}
+			finishReason = res.FinishReason
+			usage = res.Usage
+			// Accumulate token usage.
+			a.addUsage(res.Usage)
 		} else {
 			resp, err := a.Client.ChatCompletionWithOptions(messages, opts)
+			elapsed := time.Since(start)
 			if err != nil {
+				if a.contextOverflow(err) {
+					if !overflowRetried {
+						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+							overflowRetried = true
+							messages = compacted
+							continue
+						}
+					}
+					fe := &FailureError{Code: FailureTruncatedContext, Msg: err.Error()}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 				a.emit(Event{Kind: EventError, Err: err})
 				return messages, "", err
 			}
@@ -126,10 +350,66 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				return messages, "", err
 			}
 			msg = resp.Choices[0].Message
+			finishReason = resp.Choices[0].FinishReason
+			usage = resp.Usage
+			// Accumulate token usage.
+			a.addUsage(resp.Usage)
+			// Accumulate duration.
+			elapsedMs := elapsed.Milliseconds()
+			if elapsedMs == 0 {
+				elapsedMs = 1
+			}
+			a.Metrics.DurationMs += elapsedMs
 			if strings.TrimSpace(msg.Content) != "" {
 				a.emit(Event{Kind: EventToken, Token: msg.Content})
 			}
 		}
+
+		// The model is loaded by now, so its window is known. That can raise the
+		// limit for one answer, and an answer cut off by the old one gets
+		// another try.
+		truncated := responseTruncated(finishReason, usage, messages, defs)
+		limitHit := truncated && a.outputLimitHit(finishReason, usage, msg)
+		if a.ContextWindow == 0 && a.WindowFunc != nil && !a.windowAsked {
+			a.windowAsked = true
+			limit := a.MaxTokens
+			a.ContextWindow = a.WindowFunc(ctx)
+			if limitHit && a.MaxTokens > limit {
+				continue
+			}
+		}
+
+		// Truncation check: the server did not process the full prompt, or the
+		// answer itself ran out of its output budget. Such a response is never
+		// accepted as a final answer. A reply cut by its own max_tokens cannot
+		// be fixed by compaction and fails at once; a prompt overflow gets one
+		// compaction-and-retry; anything after that fails honestly.
+		if truncated {
+			if limitHit {
+				fe := &FailureError{
+					Code: FailureTruncatedContext,
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", a.MaxTokens),
+				}
+				a.emitFailure(fe)
+				return messages, "", fe
+			}
+			if !overflowRetried {
+				if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
+					overflowRetried = true
+					messages = compacted
+					continue
+				}
+			}
+			fe := &FailureError{
+				Code: FailureTruncatedContext,
+				Msg:  "the server truncated the conversation to fit its context window and compaction did not recover it",
+			}
+			a.emitFailure(fe)
+			return messages, "", fe
+		}
+
+		a.calibrate(usage, messages, defs)
+
 		messages = append(messages, msg)
 
 		// No tool calls => the model is done...
@@ -141,60 +421,194 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				nudged = true
 				messages = append(messages, client.ChatMessage{
 					Role:    "user",
-					Content: "Continue with the task. If it is already complete, briefly summarize what you did.",
+					Content: continueNudge,
 				})
 				continue
 			}
-			a.emit(Event{Kind: EventDone, Final: msg.Content})
+			a.emit(Event{Kind: EventDone, Final: msg.Content, Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
 			return messages, msg.Content, nil
 		}
 		nudged = false // made progress via tools; reset the nudge budget
 
-		// Execute each requested tool call and append a result message.
+		// Validate every call in the batch before executing any of them, so a
+		// bad call can never leave its siblings' results unanswered.
+		type preparedCall struct {
+			call     client.ToolCall
+			tool     tools.Tool
+			args     json.RawMessage
+			feedback string // non-empty => validation failed; feed back, don't execute
+			unknown  bool   // the tool is not registered
+		}
+		roundFailed := false
+		unknownTool := ""
+		prepared := make([]preparedCall, 0, len(msg.ToolCalls))
 		for _, call := range msg.ToolCalls {
-			result := a.runToolCall(ctx, call)
+			name := call.Function.Name
+			tool, ok := a.Registry.Get(name)
+			if !ok {
+				if a.Registry.Hidden(name) {
+					// Read-only mode: the tool exists but is hidden. Feed back
+					// an explanation (like a schema violation) instead of
+					// failing terminally.
+					roundFailed = true
+					prepared = append(prepared, preparedCall{
+						call:     call,
+						feedback: fmt.Sprintf("tool %q is not available in read-only mode; describe the change instead of making it", name),
+					})
+					continue
+				}
+				// Tell the model which tools exist and let it try again; the
+				// run fails once the retry budget is spent.
+				roundFailed = true
+				unknownTool = name
+				prepared = append(prepared, preparedCall{
+					call:     call,
+					unknown:  true,
+					feedback: fmt.Sprintf("there is no tool %q; the available tools are: %s", name, toolNames(a.Registry)),
+				})
+				continue
+			}
+			pc := preparedCall{call: call, tool: tool}
+			if raw, verr := validateArgs(validators[name], call.Function.Arguments); verr != "" {
+				roundFailed = true
+				pc.feedback = verr
+			} else {
+				pc.args = raw
+			}
+			prepared = append(prepared, pc)
+		}
+
+		// Execute each valid call; feed validation errors back as tool results
+		// (every tool_call id must get a role:"tool" reply before the next
+		// request).
+		for _, pc := range prepared {
+			name := pc.call.Function.Name
+			rawArgs := json.RawMessage(pc.call.Function.Arguments)
+			if pc.feedback != "" {
+				a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(pc.call.Function.Arguments), RawArgs: rawArgs})
+				a.emit(Event{Kind: EventToolResult, Tool: name, Result: pc.feedback, Err: errors.New(pc.feedback), RawArgs: rawArgs})
+				decision := "error"
+				if pc.unknown {
+					decision = "unknown_tool"
+				}
+				a.audit(AuditEntry{Tool: name, Args: pc.call.Function.Arguments, Decision: decision, Error: pc.feedback})
+				messages = append(messages, client.ChatMessage{
+					Role:       "tool",
+					ToolCallID: pc.call.ID,
+					Name:       name,
+					Content:    pc.feedback,
+				})
+				continue
+			}
+
+			// Repetition guard: stop before executing a call that would push
+			// the same name+arguments past repetitionLimit inside the window.
+			key := canonicalCallKey(name, string(pc.args))
+			if prior := countRecent(recentCalls, key); prior >= repetitionLimit {
+				fe := &FailureError{
+					Code: FailureLoopStopped,
+					Msg: fmt.Sprintf("model repeated the same call %s %d times within the last %d calls",
+						name, prior+1, repetitionWindow),
+				}
+				a.emitFailure(fe)
+				return messages, "", fe
+			}
+
+			result, executed := a.executeToolCall(ctx, pc.tool, pc.call, pc.args)
 			messages = append(messages, client.ChatMessage{
 				Role:       "tool",
-				ToolCallID: call.ID,
-				Name:       call.Function.Name,
+				ToolCallID: pc.call.ID,
+				Name:       name,
 				Content:    result,
 			})
+			// Only calls that actually ran count toward the repetition window;
+			// a decline is the user actively steering, not a model spiral.
+			if executed {
+				recentCalls = append(recentCalls, key)
+				if len(recentCalls) > repetitionWindow {
+					recentCalls = recentCalls[len(recentCalls)-repetitionWindow:]
+				}
+			}
 		}
+
+		if roundFailed {
+			consecutiveFailedRounds++
+			if consecutiveFailedRounds > maxAutoRetries {
+				if unknownTool != "" {
+					fe := &FailureError{
+						Code: FailureUnknownTool,
+						Msg:  fmt.Sprintf("model kept calling unknown tool %q", unknownTool),
+					}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
+				// Budget spent: one final request with tools stripped.
+				final, ferr := a.fallbackPlainText(ctx, messages)
+				if ferr != nil {
+					a.emit(Event{Kind: EventError, Err: ferr})
+					return messages, "", ferr
+				}
+				a.emit(Event{Kind: EventDone, Final: final, Code: string(FailureRetriesExhausted), Usage: client.Usage{PromptTokens: a.Metrics.PromptTokens, CompletionTokens: a.Metrics.CompletionTokens, TotalTokens: a.Metrics.TotalTokens}, DurationMs: a.Metrics.DurationMs, Cost: a.Metrics.Cost})
+				fe := &FailureError{
+					Code: FailureRetriesExhausted,
+					Msg:  "model kept producing unusable tool calls; fell back to a plain-text answer",
+				}
+				return messages, final, fe
+			}
+			// The validation errors were fed back as role:"tool" results above;
+			// the next round is the retry.
+			continue
+		}
+		consecutiveFailedRounds = 0
 	}
 
-	err := fmt.Errorf("agent stopped after reaching max iterations (%d)", maxIter)
-	a.emit(Event{Kind: EventError, Err: err})
-	return messages, "", err
+	fe := &FailureError{
+		Code: FailureLoopStopped,
+		Msg:  fmt.Sprintf("agent stopped after reaching max iterations (%d)", maxIter),
+	}
+	a.emitFailure(fe)
+	return messages, "", fe
 }
 
 // AuditEntry records a single tool invocation for the audit log.
 type AuditEntry struct {
-	Tool     string `json:"tool"`
-	Args     string `json:"args"`
-	Decision string `json:"decision"` // "executed" | "declined" | "error" | "unknown_tool"
-	Result   string `json:"result,omitempty"`
-	Error    string `json:"error,omitempty"`
+	Tool       string       `json:"tool"`
+	Args       string       `json:"args"`
+	Decision   string       `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
+	Result     string       `json:"result,omitempty"`
+	Error      string       `json:"error,omitempty"`
+	Usage      client.Usage `json:"usage,omitempty"`
+	DurationMs int64        `json:"duration_ms,omitempty"`
+	Cost       float64      `json:"cost,omitempty"`
+	// Agent labels rows written by a delegated subagent ("subagent"); empty
+	// for the main agent.
+	Agent string `json:"agent,omitempty"`
 }
 
-// runToolCall resolves, optionally confirms, and executes a single tool call,
-// returning the string to feed back to the model (errors included as text so
-// the model can adapt rather than the loop aborting). Each call is recorded via
-// the optional Audit hook.
-func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
-	name := call.Function.Name
-	args := json.RawMessage(call.Function.Arguments)
+// executeToolCall confirms (if needed) and executes an already-resolved and
+// validated tool call, returning the string to feed back to the model (errors
+// included as text so the model can adapt rather than the loop aborting) and
+// whether the tool actually ran (false when the user declined or confirmation
+// errored — such calls are excluded from the repetition window). Each call is
+// recorded via the optional Audit hook.
+func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call client.ToolCall, args json.RawMessage) (string, bool) {
+	name := tool.Name()
 	entry := AuditEntry{Tool: name, Args: call.Function.Arguments}
 
-	tool, ok := a.Registry.Get(name)
-	if !ok {
-		entry.Decision = "unknown_tool"
-		out := fmt.Sprintf("Error: unknown tool %q", name)
-		entry.Error = out
-		a.audit(entry)
-		return out
-	}
+	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments), RawArgs: args})
 
-	a.emit(Event{Kind: EventToolRequested, Tool: name, Args: summarizeArgs(call.Function.Arguments)})
+	// PreTool hook: may block the call before confirmation or execution.
+	if a.PreTool != nil {
+		hookErr := a.PreTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk()})
+		if hookErr != nil {
+			entry.Decision = "blocked"
+			entry.Error = hookErr.Error()
+			a.audit(entry)
+			a.emit(Event{Kind: EventToolResult, Tool: name, Result: hookErr.Error(), Err: hookErr, RawArgs: args})
+			// executed=true so a repeated identical call trips the guard.
+			return fmt.Sprintf("This call was blocked by a rule the user set: %v. Do not get the same effect another way, such as through a shell command. If the task needs it, stop and tell the user what was blocked.", hookErr), true
+		}
+	}
 
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
 		ok, err := a.Confirm(name, confirmDetail(name, args))
@@ -202,35 +616,50 @@ func (a *Agent) runToolCall(ctx context.Context, call client.ToolCall) string {
 			entry.Decision = "error"
 			entry.Error = err.Error()
 			a.audit(entry)
-			a.emit(Event{Kind: EventToolResult, Tool: name, Result: "error obtaining confirmation", Err: err})
-			return fmt.Sprintf("Error obtaining confirmation: %v", err)
+			a.emit(Event{Kind: EventToolResult, Tool: name, Result: "error obtaining confirmation", Err: err, RawArgs: args})
+			return fmt.Sprintf("Error obtaining confirmation: %v", err), false
 		}
 		if !ok {
 			entry.Decision = "declined"
 			a.audit(entry)
-			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true})
-			return "The user declined to run this tool. Consider an alternative approach or ask for clarification."
+			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
+			return "The user declined this call. Do not get the same effect another way. Continue with what does not need it, or stop and ask the user what they want.", false
 		}
 	}
 
 	out, err := tool.Execute(ctx, args)
+	toolOut := out // preserve the tool's own output for the event and audit
+
+	// PostTool hook: runs after the tool executed (success or failure). Its
+	// note is appended to the model-facing result; the event keeps the tool's
+	// own output.
+	if a.PostTool != nil {
+		note := a.PostTool(ctx, ToolCall{Tool: name, Args: args, Risk: tool.Risk(), Result: toolOut, Err: err})
+		if note != "" {
+			if toolOut != "" {
+				out = toolOut + "\n\n" + note
+			} else {
+				out = note
+			}
+		}
+	}
+
 	if err != nil {
 		entry.Decision = "error"
 		entry.Error = err.Error()
-		entry.Result = truncateAudit(out)
+		entry.Result = truncateAudit(toolOut)
 		a.audit(entry)
-		a.emit(Event{Kind: EventToolResult, Tool: name, Result: out, Err: err})
-		// Include any partial output the tool returned.
+		a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, Err: err, RawArgs: args})
 		if out != "" {
-			return fmt.Sprintf("Error: %v\nOutput:\n%s", err, out)
+			return fmt.Sprintf("Error: %v\nOutput:\n%s", err, out), true
 		}
-		return fmt.Sprintf("Error: %v", err)
+		return fmt.Sprintf("Error: %v", err), true
 	}
 	entry.Decision = "executed"
-	entry.Result = truncateAudit(out)
+	entry.Result = truncateAudit(toolOut)
 	a.audit(entry)
-	a.emit(Event{Kind: EventToolResult, Tool: name, Result: out})
-	return out
+	a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, RawArgs: args})
+	return out, true
 }
 
 // audit invokes the Audit hook if one is configured.
@@ -292,4 +721,178 @@ func confirmDetail(name string, args json.RawMessage) string {
 		}
 	}
 	return string(args)
+}
+
+// buildValidators compiles a JSON Schema validator for every registered tool
+// that declares parameters. Tools whose schema fails to parse or resolve are
+// skipped: validation is best-effort, and a call is still executed (its
+// arguments are passed through) when no validator is available.
+func buildValidators(defs []client.Tool) map[string]*jsonschema.Resolved {
+	out := make(map[string]*jsonschema.Resolved, len(defs))
+	for _, d := range defs {
+		raw := d.Function.Parameters
+		if len(raw) == 0 {
+			continue
+		}
+		var s jsonschema.Schema
+		if err := json.Unmarshal(raw, &s); err != nil {
+			continue
+		}
+		resolved, err := s.Resolve(nil)
+		if err != nil {
+			continue
+		}
+		out[d.Function.Name] = resolved
+	}
+	return out
+}
+
+// validateArgs parses the raw argument string and checks it against the tool's
+// parameter schema (when one compiled). It returns the parsed arguments and a
+// human-readable problem description ("" when valid). An empty argument string
+// is treated as {}.
+func validateArgs(resolved *jsonschema.Resolved, raw string) (json.RawMessage, string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = "{}"
+	}
+	var instance any
+	if err := json.Unmarshal([]byte(raw), &instance); err != nil {
+		return nil, fmt.Sprintf("invalid JSON arguments: %v", err)
+	}
+	if resolved != nil {
+		if err := resolved.Validate(instance); err != nil {
+			return nil, fmt.Sprintf("arguments do not match the tool schema: %v", err)
+		}
+	}
+	return json.RawMessage(raw), ""
+}
+
+// canonicalCallKey renders a stable identity for a tool call: the name plus
+// the arguments re-marshaled with sorted keys, so {"a":1,"b":2} and
+// {"b":2,"a":1} compare equal.
+func canonicalCallKey(name, args string) string {
+	var v any
+	if err := json.Unmarshal([]byte(args), &v); err != nil {
+		return name + "(" + args + ")"
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return name + "(" + args + ")"
+	}
+	return name + "(" + string(b) + ")"
+}
+
+// countRecent counts occurrences of key in the recent-call window.
+func countRecent(calls []string, key string) int {
+	n := 0
+	for _, c := range calls {
+		if c == key {
+			n++
+		}
+	}
+	return n
+}
+
+// responseTruncated reports whether the server clearly did not process the
+// full prompt we sent. Two signals:
+//
+//   - finish_reason "length": the completion was cut short because the input
+//     was silently clipped by a server without overflow handling (a reply cut
+//     by its own max_tokens is detected separately by outputLimitHit);
+//   - Ollama/llama.cpp report prompt_eval_count: when the server evaluated far
+//     fewer prompt tokens than the size of what we sent, it truncated the
+//     context to fit its window.
+//
+// The token estimate is deliberately rough (characters/4 over messages plus
+// tool definitions); it only needs to be large enough that a real truncation
+// stands out from estimation noise.
+func responseTruncated(finishReason string, usage client.Usage, messages []client.ChatMessage, defs []client.Tool) bool {
+	if finishReason == "length" {
+		return true
+	}
+	if usage.PromptEvalCount > 0 {
+		est := estimatePromptTokens(messages, defs)
+		if float64(usage.PromptEvalCount) < 0.75*float64(est) && est-usage.PromptEvalCount > 64 {
+			return true
+		}
+	}
+	return false
+}
+
+// outputLimitHit reports whether a "length" finish reason was caused by the
+// reply exhausting MaxTokens rather than the prompt overflowing the window:
+// the answer was cut mid-flight, and compacting the history cannot help it.
+func (a *Agent) outputLimitHit(finishReason string, usage client.Usage, msg client.ChatMessage) bool {
+	if finishReason != "length" || a.MaxTokens <= 0 {
+		return false
+	}
+	if usage.CompletionTokens >= a.MaxTokens {
+		return true
+	}
+	// Servers that report no usage at all: fall back to the reply's size in
+	// bytes (content plus tool arguments, ~4 bytes per token).
+	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+		bytes := len(msg.Content)
+		for _, tc := range msg.ToolCalls {
+			bytes += len(tc.Function.Arguments)
+		}
+		return bytes/4 >= a.MaxTokens*80/100
+	}
+	return false
+}
+
+// estimatePromptTokens approximates the token size of a request as characters
+// divided by four over message contents plus serialized tool definitions.
+func estimatePromptTokens(messages []client.ChatMessage, defs []client.Tool) int {
+	chars := 0
+	for _, m := range messages {
+		chars += len(m.Content)
+		for _, tc := range m.ToolCalls {
+			chars += len(tc.Function.Arguments)
+		}
+	}
+	for _, d := range defs {
+		if b, err := json.Marshal(d); err == nil {
+			chars += len(b)
+		}
+	}
+	return chars / 4
+}
+
+// fallbackPlainText makes one final request with tools stripped, asking the
+// model to answer in plain text. It is the honest-failure fallback used when
+// the model keeps producing unusable tool calls: the run still ends coded
+// (FailureRetriesExhausted), but the user gets whatever answer the model can
+// give without acting.
+func (a *Agent) fallbackPlainText(ctx context.Context, messages []client.ChatMessage) (string, error) {
+	req := append([]client.ChatMessage{}, messages...)
+	req = append(req, client.ChatMessage{
+		Role:    "user",
+		Content: "Your tool calls could not be used. Do not call any tools now: answer the user's original request in plain text, stating what you could determine and what you could not.",
+	})
+	opts := client.CompletionOptions{MaxTokens: a.MaxTokens, Temperature: a.Temperature}
+
+	if a.Stream {
+		res, err := a.Client.ChatCompletionStreamWithOptions(req, opts, func(s string) {
+			a.emit(Event{Kind: EventToken, Token: s})
+		})
+		if err != nil {
+			return "", err
+		}
+		a.addUsage(res.Usage)
+		return res.Content, nil
+	}
+	resp, err := a.Client.ChatCompletionWithOptions(req, opts)
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 {
+		return "", fmt.Errorf("model returned no choices")
+	}
+	content := resp.Choices[0].Message.Content
+	if strings.TrimSpace(content) != "" {
+		a.emit(Event{Kind: EventToken, Token: content})
+	}
+	return content, nil
 }

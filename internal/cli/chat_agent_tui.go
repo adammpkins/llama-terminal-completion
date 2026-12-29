@@ -2,17 +2,22 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
+	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // This is the Bubble Tea frontend for the agentic chat. It is one of two
@@ -32,17 +37,56 @@ type agentEventMsg struct{ ev agent.Event }
 type agentConfirmMsg struct{ action, detail string }
 type agentTurnDoneMsg struct {
 	messages []client.ChatMessage
+	final    string
 	err      error
+}
+
+// runTUIProgramFunc runs the Bubble Tea program. Tests swap in a scripted
+// stand-in for the terminal; the model it returns is the one whose state is
+// saved, so a quit mid-turn saves the messages from before that turn.
+var runTUIProgramFunc = func(m tea.Model) (tea.Model, error) {
+	return tea.NewProgram(m, tea.WithAltScreen()).Run()
 }
 
 // toolLineStyle styles the "→ tool" activity lines.
 var toolLineStyle = lipgloss.NewStyle().Foreground(secondaryColor)
 
+// dimStyle styles low-key transcript notes such as context compaction.
+var dimStyle = lipgloss.NewStyle().Foreground(mutedColor)
+
+// todoStyle styles the task-list status strip.
+var todoStyle = lipgloss.NewStyle().Foreground(secondaryColor)
+
+// todoRow is one entry of the agent's current task list, shown in the strip.
+type todoRow struct {
+	content string
+	status  string
+}
+
 type agentChatModel struct {
 	ag        *agent.Agent
+	rt        *agentRuntime
 	model     string
 	messages  []client.ChatMessage
 	toolCount int
+	todos     []todoRow // last accepted task list from todo_write
+
+	// mapReady is set once a turn of this run has succeeded; until then a turn
+	// adds or refreshes the repository map.
+	mapReady bool
+
+	// Plan mode: read-only tools while on. havePlan marks that a planning
+	// answer arrived in this chat, so /plan run can carry it out.
+	planMode    bool
+	havePlan    bool
+	turnIsPlan  bool   // the running turn is a planning turn
+	pendingTask string // what the user typed for the running turn
+
+	// Checkpointing: each turn's emitter snapshots lazily, just before the
+	// turn's first mutating tool. baseEmit keeps the model's original Emit so
+	// every turn wraps it fresh instead of wrapping a wrapper.
+	cpMgr    *checkpoint.Manager
+	baseEmit func(agent.Event)
 
 	events   chan tea.Msg
 	decision chan bool
@@ -58,6 +102,9 @@ type agentChatModel struct {
 	// strings.Builder) because Bubble Tea copies the model by value each Update,
 	// and a strings.Builder panics when copied after use.
 	stream string
+	// tokenTotal is the sum of the EventDone usage over the whole session; the
+	// status line shows it once a server has reported any.
+	tokenTotal int
 	// turnProduced tracks whether the current turn emitted any visible output,
 	// so an empty turn (common with reasoning models that exhaust the token
 	// budget) can be surfaced instead of leaving a blank screen.
@@ -66,8 +113,70 @@ type agentChatModel struct {
 	awaitConfirm  bool
 	confirmAction string
 	confirmDetail string
+	confirmDanger bool // the command matches a dangerous pattern
 	err           error
 	ready         bool
+}
+
+// handleUndo processes the /undo command in the TUI, listing checkpoints or
+// showing a restore help message. Actual restore is done via the CLI
+// (`lt undo restore <turn>`) since it modifies the filesystem.
+func (m *agentChatModel) handleUndo(input string) {
+	parts := strings.Fields(input)
+	if len(parts) < 2 || parts[1] == "list" {
+		if m.cpMgr == nil {
+			m.appendBlock(errorMsgStyle.Render("Checkpoints are not available in this context."))
+			return
+		}
+		cps, err := m.cpMgr.List()
+		if err != nil {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("Error listing checkpoints: %v", err)))
+			return
+		}
+		if len(cps) == 0 {
+			m.appendBlock(helpStyle.Render("No checkpoints yet. Mutating turns are snapshotted automatically."))
+			return
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "Checkpoints (session %q):\n", m.cpMgr.SessionID)
+		for _, c := range cps {
+			fmt.Fprintf(&b, "  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
+		}
+		b.WriteString("\nRun `lt undo restore <turn>` (or 'last') to restore.")
+		m.appendBlock(helpStyle.Render(b.String()))
+	} else {
+		m.appendBlock(helpStyle.Render(fmt.Sprintf("To restore to turn %s: quit the session and run:\n  lt undo restore %s", parts[1], parts[1])))
+	}
+	m.textarea.Reset()
+}
+
+// handlePlan processes /plan, /plan off and /plan run. It returns the text to
+// send when the command starts a turn (/plan run with a plan); otherwise the
+// bool is false and no turn starts. The status line is the feedback for
+// toggling: it shows "Plan mode" while it is on.
+func (m *agentChatModel) handlePlan(input string) (string, bool) {
+	m.textarea.Reset()
+	rest := strings.TrimSpace(strings.TrimPrefix(input, "/plan"))
+	switch rest {
+	case "":
+		m.planMode = true
+		m.rt.setPlanMode(m.ag, true)
+	case "off":
+		m.planMode = false
+		m.rt.setPlanMode(m.ag, false)
+	case "run":
+		if !m.havePlan {
+			m.appendBlock(helpStyle.Render("No plan yet. Use /plan and describe the task first."))
+			return "", false
+		}
+		// End plan mode and carry the plan out.
+		m.planMode = false
+		m.rt.setPlanMode(m.ag, false)
+		return planRunPrompt, true
+	default:
+		m.appendBlock(helpStyle.Render("Usage: /plan · /plan off · /plan run"))
+	}
+	return "", false
 }
 
 // waitForAgentMsg returns a command that blocks until the next worker message.
@@ -88,6 +197,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		// Confirmation modal intercepts input without touching the worker's
 		// liveness — we just answer the decision channel.
+		if m.awaitConfirm && (msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown) {
+			var cmd tea.Cmd
+			m.viewport, cmd = m.viewport.Update(msg)
+			return m, cmd
+		}
 		if m.awaitConfirm {
 			switch msg.String() {
 			case "y", "Y":
@@ -117,13 +231,33 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if input == "exit" || input == "quit" {
 				return m, tea.Quit
 			}
+			if strings.HasPrefix(input, "/undo") {
+				m.handleUndo(input)
+				m.refresh()
+				return m, tea.Batch(cmds...)
+			}
+			if input == "/plan" || strings.HasPrefix(input, "/plan ") {
+				if next, ok := m.handlePlan(input); ok {
+					input = next // /plan run: carry the plan out
+				} else {
+					m.refresh()
+					return m, tea.Batch(cmds...)
+				}
+			}
 			if expanded, err := expandReferences(input); err == nil {
 				input = expanded
 			}
+			m.err = nil // a new turn clears the previous error
 			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(input))
-			m.messages = append(m.messages, client.ChatMessage{Role: "user", Content: input})
+			sent := input
+			if m.planMode {
+				sent = planModePrompt + "\n" + input
+			}
+			m.messages = append(m.messages, client.ChatMessage{Role: "user", Content: sent})
 			m.textarea.Reset()
 			m.running = true
+			m.turnIsPlan = m.planMode
+			m.pendingTask = input
 			m.startTurn()
 			m.refresh()
 			cmds = append(cmds, m.spinner.Tick)
@@ -139,18 +273,47 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.flushStream()
 		m.awaitConfirm = true
 		m.confirmAction = msg.action
+		m.confirmDanger = msg.action == "run_command" && shellrun.IsDangerous(msg.detail)
 		m.confirmDetail = msg.detail
+		if lipgloss.Height(m.wrap(msg.detail)) > m.height/3 {
+			// Too tall for the box below: everything that is being approved
+			// must be readable, so it goes where it can be scrolled.
+			m.appendBlock(toolLineStyle.Render(msg.action) + "\n" + msg.detail)
+			m.confirmDetail = "the call shown above (PgUp/PgDn to scroll)"
+		}
 		m.refresh()
 		return m, waitForAgentMsg(m.events)
 
 	case agentTurnDoneMsg:
 		m.flushStream()
 		m.running = false
+		wasPlan := m.turnIsPlan
+		m.turnIsPlan = false
 		if msg.err != nil {
 			m.err = msg.err
+			var fe *agent.FailureError
+			if errors.As(msg.err, &fe) && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(msg.final) != "" {
+				// A retries-exhausted fallback produced a real answer: keep it
+				// in history rather than dropping the turn.
+				m.messages = msg.messages
+				m.mapReady = true
+			} else {
+				// Drop the failed user turn so history stays consistent.
+				m.messages = m.messages[:len(m.messages)-1]
+			}
 		} else {
 			m.messages = msg.messages
+			m.mapReady = true
+			if wasPlan {
+				var notice string
+				notice, m.havePlan = planTurnNotice(m.pendingTask, msg.final)
+				m.appendBlock(helpStyle.Render(notice))
+			} else if m.pendingTask == planRunPrompt {
+				m.havePlan = false // carried out; a failed run can be repeated
+			}
 		}
+		// The turn's checkpoint emitter pruned to retention when it finished
+		// in the worker goroutine; nothing to do here.
 		m.refresh()
 		return m, waitForAgentMsg(m.events)
 
@@ -164,18 +327,14 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		vpHeight := msg.Height - 10
-		if vpHeight < 3 {
-			vpHeight = 3
-		}
 		if !m.ready {
-			m.viewport = viewport.New(msg.Width-4, vpHeight)
+			m.viewport = viewport.New(m.innerWidth(), 3)
+			m.viewport.KeyMap = scrollKeys
 			m.ready = true
-		} else {
-			m.viewport.Width = msg.Width - 4
-			m.viewport.Height = vpHeight
 		}
-		m.textarea.SetWidth(msg.Width - 4)
+		m.viewport.Width = m.innerWidth()
+		// The box around the input takes 4 columns: border and padding.
+		m.textarea.SetWidth(m.innerWidth() - 4)
 		m.refresh()
 	}
 
@@ -193,9 +352,32 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *agentChatModel) startTurn() {
 	history := make([]client.ChatMessage, len(m.messages))
 	copy(history, m.messages)
+	needMap := !m.mapReady && m.rt != nil
+
+	// Wrap the model's original Emit with a fresh checkpoint emitter for this
+	// turn (never wrap a wrapper). It snapshots lazily, just before the first
+	// mutating tool, so the worker's Emit calls flow through it. The emitter
+	// always gets the runtime's FULL registry: subagent writes must be seen
+	// even while plan mode swaps the agent to its read-only copy.
+	if m.baseEmit == nil {
+		m.baseEmit = m.ag.Emit
+	}
+	registry := m.ag.Registry
+	if m.rt != nil {
+		registry = m.rt.full
+	}
+	tr := newCheckpointEmitter(m.baseEmit, registry, m.cpMgr)
+	m.ag.Emit = tr.emit
+
 	go func() {
-		updated, _, err := m.ag.RunTurn(context.Background(), history)
-		m.events <- agentTurnDoneMsg{messages: updated, err: err}
+		if needMap {
+			// Building the map can take up to 3 seconds; do it here, in the
+			// worker, so the screen never freezes.
+			history = m.rt.withRepoMap(context.Background(), history)
+		}
+		updated, final, err := m.ag.RunTurn(context.Background(), history)
+		tr.finish()
+		m.events <- agentTurnDoneMsg{messages: updated, final: final, err: err}
 	}()
 }
 
@@ -208,24 +390,124 @@ func (m *agentChatModel) handleEvent(e agent.Event) {
 			m.turnProduced = true
 		}
 		m.stream += e.Token
+	case agent.EventCompacted:
+		m.appendBlock(dimStyle.Render(fmt.Sprintf("↻ context compacted: about %s → %s tokens",
+			formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))))
 	case agent.EventToolRequested:
 		m.turnProduced = true
 		m.flushStream()
 		m.toolCount++
-		m.appendBlock(toolLineStyle.Render(fmt.Sprintf("→ %s %s", e.Tool, e.Args)))
+		arrow := "→"
+		if e.Agent != "" {
+			// Subagent calls are indented under the main agent's line.
+			arrow = "  ↳"
+		}
+		m.appendBlock(toolLineStyle.Render(fmt.Sprintf("%s %s %s", arrow, e.Tool, e.Args)))
 	case agent.EventToolResult:
 		if e.Declined {
 			m.appendBlock(helpStyle.Render("  (declined)"))
+		} else if e.Err != nil {
+			// A hook blocked the call; show its reason next to the line.
+			if msg := e.Err.Error(); isHookBlock(msg) {
+				m.appendBlock(errorMsgStyle.Render("  (" + msg + ")"))
+			}
+		}
+		if rows, ok := parseTodoEvent(e); ok {
+			m.todos = rows
 		}
 	case agent.EventError:
 		m.flushStream()
 		m.err = e.Err
+		if e.Code != "" {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("✗ failure [%s]", e.Code)))
+		}
 	case agent.EventDone:
 		m.flushStream()
-		if !m.turnProduced {
+		m.tokenTotal += e.Usage.TotalTokens
+		if e.Code != "" {
+			m.appendBlock(errorMsgStyle.Render(fmt.Sprintf("⚠ finished with failure [%s]", e.Code)))
+		} else if !m.turnProduced {
 			m.appendBlock(helpStyle.Render("(no response — the model returned nothing. Try a higher --max-tokens or a non-reasoning model.)"))
 		}
 	}
+}
+
+// scrollKeys moves the transcript. The viewport's own defaults include plain
+// letters and the space bar, which would scroll it while the user types.
+var scrollKeys = viewport.KeyMap{
+	PageDown: key.NewBinding(key.WithKeys("pgdown")),
+	PageUp:   key.NewBinding(key.WithKeys("pgup")),
+	Up:       key.NewBinding(key.WithKeys("up")),
+	Down:     key.NewBinding(key.WithKeys("down")),
+}
+
+// innerWidth is the room inside the screen's own margins.
+func (m agentChatModel) innerWidth() int {
+	return max(m.width-appStyle.GetHorizontalFrameSize(), 20)
+}
+
+// wrap breaks lines that are wider than the screen; without it they are cut.
+func (m agentChatModel) wrap(s string) string {
+	return ansi.Wrap(s, m.innerWidth(), "")
+}
+
+// viewportHeight is what the header and the area below leave for the
+// transcript.
+func (m agentChatModel) viewportHeight() int {
+	used := appStyle.GetVerticalFrameSize() + lipgloss.Height(m.headerView()) + lipgloss.Height(m.footerView())
+	return max(m.height-used, 3)
+}
+
+// parseTodoEvent extracts the task list from a successful todo_write result.
+// The arguments are validated the same way the tool does, so a declined or
+// rejected call never overwrites the displayed list.
+func parseTodoEvent(e agent.Event) ([]todoRow, bool) {
+	if e.Tool != "todo_write" || e.Declined || e.Err != nil || len(e.RawArgs) == 0 {
+		return nil, false
+	}
+	var a struct {
+		Todos []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		} `json:"todos"`
+	}
+	if err := json.Unmarshal(e.RawArgs, &a); err != nil || len(a.Todos) == 0 {
+		return nil, false
+	}
+	rows := make([]todoRow, 0, len(a.Todos))
+	for _, td := range a.Todos {
+		if strings.TrimSpace(td.Content) == "" {
+			return nil, false
+		}
+		switch td.Status {
+		case "pending", "in_progress", "completed":
+		default:
+			return nil, false
+		}
+		rows = append(rows, todoRow{content: td.Content, status: td.Status})
+	}
+	return rows, true
+}
+
+// todoStrip renders the agent's current task list as a compact status line.
+func (m agentChatModel) todoStrip() string {
+	if len(m.todos) == 0 {
+		return ""
+	}
+	done := 0
+	parts := make([]string, 0, len(m.todos))
+	for _, td := range m.todos {
+		mark := "○"
+		switch td.status {
+		case "completed":
+			mark = "✓"
+			done++
+		case "in_progress":
+			mark = "→"
+		}
+		parts = append(parts, mark+" "+td.content)
+	}
+	return todoStyle.Render(fmt.Sprintf("Tasks %d/%d: ", done, len(m.todos)) + strings.Join(parts, "  "))
 }
 
 // flushStream finalizes any in-progress assistant text into a rendered block.
@@ -248,6 +530,7 @@ func (m *agentChatModel) refresh() {
 	if !m.ready {
 		return
 	}
+	m.viewport.Height = m.viewportHeight()
 	var b strings.Builder
 	b.WriteString(strings.Join(m.blocks, "\n\n"))
 	if live := m.stream; strings.TrimSpace(live) != "" {
@@ -256,7 +539,7 @@ func (m *agentChatModel) refresh() {
 		}
 		b.WriteString(assistantStyle.Render(" Assistant ") + "\n" + live)
 	}
-	m.viewport.SetContent(b.String())
+	m.viewport.SetContent(m.wrap(b.String()))
 	m.viewport.GotoBottom()
 }
 
@@ -264,51 +547,93 @@ func (m agentChatModel) View() string {
 	if !m.ready {
 		return "Starting agentic chat..."
 	}
-	var b strings.Builder
-	header := headerStyle.Render("🦙 LlamaTerm Agentic Chat")
-	status := statusStyle.Render(fmt.Sprintf("Model: %s • Tools: %d", m.model, m.toolCount))
-	b.WriteString(header + "  " + status + "\n\n")
-	b.WriteString(m.viewport.View() + "\n")
-
-	if m.err != nil {
-		b.WriteString(errorMsgStyle.Render("Error: "+m.err.Error()) + "\n")
+	// The area below grows and shrinks between refreshes (approval, spinner).
+	atBottom := m.viewport.AtBottom()
+	m.viewport.Height = m.viewportHeight()
+	if atBottom {
+		m.viewport.GotoBottom()
 	}
+	return appStyle.Render(m.headerView() + "\n" + m.viewport.View() + "\n" + m.footerView())
+}
 
+// headerView is the title box with the status next to it, or below it when the
+// window is too narrow.
+func (m agentChatModel) headerView() string {
+	title := headerStyle.MarginBottom(0).Render("🦙 LlamaTerm Agentic Chat")
+	status := fmt.Sprintf("Model: %s • Tools: %d", m.model, m.toolCount)
+	if m.planMode {
+		status += " • Plan mode"
+	}
+	if m.tokenTotal > 0 {
+		status += " • " + formatThousands(int64(m.tokenTotal)) + " tokens"
+	}
+	line := statusStyle.MarginTop(0).Render(status)
+	if lipgloss.Width(title)+2+lipgloss.Width(line) <= m.innerWidth() {
+		return lipgloss.JoinHorizontal(lipgloss.Center, title, "  ", line) + "\n"
+	}
+	return title + "\n" + m.wrap(line) + "\n"
+}
+
+// footerView is everything below the transcript: tasks, the last error, and
+// the input box, the spinner or the approval question.
+func (m agentChatModel) footerView() string {
+	var b strings.Builder
+	if s := m.todoStrip(); s != "" {
+		b.WriteString(m.wrap(s) + "\n")
+	}
+	if m.err != nil {
+		b.WriteString(m.wrap(errorMsgStyle.Render("Error: "+m.err.Error())) + "\n")
+	}
 	switch {
 	case m.awaitConfirm:
 		warn := ""
-		if m.confirmAction == "run_command" && shellrun.IsDangerous(m.confirmDetail) {
+		if m.confirmDanger {
 			warn = "  " + errorMsgStyle.Render("⚠ dangerous")
 		}
-		b.WriteString(inputStyle.Render(fmt.Sprintf("Run %s?  %s%s", modelSelectorStyle.Render(m.confirmAction), m.confirmDetail, warn)) + "\n")
+		question := fmt.Sprintf("Run %s?  %s%s", modelSelectorStyle.Render(m.confirmAction), m.confirmDetail, warn)
+		b.WriteString(inputStyle.Render(ansi.Wrap(question, m.innerWidth()-4, "")) + "\n")
 		b.WriteString(helpStyle.Render("y = approve • any other key = decline"))
 	case m.running:
 		b.WriteString(m.spinner.View() + " Working...\n")
 		b.WriteString(helpStyle.Render("Ctrl+C to quit"))
 	default:
 		b.WriteString(inputStyle.Render(m.textarea.View()) + "\n")
-		b.WriteString(helpStyle.Render("Enter to send • 'exit' or Ctrl+C to quit"))
+		b.WriteString(m.wrap(helpStyle.Render("Enter to send • /undo · /plan · 'exit' or Ctrl+C to quit")))
 	}
-	return appStyle.Render(b.String())
+	return b.String()
 }
 
 // runAgenticChatTUI is the Bubble Tea frontend entry point for `lt chat --agent`
 // in a TTY.
 func runAgenticChatTUI() error {
-	ws, registry, cleanup, err := buildAgentRuntime()
+	ctx := context.Background()
+	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	_ = ws
+	defer rt.cleanup()
 
 	events := make(chan tea.Msg, 256)
 	decision := make(chan bool, 1)
 
-	apiClient := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
-	sys := agent.DefaultSystemPrompt
-	if s := activeRoleSystem(); s != "" {
-		sys = s
+	base := agentSystemPrompt(rt.full)
+
+	// Load session history if --session was given. A resumed conversation
+	// keeps the system message it was started with.
+	initialMessages := []client.ChatMessage{{Role: "system", Content: base}}
+	if sessionName != "" {
+		sess, lerr := loadSessionFull(sessionName)
+		if lerr != nil {
+			return lerr
+		}
+		if sess != nil {
+			if notice := sessionMismatchNotice(sess.Model, cfg.Model); notice != "" {
+				fmt.Println(notice)
+			}
+			if len(sess.Messages) > 0 {
+				initialMessages = ensureSystemMessage(base, sess.Messages)
+			}
+		}
 	}
 
 	confirm := agent.ConfirmFunc(nil)
@@ -319,17 +644,10 @@ func runAgenticChatTUI() error {
 		}
 	}
 
-	ag := &agent.Agent{
-		Client:        apiClient,
-		Registry:      registry,
-		MaxIterations: agentMaxIter,
-		MaxTokens:     cfg.MaxTokens,
-		Temperature:   cfg.Temperature,
-		Emit:          func(e agent.Event) { events <- agentEventMsg{ev: e} },
-		Confirm:       confirm,
-		Audit:         auditLogger(),
-		Stream:        cfg.Stream,
-	}
+	ag := rt.newAgent()
+	ag.Emit = func(e agent.Event) { events <- agentEventMsg{ev: e} }
+	ag.Confirm = confirm
+	ag.Audit = auditLogger()
 
 	ta := textarea.New()
 	ta.Placeholder = "Ask the agent to do something..."
@@ -341,17 +659,48 @@ func runAgenticChatTUI() error {
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(primaryColor)
 
+	// Checkpoint manager — each mutating turn is snapshotted so users can undo.
+	cpMgr, _ := newCheckpointManager()
+
 	m := agentChatModel{
 		ag:       ag,
+		rt:       rt,
 		model:    cfg.Model,
-		messages: []client.ChatMessage{{Role: "system", Content: sys}},
+		messages: initialMessages,
 		events:   events,
 		decision: decision,
 		textarea: ta,
 		spinner:  sp,
+		cpMgr:    cpMgr,
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err = p.Run()
-	return err
+	// Render any loaded session messages into the viewport so the user can
+	// see the conversation history before continuing.
+	for _, msg := range initialMessages {
+		switch msg.Role {
+		case "system":
+			continue
+		case "user":
+			m.appendBlock(userStyle.Render(" You ") + "\n" + userMsgStyle.Render(visibleText(msg.Content)))
+		case "assistant":
+			if strings.TrimSpace(msg.Content) == "" {
+				continue // tool-call-only replies have no text to show
+			}
+			m.appendBlock(assistantStyle.Render(" Assistant ") + "\n" + strings.TrimRight(renderMarkdown(msg.Content), "\n"))
+		}
+	}
+
+	final, perr := runTUIProgramFunc(m)
+
+	// Persist session state on exit.
+	if fm, ok := final.(agentChatModel); ok && sessionName != "" {
+		if fm.running {
+			// Quit in the middle of a turn: its question has no answer yet.
+			fm.messages = fm.messages[:len(fm.messages)-1]
+		}
+		if serr := saveSession(sessionName, cfg.Model, fm.messages); serr != nil {
+			return serr
+		}
+	}
+	return perr
 }

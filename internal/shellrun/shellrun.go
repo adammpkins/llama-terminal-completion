@@ -28,6 +28,11 @@ var dangerousPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`chmod\s+-R\s+777\s+/`), // recursive chmod on root
 	regexp.MustCompile(`curl.*\|\s*bash`),      // pipe to bash
 	regexp.MustCompile(`wget.*\|\s*bash`),
+	// Windows: wiping a drive or folder tree, formatting, download-and-run.
+	regexp.MustCompile(`(?i)remove-item\b.*-recurse.*\b[a-z]:[\\/]?(\s|"|'|\*|$)`),
+	regexp.MustCompile(`(?i)\b(rd|rmdir|del|erase)\s+(.*\s)?/s\b`),
+	regexp.MustCompile(`(?i)\bformat(\.com)?\s+[a-z]:`),
+	regexp.MustCompile(`(?i)\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(iex|invoke-expression)`),
 }
 
 // IsDangerous reports whether a command matches a known dangerous pattern.
@@ -40,22 +45,10 @@ func IsDangerous(command string) bool {
 	return false
 }
 
-// ResolveShell picks the shell to use: the configured value, else $SHELL,
-// else /bin/sh.
-func ResolveShell(configured string) string {
-	if configured != "" {
-		return configured
-	}
-	if s := os.Getenv("SHELL"); s != "" {
-		return s
-	}
-	return "/bin/sh"
-}
-
 // RunInteractive runs command through shell with the process's standard
 // streams wired to os.Stdin/Stdout/Stderr — for foreground, interactive use.
 func RunInteractive(command, shell string) error {
-	cmd := exec.Command(ResolveShell(shell), "-c", command)
+	cmd := shellCommand(context.Background(), command, shell)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -74,7 +67,7 @@ func RunInteractive(command, shell string) error {
 // the model. A non-zero exit is returned as an error with the captured output
 // included so callers can surface it.
 func RunCapture(ctx context.Context, command, shell string) (string, error) {
-	cmd := exec.CommandContext(ctx, ResolveShell(shell), "-c", command)
+	cmd := shellCommand(ctx, command, shell)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {

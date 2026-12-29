@@ -44,9 +44,10 @@ func sessionPath(name string) string {
 	return filepath.Join(getSessionsDir(), sanitizeFilename(name)+".json")
 }
 
-// loadSession returns the session's messages, or an empty slice if the session
-// does not exist yet.
-func loadSession(name string) ([]client.ChatMessage, error) {
+// loadSessionFull returns the full Session (model metadata + messages), or nil
+// if the session does not exist yet. Callers that only need messages should
+// prefer loadSession; this is used when model-mismatch detection is required.
+func loadSessionFull(name string) (*Session, error) {
 	data, err := os.ReadFile(sessionPath(name))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -57,6 +58,19 @@ func loadSession(name string) ([]client.ChatMessage, error) {
 	var s Session
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse session %q: %w", name, err)
+	}
+	return &s, nil
+}
+
+// loadSession returns the session's messages, or an empty slice if the session
+// does not exist yet.
+func loadSession(name string) ([]client.ChatMessage, error) {
+	s, err := loadSessionFull(name)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		return nil, nil
 	}
 	return s.Messages, nil
 }
@@ -166,7 +180,7 @@ var sessionShowCmd = &cobra.Command{
 			if m.Role == "system" {
 				continue
 			}
-			fmt.Printf("\n[%s]\n%s\n", m.Role, m.Content)
+			fmt.Printf("\n[%s]\n%s\n", m.Role, visibleText(m.Content))
 		}
 		return nil
 	},

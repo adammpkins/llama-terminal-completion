@@ -16,6 +16,8 @@ lt cmd "compress all images in this folder"
 - 💬 **Streaming** — Real-time response display
 - 🤖 **Agentic** — `lt agent` (and `lt chat --agent`) run multi-step tool-use loops with live streaming
 - 🧰 **Tools & MCP** — Built-in toolset plus any Model Context Protocol server
+- 🗺️ **Plans & repo map** — `lt agent --plan` plans first; the agent starts with a map of your repository
+- ↩️ **Undo** — every agent turn that changes files can be rolled back (`lt undo`)
 - 🎭 **Roles** — Named system-prompt presets (`-r code-reviewer`)
 - 🧵 **Sessions** — Named, persistent context across invocations (`--session`)
 - 📚 **RAG** — Index files/dirs/URLs and retrieve cited context for answers
@@ -23,13 +25,15 @@ lt cmd "compress all images in this folder"
 - 🧱 **Structured output** — JSON-schema-constrained responses
 - 🔗 **Inline context** — `@file` and `@url` references expanded into prompts
 - ⌨️ **Shell widget** — Ctrl-G command-line completion (`lt widget`)
-- 🛡️ **Safe** — Command confirmation, dangerous-command detection, audit log
+- 🛡️ **Safe** — Command confirmation, dangerous-command detection, your own hooks, audit log
 - 🔁 **Reliable** — Automatic retry with backoff on transient API errors
 - ⚙️ **Configurable** — Config files, env vars, or CLI flags
 
 ## Quick Start
 
 ### Install
+
+Download a ready-made binary for Windows, macOS or Linux from the [releases page](https://github.com/adammpkins/llama-terminal-completion/releases), unpack it and put `lt` on your `PATH`. Or build it:
 
 ```bash
 # Quick install (requires Go)
@@ -94,6 +98,8 @@ export OPENAI_API_KEY=sk-...
 lt --base-url https://api.openai.com/v1 --model gpt-4o ask "Hello"
 ```
 
+On Windows the file is `%AppData%\lt\config.yaml`, on macOS `~/Library/Application Support/lt/config.yaml`; `lt config init` creates it in the right place. Every setting, with its default, is in [config.example.yaml](config.example.yaml).
+
 ## Supported Providers
 
 | Provider | Base URL | Notes |
@@ -114,6 +120,9 @@ lt --base-url https://api.openai.com/v1 --model gpt-4o ask "Hello"
 | `lt copy <question>` | Ask and copy to clipboard |
 | `lt chat` | Interactive chat session (`--agent` for tools in chat) |
 | `lt agent <task>` | Run a multi-step agentic task with tools (alias: `lt do`) |
+| `lt plan list\|show` | Saved plans from `lt agent --plan` |
+| `lt undo [restore <n\|last>]` | List and restore the states before agent turns |
+| `lt stats` | Tokens, time and tool calls of past agent runs (`--days`, `--json`) |
 | `lt explain <file>` | Explain code or file contents |
 | `lt fix <error>` | Get help fixing an error |
 | `lt role list\|show\|add` | Manage roles (system-prompt presets) |
@@ -151,7 +160,9 @@ lt ask:
 
 lt agent:
   -y, --yes         Skip confirmation prompts for write/exec tools
-  --max-iterations  Maximum model round-trips (default 12)
+  --plan            Investigate read-only and save a plan
+  --from-plan       Carry out a saved plan (name or "last")
+  --max-iterations  Maximum model round-trips (default 25)
   --allow-outside   Allow file access outside the working directory
   --tools           Restrict to a comma-separated subset of tools
   --mcp             Mount tools from configured MCP servers
@@ -161,6 +172,7 @@ lt agent:
 lt chat:
   --agent           Enable tools in chat (agentic REPL)
   -R, --resume      Resume a previous conversation
+  --session         Reuse and extend a named session for context
 ```
 
 ### Roles
@@ -177,7 +189,7 @@ Built-in roles: `shell`, `code-reviewer`, `commit-message`. User roles live in `
 
 ### Agent (tool use)
 
-`lt agent` runs a bounded, confirmation-gated loop where the model can read/write files, run shell commands, and fetch URLs:
+`lt agent` runs a bounded, confirmation-gated loop where the model can read, search and write files, run shell commands, search the web and fetch URLs:
 
 ```bash
 lt agent "create hello.txt with 'hi', then read it back"
@@ -189,6 +201,42 @@ Write and command-execution tools prompt for confirmation (reusing the dangerous
 
 > **Tool calling requires a function-calling-capable endpoint** (e.g. local Ollama models like `qwen3.5`/`gpt-oss`, or OpenAI). If the endpoint ignores the `tools` parameter, `lt` warns that no tools were called rather than letting the model pretend to act.
 
+**Plan first.** With `--plan` the agent only has read-only tools and its answer is saved as a plan:
+
+```bash
+lt agent --plan "add a --json flag to the list command"
+lt plan show last
+lt agent --from-plan last
+```
+
+**Undo.** The state before a turn's first change is kept: `lt undo` lists the checkpoints, `lt undo restore last` goes back. Your branch, HEAD and index are never touched.
+
+**Context.** Inside a git repository the agent starts with a map of the most used definitions, sized to the model's window. Long conversations are compacted before they overflow. If your server does not report its window, set `context_window` in the config (or `LT_CONTEXT_WINDOW`). `repo_map: false` turns the map off.
+
+**Subagents.** The model can hand a side task to a subagent with its own fresh context, which reports back only its answer. `subagents: false` turns this off.
+
+**Web search** needs no key. Set `LT_SEARCH_URL` to use your own SearXNG server, or `LT_SEARCH_DISABLE_BING=1` to leave Bing out.
+
+**Exit codes.** `lt agent` never reports a failed run as success: 3 = retries used up, 4 = the model called a tool that does not exist, 5 = the context overflowed, 6 = stopped in a loop or at the iteration limit, 1 = anything else.
+
+### Hooks
+
+Hooks are your own commands, run before and after the agent's tool calls. They are read only from your config folder (`hooks.yaml` next to `config.yaml`), never from a project:
+
+```yaml
+pre_tool:
+  - name: no-secrets
+    tools: [write_file, edit_file, run_command]   # empty = every tool; globs work
+    command: ["python", "/home/me/bin/guard.py"]
+post_tool:
+  - name: vet
+    tools: [edit_file, write_file]
+    command: ["go", "vet", "./..."]
+    timeout_seconds: 30                           # default 10
+```
+
+The call arrives as JSON on stdin. A `pre_tool` hook that exits with 2 blocks the call and its stderr is the reason; a hook that breaks blocks too, unless it has `on_error: allow`. What a `post_tool` hook prints is added to the tool's result. A hook that guards files should name `run_command` as well, because a shell command can write any file.
+
 ### Tools in chat
 
 `lt chat --agent` is an interactive REPL where each turn can use tools, with context preserved across turns:
@@ -198,6 +246,8 @@ lt chat --agent              # read/write files, run commands, fetch URLs
 lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount an MCP server's tools
 ```
+
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` restores an earlier state.
 
 ### Sessions
 
