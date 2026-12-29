@@ -612,3 +612,18 @@ func TestRender(t *testing.T) {
 		t.Errorf("Render = %q, want %q", buf.String(), want)
 	}
 }
+
+func TestRunWrongPathPointsAtTheBaseURL(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	got := map[string]Result{}
+	for _, r := range Run(context.Background(), Input{BaseURL: srv.URL, Model: "m", StateDir: t.TempDir()}, nil) {
+		got[r.Name] = r
+	}
+	if r := got["chat"]; r.Status != StatusFail || r.Fix != v1Fix {
+		t.Errorf("chat = %+v", r)
+	}
+	if r := got["tool calls"]; r.Status != StatusSkip || r.Fix != "" {
+		t.Errorf("tool calls = %+v, want a skip: no model answered", r)
+	}
+}
