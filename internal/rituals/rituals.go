@@ -41,7 +41,7 @@ type Ritual struct {
 	Enabled   bool      `json:"enabled"`
 	LastRun   time.Time `json:"last_run"`
 	LastExit  int       `json:"last_exit"`
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt time.Time `json:"created_at"` // or when it was last replaced or turned on again
 }
 
 // Path returns where the ritual store is kept: <config dir>/lt/rituals.json.
@@ -98,6 +98,20 @@ func validate(r Ritual) error {
 		return fmt.Errorf("ritual %q: dir %q must be an absolute path", r.Name, r.Dir)
 	}
 	return nil
+}
+
+// Next returns the first scheduled moment after the last run, or after
+// CreatedAt when that is later, so changing a ritual never makes it due.
+func (r Ritual) Next(loc *time.Location) (time.Time, error) {
+	s, err := ParseSchedule(r.Schedule)
+	if err != nil {
+		return time.Time{}, err
+	}
+	base := r.CreatedAt
+	if r.LastRun.After(base) {
+		base = r.LastRun
+	}
+	return s.Next(base.In(loc)), nil
 }
 
 // Save adds r to the file at path, or replaces the existing ritual with the
@@ -167,15 +181,11 @@ func Due(all []Ritual, now time.Time) []Ritual {
 		if !r.Enabled {
 			continue
 		}
-		base := r.CreatedAt
-		if !r.LastRun.IsZero() {
-			base = r.LastRun
-		}
-		s, err := ParseSchedule(r.Schedule)
+		next, err := r.Next(now.Location())
 		if err != nil {
 			continue
 		}
-		if !s.Next(base.In(now.Location())).After(now) {
+		if !next.After(now) {
 			out = append(out, r)
 		}
 	}
