@@ -257,6 +257,7 @@ func TestAnswerLimitFollowsAWindowLearnedLater(t *testing.T) {
 	agentSandbox(t)
 	setupTestConfig(srv.URL + "/v1")
 	cfg.MaxTokens = 0
+	cfg.ContextWindow = 0 // ask the server
 	rt, err := newAgentRuntime(context.Background())
 	if err != nil {
 		t.Fatal(err)
