@@ -113,6 +113,11 @@ func TestGitHooksCmdRejectsForeignPrograms(t *testing.T) {
 	if _, err := gitHookCLI(t, "git-hook", "install", "pre-commit", "--run", "-m llama3.2 ask hi"); err == nil || !strings.Contains(err.Error(), "subcommand") {
 		t.Errorf("--run starting with a flag: err = %v", err)
 	}
+	for _, run := range []string{"go test ./...", "lt ci hi"} {
+		if _, err := gitHookCLI(t, "git-hook", "install", "pre-commit", "--run", run); err == nil || !strings.Contains(err.Error(), "no command") {
+			t.Errorf("--run %q: err = %v", run, err)
+		}
+	}
 	if _, statErr := os.Stat(filepath.Join(gitHookHooksDir(t), "pre-commit")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Error("no hook file may be created")
 	}

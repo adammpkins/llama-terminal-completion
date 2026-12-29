@@ -42,6 +42,7 @@ Examples:
   lt memory search windows     # Find notes matching a query
   lt memory forget a1b2c3d4    # Remove one note (unique prefixes work)
   lt memory clear --yes        # Remove every note`,
+	Args: cobra.NoArgs,
 	RunE: runMemoryList,
 }
 
@@ -126,9 +127,9 @@ func runMemoryList(cmd *cobra.Command, _ []string) error {
 	if es == nil {
 		es = []memory.Entry{}
 	}
-	if len(es) == 0 {
-		fmt.Fprintln(w, "No notes yet.")
-		fmt.Fprintln(w, "Add one with 'lt memory add \"text\"'; agent runs add their own with the remember tool.")
+	if len(es) == 0 && !memoryJSON {
+		_, _ = fmt.Fprintln(w, "No notes yet.")
+		_, _ = fmt.Fprintln(w, "Add one with 'lt memory add \"text\"'; agent runs add their own with the remember tool.")
 		return nil
 	}
 	if memoryJSON {
@@ -136,11 +137,11 @@ func runMemoryList(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return fmt.Errorf("encode notes: %w", err)
 		}
-		fmt.Fprintln(w, string(data))
+		_, _ = fmt.Fprintln(w, string(data))
 		return nil
 	}
 	for _, e := range es {
-		fmt.Fprintln(w, memoryLine(e))
+		_, _ = fmt.Fprintln(w, memoryLine(e))
 	}
 	return nil
 }
@@ -158,12 +159,12 @@ func runMemoryAdd(cmd *cobra.Command, args []string) error {
 	}
 	w := cmd.OutOrStdout()
 	if memory.Redact(args[0]) != args[0] {
-		fmt.Fprintln(w, "Warning: the text contained a secret and was redacted.")
+		_, _ = fmt.Fprintln(w, "Warning: the text contained a secret and was redacted.")
 	}
 	if created {
-		fmt.Fprintf(w, "Added %s [%s]: %s\n", e.ID[:8], e.Kind, e.Text)
+		_, _ = fmt.Fprintf(w, "Added %s [%s]: %s\n", e.ID[:8], e.Kind, e.Text)
 	} else {
-		fmt.Fprintf(w, "Already known, refreshed %s [%s]: %s\n", e.ID[:8], e.Kind, e.Text)
+		_, _ = fmt.Fprintf(w, "Already known, refreshed %s [%s]: %s\n", e.ID[:8], e.Kind, e.Text)
 	}
 	return nil
 }
@@ -177,11 +178,11 @@ func runMemorySearch(cmd *cobra.Command, args []string) error {
 	w := cmd.OutOrStdout()
 	hits := store.Search(args[0], memorySearchLimit)
 	if len(hits) == 0 {
-		fmt.Fprintf(w, "No notes match %q.\n", args[0])
+		_, _ = fmt.Fprintf(w, "No notes match %q.\n", args[0])
 		return nil
 	}
 	for _, e := range hits {
-		fmt.Fprintln(w, memoryLine(e))
+		_, _ = fmt.Fprintln(w, memoryLine(e))
 	}
 	return nil
 }
@@ -194,6 +195,9 @@ func runMemoryForget(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	prefix := strings.ToLower(strings.TrimSpace(args[0]))
+	if prefix == "" {
+		return fmt.Errorf("an id is needed; `lt memory` lists them")
+	}
 	es := store.List()
 	var target *memory.Entry
 	for i := range es {
@@ -211,7 +215,7 @@ func runMemoryForget(cmd *cobra.Command, args []string) error {
 	if err := store.Forget(target.ID); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Forgot %s [%s]: %s\n", target.ID[:8], target.Kind, target.Text)
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Forgot %s [%s]: %s\n", target.ID[:8], target.Kind, target.Text)
 	return nil
 }
 
@@ -224,17 +228,17 @@ func runMemoryClear(cmd *cobra.Command, _ []string) error {
 	w := cmd.OutOrStdout()
 	n := len(store.List())
 	if n == 0 {
-		fmt.Fprintln(w, "No notes to clear.")
+		_, _ = fmt.Fprintln(w, "No notes to clear.")
 		return nil
 	}
 	if !memoryYes && !memoryConfirm(fmt.Sprintf("Remove all %d notes? [y/N]: ", n)) {
-		fmt.Fprintln(w, "Kept the notes.")
+		_, _ = fmt.Fprintln(w, "Kept the notes.")
 		return nil
 	}
 	if err := os.Remove(store.Path()); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove memory file: %w", err)
 	}
-	fmt.Fprintf(w, "Cleared %d notes.\n", n)
+	_, _ = fmt.Fprintf(w, "Cleared %d notes.\n", n)
 	return nil
 }
 
@@ -244,6 +248,6 @@ func runMemoryPath(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), store.Path())
+	_, _ = fmt.Fprintln(cmd.OutOrStdout(), store.Path())
 	return nil
 }

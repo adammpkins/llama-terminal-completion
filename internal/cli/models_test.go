@@ -173,13 +173,12 @@ func TestModelsCmdListWithoutExtraModelsShowsExample(t *testing.T) {
 		"\n" +
 		"models:\n" +
 		"  - name: fast\n" +
-		"    model: qwen2.5:7b-instruct\n" +
+		"    model: qwen3.5:9b\n" +
 		"    gpu: card1\n" +
-		"    vram_gb: 8\n" +
-		"    max_parallel: 2\n" +
+		"    vram_gb: 7\n" +
 		"gpus:\n" +
 		"  - id: card1\n" +
-		"    vram_gb: 8\n"
+		"    vram_gb: 16\n"
 	if out.String() != want {
 		t.Errorf("output:\n%s\nwant:\n%s", out.String(), want)
 	}

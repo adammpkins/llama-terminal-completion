@@ -54,6 +54,7 @@ Examples:
   lt models             # List models and their measured stats
   lt models probe       # Measure every model
   lt models probe fast  # Measure one model`,
+	Args: cobra.NoArgs,
 	RunE: runModelsList,
 }
 
@@ -61,6 +62,7 @@ Examples:
 var modelsListCmd = &cobra.Command{
 	Use:   "list",
 	Short: "List models and their measured stats",
+	Args:  cobra.NoArgs,
 	RunE:  runModelsList,
 }
 
@@ -207,7 +209,7 @@ func renderModelsTable(w io.Writer, rows []modelsRow) {
 
 	unmeasured := false
 	for _, r := range rows {
-		if rowUnmeasured(r.Profile) {
+		if r.Profile == nil {
 			unmeasured = true
 			break
 		}
@@ -222,13 +224,12 @@ func renderModelsTable(w io.Writer, rows []modelsRow) {
 		_, _ = fmt.Fprintln(w)
 		_, _ = fmt.Fprint(w, `models:
   - name: fast
-    model: qwen2.5:7b-instruct
+    model: qwen3.5:9b
     gpu: card1
-    vram_gb: 8
-    max_parallel: 2
+    vram_gb: 7
 gpus:
   - id: card1
-    vram_gb: 8
+    vram_gb: 16
 `)
 	}
 }
@@ -278,13 +279,6 @@ func modelRowCells(r modelsRow, mainURL string, showServer bool) []string {
 		cells = append(cells, server)
 	}
 	return cells
-}
-
-// rowUnmeasured reports whether probing could still fill this row in: tools,
-// vision, speed or context missing. Config-only columns such as GPU and VRAM
-// do not count, because the probe cannot measure them.
-func rowUnmeasured(p *models.Profile) bool {
-	return p == nil || p.ToolTries == 0 || p.Vision == nil || p.TokensPerSecond <= 0 || p.ContextWindow <= 0
 }
 
 func dashIfEmpty(s string) string {

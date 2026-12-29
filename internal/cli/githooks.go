@@ -93,7 +93,12 @@ func checkRunArg(run string) error {
 	case strings.ContainsAny(first, `/\`) || strings.Contains(first, "."):
 		return fmt.Errorf(`--run %q starts with a program, not an lt subcommand: the hook runs "lt <arguments>"`, run)
 	}
-	return nil
+	for _, c := range rootCmd.Commands() {
+		if c.Name() == first || c.HasAlias(first) {
+			return nil
+		}
+	}
+	return fmt.Errorf(`--run %q: lt has no command %q; the hook runs "lt <arguments>"`, run, first)
 }
 
 // gitHookEnv is the environment git children run with: the process
