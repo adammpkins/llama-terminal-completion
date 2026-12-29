@@ -207,6 +207,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		MaxIterations:     d.parent.MaxIterations,
 		HardMaxIterations: d.parent.HardMaxIterations,
 		MaxTokens:         maxTokens,
+		RetryCutAnswer:    d.parent.RetryCutAnswer,
 		ContextWindow:     contextWindow,
 		WindowFunc:        windowFunc,
 		Temperature:       d.parent.Temperature,

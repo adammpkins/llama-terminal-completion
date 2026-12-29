@@ -70,7 +70,7 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 ### Tool calling & the agent loop
 
 - The client exposes `ChatCompletionWithOptions(messages, CompletionOptions{...})` (non-streamed) and `ChatCompletionStreamWithOptions(...)` which reassembles fragmented streaming `tool_calls` deltas by index. `Agent.Stream` selects which is used.
-- The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early).
+- The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early). What a thinking model thought (`ChatMessage.Reasoning`/`ReasoningContent`) goes back with its tool calls until the turn ends; it is dropped after a declined call, first in compaction, and before the history is returned.
 - `Agent.Audit` records every tool call; the CLI writes it to `~/.config/lt/agent-audit.jsonl` and warns if a run invokes zero tools (endpoint may not support function calling).
 - New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match.
 
@@ -86,7 +86,7 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 
 ### Context, plan mode and failures
 
-- **Compaction** (`agent/compact.go`): before a request that would not fit, old tool results are shortened first, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
+- **Compaction** (`agent/compact.go`): before a request that would not fit, old thinking goes first, then old tool results are shortened, then the middle is summarized. The newest user message survives verbatim. Token estimates are calibrated with what the server reports, and a refused prompt teaches the window size.
 - **Repo map and notes**: `withProjectContext` puts them at the head of the first *user* message, between markers. They are rebuilt in place on resume and stay byte-identical when nothing changed, to keep the server's prompt cache. Show messages to people through `visibleText`.
 - **Folders**: a runtime works in `agentRuntime.dir`, not in the process's folder (`newAgentRuntimeIn`): tools, hooks, `AGENTS.md` and commands follow it. An editor session or a swarm has several at once.
 - **Cancelling**: pass the context on (`CompletionOptions.Context`, `shellrun.RunCaptureIn`). A turn that ends early still answers its open tool calls, or the next request is refused.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,10 @@ type Client struct {
 	// streamOptionsDisabled remembers that this server rejected the
 	// stream_options field, so later stream requests omit it.
 	streamOptionsDisabled atomic.Bool
+
+	// reasoningDisabled remembers that this server refused messages that carry
+	// what the model thought.
+	reasoningDisabled atomic.Bool
 }
 
 // NewClient creates a new API client
@@ -153,7 +158,11 @@ func (c *Client) ChatCompletionWithOptions(messages []ChatMessage, opts Completi
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, c.handleError(resp)
+		errBody, _ := io.ReadAll(resp.Body)
+		if c.rejectsReasoning(resp.StatusCode, errBody, req.Messages) {
+			return c.ChatCompletionWithOptions(messages, opts)
+		}
+		return nil, c.handleResponseError(resp, errBody)
 	}
 
 	var result ChatCompletionResponse
@@ -189,6 +198,9 @@ func (c *Client) usesMaxCompletionTokens() bool {
 
 // buildRequest creates a ChatCompletionRequest with the correct token parameter for the model
 func (c *Client) buildRequest(messages []ChatMessage, opts CompletionOptions) ChatCompletionRequest {
+	if c.reasoningDisabled.Load() {
+		messages = WithoutReasoning(messages)
+	}
 	req := ChatCompletionRequest{
 		Model:          c.Model,
 		Messages:       messages,
@@ -298,8 +310,35 @@ func (c *Client) ChatCompletionStreamWithOptions(messages []ChatMessage, opts Co
 			req.StreamOptions = nil
 			continue
 		}
+		if c.rejectsReasoning(resp.StatusCode, errBody, req.Messages) {
+			return c.ChatCompletionStreamWithOptions(messages, opts, onContent)
+		}
 		return nil, c.handleResponseError(resp, errBody)
 	}
+}
+
+// WithoutReasoning returns a copy of messages without what the model thought.
+func WithoutReasoning(messages []ChatMessage) []ChatMessage {
+	out := append([]ChatMessage(nil), messages...)
+	for i := range out {
+		out[i].Reasoning, out[i].ReasoningContent = "", ""
+	}
+	return out
+}
+
+// rejectsReasoning reports whether the server refused the thinking in messages.
+// It is then left out of every later request, so this is true at most once for
+// a conversation.
+func (c *Client) rejectsReasoning(status int, body []byte, messages []ChatMessage) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	sent := slices.ContainsFunc(messages, func(m ChatMessage) bool { return m.Reasoning+m.ReasoningContent != "" })
+	if !sent || !strings.Contains(strings.ToLower(string(body)), "reasoning") {
+		return false
+	}
+	c.reasoningDisabled.Store(true)
+	return true
 }
 
 // rejectsStreamOptions reports whether resp is a 400/422 whose error body
@@ -324,7 +363,7 @@ type toolCallAccumulator struct {
 // reassembling tool calls, returning the final StreamResult.
 func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*StreamResult, error) {
 	reader := bufio.NewReader(body)
-	var content strings.Builder
+	var content, reasoning, reasoningContent strings.Builder
 	finishReason := ""
 	var usage Usage
 	accs := map[int]*toolCallAccumulator{}
@@ -360,6 +399,8 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 			continue
 		}
 		choice := chunk.Choices[0]
+		reasoning.WriteString(choice.Delta.Reasoning)
+		reasoningContent.WriteString(choice.Delta.ReasoningContent)
 		if choice.Delta.Content != "" {
 			content.WriteString(choice.Delta.Content)
 			if onContent != nil {
@@ -391,7 +432,10 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 		}
 	}
 
-	result := &StreamResult{Content: content.String(), FinishReason: finishReason, Usage: usage}
+	result := &StreamResult{
+		Content: content.String(), FinishReason: finishReason, Usage: usage,
+		Reasoning: reasoning.String(), ReasoningContent: reasoningContent.String(),
+	}
 	for _, idx := range order {
 		acc := accs[idx]
 		typ := acc.typ

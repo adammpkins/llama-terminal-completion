@@ -40,3 +40,12 @@ One set of five small Python tasks and two models is a small sample: a differenc
 `lt swarm` stays read-only. The edit mode is kept on the branch `feature/swarm-edit-parked`.
 Worth trying before a second measurement: models that fail in different ways, and a larger answer limit for
 models that think.
+
+## Looked into afterwards
+
+The answers that reached the limit were not saved. In a repeat on the 16 GB PC they were almost all thinking,
+not output. `lt` did not send that thinking back, so Gemma
+thought the task through again after every tool call, 4,000 to 8,000 tokens each time, and sometimes went in
+circles. Since then the thinking goes back until the turn is over, and a cut-off answer gets one more try with
+more room. On the 16 GB PC Gemma solved the specification task in four of four runs that way; with the second
+try alone it was one of three. That is too few runs for a rate, and the table above was not measured again.
