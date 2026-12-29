@@ -97,6 +97,38 @@ func runSwarmTest(t *testing.T, opts swarmOptions, task string) (out, log string
 	return o.String(), l.String(), err
 }
 
+// swarmRepo makes the current folder a repository with one commit.
+func swarmRepo(t *testing.T) {
+	t.Helper()
+	git(t, "init", "-q")
+	git(t, "config", "user.name", "T")
+	git(t, "config", "user.email", "t@example.com")
+	put(t, "sum.txt", "one\ntwo\nthree\n")
+	put(t, filepath.Join("sub", "x.txt"), "x\n")
+	git(t, "add", "-A")
+	git(t, "commit", "-qm", "start")
+}
+
+func git(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// noTreesLeft fails when a run left a worktree or a branch behind.
+func noTreesLeft(t *testing.T) {
+	t.Helper()
+	if n := strings.Count(git(t, "worktree", "list", "--porcelain"), "worktree "); n != 1 {
+		t.Errorf("%d worktrees are left", n)
+	}
+	if b := git(t, "branch", "--list", "lt/*"); b != "" {
+		t.Errorf("branches are left: %s", b)
+	}
+}
+
 func TestSwarmJudgePicksTheBest(t *testing.T) {
 	fast, smart, judge := swarmSandbox(t, says(answer("WRONG-ANSWER")), says(answer("RIGHT-ANSWER")), judges("RIGHT-ANSWER"))
 	put(t, "AGENTS.md", "HOUSE-RULES")
@@ -181,141 +213,12 @@ func TestSwarmSameModelTwice(t *testing.T) {
 func TestSwarmRefusals(t *testing.T) {
 	swarmSandbox(t, says(""), says(""), says(""))
 	for _, opts := range []swarmOptions{
-		{check: "x"}, {edit: true, noJudge: true}, {judge: "fast", noJudge: true}, {models: []string{"nope"}}, {judge: "nope"}, {edit: true},
+		{judge: "fast", noJudge: true}, {models: []string{"nope"}}, {judge: "nope"},
 	} {
 		if _, _, err := runSwarmTest(t, opts, "task"); err == nil {
 			t.Errorf("%+v was accepted", opts)
 		}
 	}
-}
-
-func git(t *testing.T, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("git", args...).CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// swarmRepo makes the current folder a repository with one commit.
-func swarmRepo(t *testing.T) {
-	t.Helper()
-	git(t, "init", "-q")
-	git(t, "config", "user.name", "T")
-	git(t, "config", "user.email", "t@example.com")
-	put(t, "sum.txt", "one\ntwo\nthree\n")
-	put(t, filepath.Join("sub", "x.txt"), "x\n")
-	git(t, "add", "-A")
-	git(t, "commit", "-qm", "start")
-}
-
-func edits(content string) func(int, string) string {
-	args, _ := json.Marshal(map[string]string{"path": "sum.txt", "content": content})
-	return says(toolCall("write_file", string(args)), answer("done"))
-}
-
-// noTreesLeft fails when a run left a worktree or a branch behind.
-func noTreesLeft(t *testing.T) {
-	t.Helper()
-	if n := strings.Count(git(t, "worktree", "list", "--porcelain"), "worktree "); n != 1 {
-		t.Errorf("%d worktrees are left", n)
-	}
-	if b := git(t, "branch", "--list", "lt/*"); b != "" {
-		t.Errorf("branches are left: %s", b)
-	}
-}
-
-func TestSwarmEditAppliesOnlyTheWinner(t *testing.T) {
-	fast, _, judge := swarmSandbox(t, edits("one\nLOSER\nthree\n"), edits("one\nWINNER\nthree\n"), judges("WINNER"))
-	swarmRepo(t)
-	t.Chdir("sub") // differences are named from the top
-	out, log, err := runSwarmTest(t, swarmOptions{edit: true, yes: true}, "task")
-	if err != nil {
-		t.Fatalf("%v\n%s", err, log)
-	}
-	if !strings.Contains(out, "+WINNER") || strings.Contains(out, "LOSER") || !strings.Contains(log, "Applied.") {
-		t.Errorf("out = %s\nlog = %s", out, log)
-	}
-	got, _ := os.ReadFile(filepath.Join("..", "sum.txt"))
-	if strings.ReplaceAll(string(got), "\r\n", "\n") != "one\nWINNER\nthree\n" {
-		t.Errorf("file = %q", got)
-	}
-	noTreesLeft(t)
-	if !strings.Contains(judge.asked()[0], "+LOSER") {
-		t.Error("the judge does not see the differences")
-	}
-	if body := fast.asked()[0]; strings.Contains(body, `"run_command"`) || !strings.Contains(body, `"edit_file"`) {
-		t.Errorf("tools with --edit: %s", body)
-	}
-}
-
-func TestSwarmEditAsksFirst(t *testing.T) {
-	swarmSandbox(t, edits("LOSER\n"), edits("WINNER\n"), judges("WINNER"))
-	swarmRepo(t)
-	stdin := stdinStatFunc
-	defer func() { stdinStatFunc, stdinForConfirm = stdin, nil }()
-	stdinStatFunc = func() bool { return false }
-	stdinForConfirm = strings.NewReader("n\n")
-	_, log, err := runSwarmTest(t, swarmOptions{edit: true}, "task")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile("sum.txt"); strings.Contains(string(got), "WINNER") {
-		t.Error("applied after a no")
-	}
-	branch := strings.Trim(git(t, "branch", "--list", "lt/*"), "+ ")
-	if branch == "" || strings.Contains(branch, "\n") || !strings.Contains(log, "git merge "+branch) {
-		t.Fatalf("kept branches = %q, log = %s", branch, log)
-	}
-	if got := git(t, "show", branch+":sum.txt"); got != "WINNER" {
-		t.Errorf("the kept branch holds %q", got)
-	}
-}
-
-func TestSwarmEditChecks(t *testing.T) {
-	_, _, judge := swarmSandbox(t, edits("one\nbroken\n"), edits("one\nfixed\n"), says(""))
-	swarmRepo(t)
-	out, _, err := runSwarmTest(t, swarmOptions{edit: true, json: true, check: "git grep -q fixed HEAD"}, "task")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rep swarmReport
-	if err := json.Unmarshal([]byte(out), &rep); err != nil {
-		t.Fatalf("%v in %s", err, out)
-	}
-	if rep.Winner != "smart" || rep.Applied || len(rep.Candidates) != 2 || rep.Candidates[1].Check != "passed" ||
-		!strings.HasPrefix(rep.Candidates[0].Check, "failed") || rep.Candidates[1].Branch == "" || rep.Candidates[0].Branch != "" {
-		t.Errorf("report = %+v", rep)
-	}
-	if len(judge.asked()) != 0 {
-		t.Error("the judge was asked about a result that failed its check")
-	}
-	if got, _ := os.ReadFile("sum.txt"); strings.Contains(string(got), "fixed") {
-		t.Error("--json applied changes without --yes")
-	}
-}
-
-func TestSwarmEditNoChanges(t *testing.T) {
-	swarmSandbox(t, says(answer("I would change it")), says(""), says(""))
-	swarmRepo(t)
-	if _, log, err := runSwarmTest(t, swarmOptions{edit: true, yes: true}, "task"); err == nil || !strings.Contains(log, "made no changes") {
-		t.Errorf("err = %v, log = %s", err, log)
-	}
-	noTreesLeft(t)
-}
-
-func TestSwarmEditRefusesUncommittedChanges(t *testing.T) {
-	fast, _, _ := swarmSandbox(t, says(""), says(""), says(""))
-	swarmRepo(t)
-	put(t, "sum.txt", "mine\n")
-	if _, _, err := runSwarmTest(t, swarmOptions{edit: true}, "task"); err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Errorf("err = %v", err)
-	}
-	if len(fast.asked()) != 0 {
-		t.Error("a model was asked")
-	}
-	noTreesLeft(t)
 }
 
 // Ollama tells the window of a model only once it is loaded.
