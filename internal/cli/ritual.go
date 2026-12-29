@@ -19,6 +19,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// ritualDueWindow is how long one run-due keeps starting rituals. With the
+// ritual started last it stays under the two hours after which another run-due
+// takes the lock over.
+const ritualDueWindow = 80 * time.Minute
+
 // ritualLogKeep is how many log files of one ritual are kept.
 const ritualLogKeep = 20
 
@@ -171,20 +176,6 @@ func ritualFind(name string) (rituals.Ritual, error) {
 		}
 	}
 	return rituals.Ritual{}, fmt.Errorf("ritual %q not found", name)
-}
-
-// ritualNextRun returns the next scheduled moment of r, counted from its last
-// run or from when it was created, in now's location.
-func ritualNextRun(r rituals.Ritual, now time.Time) (time.Time, error) {
-	s, err := rituals.ParseSchedule(r.Schedule)
-	if err != nil {
-		return time.Time{}, err
-	}
-	base := r.CreatedAt
-	if !r.LastRun.IsZero() {
-		base = r.LastRun
-	}
-	return s.Next(base.In(now.Location())), nil
 }
 
 // ritualLogsDir returns the folder that holds the log files of one ritual.
@@ -462,18 +453,16 @@ func runRitualAdd(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	verb := "added"
-	var created time.Time
 	for _, r := range all {
 		if r.Name == name {
 			if !ritualForce {
 				return fmt.Errorf("ritual %q already exists: use --force to replace it", name)
 			}
-			created = r.CreatedAt
 			verb = "replaced"
 		}
 	}
 	now := ritualNow()
-	r := rituals.Ritual{Name: name, Prompt: prompt, Schedule: ritualAt, Dir: dir, Write: ritualWrite, Enabled: true, CreatedAt: created}
+	r := rituals.Ritual{Name: name, Prompt: prompt, Schedule: ritualAt, Dir: dir, Write: ritualWrite, Enabled: true, CreatedAt: now}
 	if err := rituals.Save(path, r); err != nil {
 		return err
 	}
@@ -523,7 +512,7 @@ func runRitualList(cmd *cobra.Command, _ []string) error {
 	_, _ = fmt.Fprintln(tw, "NAME\tSCHEDULE\tNEXT RUN\tLAST RUN\tRESULT\tFOLDER\tMODE\tSTATE")
 	for _, r := range all {
 		nextStr := "-"
-		if next, err := ritualNextRun(r, now); err == nil {
+		if next, err := r.Next(now.Location()); err == nil {
 			nextStr = next.Format("2006-01-02 15:04")
 		}
 		lastStr, resStr := "never", "never"
@@ -572,6 +561,9 @@ func runRitualSetEnabled(cmd *cobra.Command, args []string, enabled bool) error 
 	}
 	for i := range all {
 		if all[i].Name == args[0] {
+			if enabled && !all[i].Enabled {
+				all[i].CreatedAt = ritualNow()
+			}
 			all[i].Enabled = enabled
 			if err := rituals.Save(path, all[i]); err != nil {
 				return err
@@ -631,12 +623,16 @@ func runRitualDue(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	due := rituals.Due(all, ritualNow())
+	start := ritualNow()
+	due := rituals.Due(all, start)
 	if len(due) == 0 {
 		return nil
 	}
 	w := cmd.OutOrStdout()
 	for _, r := range due {
+		if ritualNow().Sub(start) > ritualDueWindow {
+			break // the rest is still due at the next call
+		}
 		exit, done, err := runRitualOnce(r)
 		switch {
 		case err != nil:

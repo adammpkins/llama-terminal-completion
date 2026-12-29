@@ -168,7 +168,8 @@ func TestRitualCmdAdd(t *testing.T) {
 		t.Errorf("duplicate add: out %q, err %v", out, err)
 	}
 
-	created := r.CreatedAt
+	later := r.CreatedAt.Add(48 * time.Hour)
+	freezeRitualClock(t, later)
 	out, err = ritual(t, "ritual", "add", "nightly", "--at", "weekdays 07:30", "--force", "Write the weekday report")
 	if err != nil {
 		t.Fatal(err)
@@ -177,10 +178,11 @@ func TestRitualCmdAdd(t *testing.T) {
 		t.Errorf("force add = %q", out)
 	}
 	all = storeRituals(t)
-	if all[0].Prompt != "Write the weekday report" || all[0].Schedule != "weekdays 07:30" || !all[0].CreatedAt.Equal(created) {
-		t.Errorf("forced ritual = %+v, want the new prompt and the old creation time", all[0])
+	if all[0].Prompt != "Write the weekday report" || all[0].Schedule != "weekdays 07:30" || !all[0].CreatedAt.Equal(later) || len(rituals.Due(all, later)) != 0 {
+		t.Errorf("forced ritual = %+v, want the new prompt, counted from now on", all[0])
 	}
 
+	freezeRitualClock(t, ritualTestNow())
 	work := t.TempDir()
 	out, err = ritual(t, "ritual", "add", "builder", "--at", "every 30m", "--write", "--dir", work, "Build it")
 	if err != nil {
@@ -759,5 +761,42 @@ func TestRitualKeepsOnlyTheNewestLogs(t *testing.T) {
 	got := entryNames(t, dir)
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("kept %v, want %v", got, want)
+	}
+}
+
+func TestRitualCmdEnableDoesNotRunAtOnce(t *testing.T) {
+	agentSandbox(t)
+	now := ritualTestNow()
+	freezeRitualClock(t, now)
+	seedRitual(t, rituals.Ritual{Name: "nightly", Prompt: "p", Schedule: "daily 07:30", Dir: t.TempDir(), CreatedAt: now.Add(-240 * time.Hour), LastRun: now.Add(-200 * time.Hour)})
+	if _, err := ritual(t, "ritual", "enable", "nightly"); err != nil {
+		t.Fatal(err)
+	}
+	if due := rituals.Due(storeRituals(t), now); len(due) != 0 {
+		t.Errorf("due right after enabling: %+v", due)
+	}
+	if due := rituals.Due(storeRituals(t), now.Add(24*time.Hour)); len(due) != 1 {
+		t.Error("not due a day later")
+	}
+}
+
+func TestRitualCmdRunDueLeavesTheRestForLater(t *testing.T) {
+	agentSandbox(t)
+	resetRitualFlags(t)
+	now := ritualTestNow()
+	freezeRitualClock(t, now)
+	for _, name := range []string{"a", "b", "c"} {
+		seedRitual(t, rituals.Ritual{Name: name, Prompt: "p", Schedule: "daily 07:30", Dir: t.TempDir(), Enabled: true, CreatedAt: now.Add(-48 * time.Hour)})
+	}
+	ran := 0
+	old := ritualExec
+	ritualExec = func(string, string, io.Reader, io.Writer, io.Writer, ...string) error {
+		ran++
+		freezeRitualClock(t, ritualNow().Add(45*time.Minute))
+		return nil
+	}
+	t.Cleanup(func() { ritualExec = old })
+	if _, err := ritual(t, "ritual", "run-due"); err != nil || ran != 2 {
+		t.Errorf("%d rituals ran, %v; want 2", ran, err)
 	}
 }
