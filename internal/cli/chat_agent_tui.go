@@ -601,6 +601,10 @@ func (m *agentChatModel) refresh() {
 		return
 	}
 	m.viewport.Height = m.viewportHeight()
+	if len(m.blocks) == 0 && m.stream == "" {
+		m.viewport.SetContent(welcomeArt(m.viewport.Width, m.viewport.Height))
+		return
+	}
 	var b strings.Builder
 	b.WriteString(strings.Join(m.blocks, "\n\n"))
 	if live := m.stream; strings.TrimSpace(live) != "" {
