@@ -34,7 +34,7 @@ type mockModel struct {
 
 	wrongCityOn  map[string]bool // cities whose ask gets the wrong city called back
 	failCity     map[string]bool // cities whose ask gets a 500
-	visionStatus int          // 0: answer with visionAnswer; else HTTP status
+	visionStatus int             // 0: answer with visionAnswer; else HTTP status
 	visionAnswer string
 	noUsage      bool
 }

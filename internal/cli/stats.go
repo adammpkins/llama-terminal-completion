@@ -211,7 +211,7 @@ func renderStats(w io.Writer, s usageStats) {
 		}
 		_ = tw.Flush()
 	}
-	if len(s.Models) > 0 && !(len(s.Models) == 1 && s.Models[0].Model == "") {
+	if len(s.Models) > 1 || len(s.Models) == 1 && s.Models[0].Model != "" {
 		_, _ = fmt.Fprintln(w)
 
 		tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)

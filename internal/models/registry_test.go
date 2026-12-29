@@ -398,7 +398,7 @@ func TestNewRegistryProfileKey(t *testing.T) {
 	}
 }
 
-func TestTmpSpecEdges(t *testing.T) {
+func TestNewRegistryEdges(t *testing.T) {
 	cfg := testConfig()
 	cfg.Models = []config.ModelEntry{{Name: "fa$st", Model: "m"}}
 	if _, err := New(cfg, os.Getenv); err == nil || !strings.Contains(err.Error(), "fa$st") {

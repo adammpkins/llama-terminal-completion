@@ -156,7 +156,7 @@ func weatherTool() client.Tool {
 		Function: client.FunctionDef{
 			Name:        "get_weather",
 			Description: "Get the current weather for a city.",
-			Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string","description":"City name"},"unit":{"type":"string","description":"Temperature unit","enum":["celsius","fahrenheit"]}},"required":["city","unit"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"city":{"type":"string","description":"City name"},"unit":{"type":"string","description":"Temperature unit","enum":["celsius","fahrenheit"]}},"required":["city","unit"],"additionalProperties":false}`),
 		},
 	}
 }
@@ -211,8 +211,8 @@ func medianMs(d []time.Duration) int64 {
 }
 
 // probeVision sends a solid red 64x64 PNG as a data URI and checks whether
-// the answer names red. An HTTP 4xx refusal counts as "no vision"; any other
-// failure leaves Vision nil and records an error line.
+// the answer names red. A refusal of the request itself counts as "no vision";
+// any other failure, such as a wrong key or a rate limit, leaves Vision nil and records an error line.
 func probeVision(c *client.Client, p *Profile) {
 	uri, err := redImageDataURI()
 	if err != nil {
@@ -228,7 +228,7 @@ func probeVision(c *client.Client, p *Profile) {
 	}}
 	resp, err := c.ChatCompletionWithOptions(msgs, client.CompletionOptions{MaxTokens: 1024})
 	switch {
-	case err != nil && isHTTP4xx(err):
+	case err != nil && refusedImage(err):
 		setVision(p, false)
 	case err != nil:
 		p.Errors = append(p.Errors, "vision: "+err.Error())
@@ -246,14 +246,15 @@ func setVision(p *Profile, v bool) {
 // apiStatusRe matches the client's "API error (<status>): ..." format.
 var apiStatusRe = regexp.MustCompile(`API error \((\d+)\)`)
 
-// isHTTP4xx reports whether err is a client-reported HTTP 4xx API error.
-func isHTTP4xx(err error) bool {
+// refusedImage reports whether the server answered that it cannot take the
+// request, as opposed to refusing the caller.
+func refusedImage(err error) bool {
 	mm := apiStatusRe.FindStringSubmatch(err.Error())
 	if len(mm) != 2 {
 		return false
 	}
 	code, _ := strconv.Atoi(mm[1])
-	return code >= 400 && code <= 499
+	return code == 400 || code == 415 || code == 422
 }
 
 // redImageDataURI renders a solid red 64x64 PNG in code and returns it as a
