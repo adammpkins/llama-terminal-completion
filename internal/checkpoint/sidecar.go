@@ -22,7 +22,10 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		root = "."
 	}
 	root = filepath.Clean(root)
-	dir := checkpointDir(root, m.SessionID, turn)
+	dir, err := checkpointDir(root, m.SessionID, turn)
+	if err != nil {
+		return "", err
+	}
 	filesDir := filepath.Join(dir, "files")
 
 	entries := []ManifestFile{}
@@ -36,7 +39,7 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		skipped = append(skipped, rel)
 	}
 	walkRoot := strings.TrimRight(root, string(filepath.Separator))
-	err := walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
+	err = walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(root, path)
 		if err != nil {
 			// Record what we cannot read so a restore leaves it alone.
@@ -46,7 +49,7 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		if d.IsDir() {
 			name := d.Name()
 			// Skip ignored directories (but always walk the root).
-			if path != walkRoot && shouldIgnore(name) {
+			if path != walkRoot && (shouldIgnore(name) || isStoreEntry(path, d)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -54,10 +57,6 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		name := d.Name()
 		// Skip ignored file names.
 		if shouldIgnore(name) {
-			return nil
-		}
-		// Skip files inside .lt/checkpoints (our own store).
-		if strings.HasPrefix(rel, ".lt"+string(filepath.Separator)) {
 			return nil
 		}
 		if !isRegularFile(path, d) {
@@ -96,7 +95,7 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		Skipped:   skipped,
 	}
 	manifestPath := filepath.Join(dir, "manifest.json")
-	if err := mkdirAllFunc(dir, 0o755); err != nil {
+	if err := mkdirAllFunc(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create checkpoint dir: %w", err)
 	}
 	if err := writeJSON(manifestPath, manifest); err != nil {
@@ -117,7 +116,11 @@ func (m *Manager) restoreSidecar(ref string) error {
 	if root == "" {
 		root = "."
 	}
-	dir := filepath.Join(sidecarRoot(root, m.SessionID), ref)
+	store, err := sidecarRoot(root, m.SessionID)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(store, ref)
 	manifestPath := filepath.Join(dir, "manifest.json")
 	var manifest Manifest
 	if err := readJSON(manifestPath, &manifest); err != nil {
@@ -134,23 +137,16 @@ func (m *Manager) restoreSidecar(ref string) error {
 	// Write all files from the checkpoint, then apply the recorded mode.
 	// os.WriteFile does not change the mode of an existing file, so the
 	// explicit chmod is needed; a zero mode means an old manifest.
+	// Everything goes through os.Root, which refuses to leave the project by
+	// way of "..", or of a link that was put in a folder's place since.
+	project, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = project.Close() }()
 	for _, f := range manifest.Files {
-		src := filepath.Join(filesDir, f.Path)
-		dst := filepath.Join(root, f.Path)
-		// A read-only target cannot be rewritten, so make it writable first; the
-		// recorded mode is applied below.
-		if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o200 == 0 {
-			_ = os.Chmod(dst, 0o644)
-		}
-		if err := copyFile(src, dst); err != nil {
+		if err := restoreFile(project, filesDir, f); err != nil {
 			return fmt.Errorf("restore %s: %w", f.Path, err)
-		}
-		mode := os.FileMode(f.Mode)
-		if mode == 0 {
-			mode = 0o644
-		}
-		if err := os.Chmod(dst, mode); err != nil {
-			return fmt.Errorf("chmod %s: %w", f.Path, err)
 		}
 	}
 
@@ -159,13 +155,13 @@ func (m *Manager) restoreSidecar(ref string) error {
 	// reverse). Skipped paths were never captured, so keep them and
 	// everything below a skipped directory.
 	walkRoot := strings.TrimRight(root, string(filepath.Separator))
-	err := walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
+	err = walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if path != walkRoot && shouldIgnore(name) {
+			if path != walkRoot && (shouldIgnore(name) || isStoreEntry(path, d)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -178,9 +174,6 @@ func (m *Manager) restoreSidecar(ref string) error {
 		if err != nil {
 			return nil
 		}
-		if strings.HasPrefix(rel, ".lt"+string(filepath.Separator)) {
-			return nil
-		}
 		if expected[rel] || isSkipped(rel, manifest.Skipped) {
 			return nil
 		}
@@ -191,6 +184,46 @@ func (m *Manager) restoreSidecar(ref string) error {
 		return fmt.Errorf("cleanup during restore: %w", err)
 	}
 	return nil
+}
+
+// restoreFile writes one captured file back with its recorded mode.
+func restoreFile(project *os.Root, filesDir string, f ManifestFile) error {
+	if !filepath.IsLocal(f.Path) {
+		return fmt.Errorf("the path leaves the project")
+	}
+	data, err := readFileFunc(filepath.Join(filesDir, f.Path))
+	if err != nil {
+		return err
+	}
+	if info, err := project.Lstat(f.Path); err == nil {
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			// A link took the file's place; do not write through it.
+			if err := project.Remove(f.Path); err != nil {
+				return err
+			}
+		case info.Mode().IsRegular() && info.Mode().Perm()&0o200 == 0:
+			// A read-only target cannot be rewritten.
+			_ = project.Chmod(f.Path, 0o644)
+		}
+	}
+	if err := project.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+		return err
+	}
+	if err := project.WriteFile(f.Path, data, 0o644); err != nil {
+		return err
+	}
+	mode := os.FileMode(f.Mode).Perm()
+	if mode == 0 {
+		mode = 0o644
+	}
+	return project.Chmod(f.Path, mode)
+}
+
+// isStoreEntry is isStore for a folder met while walking.
+func isStoreEntry(path string, d fs.DirEntry) bool {
+	info, err := d.Info()
+	return err == nil && isStore(path, info)
 }
 
 // isSkipped reports whether rel is a skipped path or lies below a skipped
@@ -224,7 +257,10 @@ func (m *Manager) listSidecar() ([]Checkpoint, error) {
 	if root == "" {
 		root = "."
 	}
-	sidecar := sidecarRoot(root, m.SessionID)
+	sidecar, err := sidecarRoot(root, m.SessionID)
+	if err != nil {
+		return nil, err
+	}
 	entries, err := readDirFunc(sidecar)
 	if err != nil {
 		if os.IsNotExist(err) {

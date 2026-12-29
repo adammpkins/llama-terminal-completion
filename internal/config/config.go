@@ -73,8 +73,8 @@ func Load() (*Config, error) {
 	if home, err := os.UserHomeDir(); err == nil {
 		viper.AddConfigPath(filepath.Join(home, ".config", "lt"))
 	}
-	// 3. Current directory
-	viper.AddConfigPath(".")
+	// Not the current directory: a project could point lt, and the API key from
+	// the environment, at a server of its own.
 
 	// Environment variable bindings
 	viper.SetEnvPrefix("LT")

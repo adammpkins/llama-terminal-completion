@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lt config show` no longer crashes on a short API key.
 - `lt undo` gives files back with the line endings they had, whatever git is set to convert, and a checkpoint no longer misses an edit made in the same second as `git add`.
 
+### Security
+
+- `config.yaml` in the current folder is no longer read. A project could point `lt`, and the API key from your environment, at a server of its own. Use the file in your config folder, or `--config`.
+- The file tools no longer follow links out of the workspace, and never change anything inside a `.git` folder, where configuration and hooks name programs that git runs.
+- `lt` runs git without the hooks, filters and other programs that a repository's own configuration names.
+- Checkpoints of folders without git live in your config folder, not in the project, and a restore cannot write outside the project.
+
 ## [2.0.0] - 2026-12-20
 
 First Go-era release: the project was rewritten from Python to Go in Dec 2025

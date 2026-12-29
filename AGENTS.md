@@ -20,7 +20,8 @@ go test ./... -cover # Coverage report
 - **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, list_dir, grep, glob, todo_write, write_file, edit_file, run_command, web_fetch, web_search). MCP tools implement the same interface and register here.
 - **`internal/agent/`** - Bounded, confirmation-gated tool-use loop (`lt agent`). Non-streamed; `Risk() >= RiskWrite` tools require confirmation.
 - **`internal/instructions/`** - Loads the nearest `AGENTS.md` (walk-up from cwd, 32KB cap) and idempotently appends it to the agent system prompt (`AppendToSystemPrompt`).
-- **`internal/checkpoint/`** - Undo: git shadow refs inside repositories, sidecar copies outside. Never touches branch, HEAD or index.
+- **`internal/checkpoint/`** - Undo: git shadow refs inside repositories, sidecar copies in the user's config folder outside. Never touches branch, HEAD or index.
+- **`internal/gitsafe/`** - Runs git without the programs a hostile `.git/config` names. Every git call goes through `gitsafe.Command`; commands that read or write file contents (even `write-tree`) also need `FilterArgs`.
 - **`internal/hooks/`** - User commands before/after tool calls. Read only from the user's config folder, never from a project.
 - **`internal/plans/`** - Saved plans (`lt agent --plan`), in the user's config folder.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.

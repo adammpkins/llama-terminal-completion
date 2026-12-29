@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 	"github.com/adammpkins/llama-terminal-completion/internal/hooks"
 	"github.com/adammpkins/llama-terminal-completion/internal/repomap"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
@@ -279,9 +279,10 @@ func hasToolFilter(name string) bool {
 }
 
 // gitInsideWorkTree reports whether dir is inside a git working tree, running
-// git directly like checkpoint does, without a shell.
+// git directly like checkpoint does, without a shell, and without the programs
+// the repository names in its configuration.
 func gitInsideWorkTree(ctx context.Context, dir string) bool {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--is-inside-work-tree").Output()
+	out, err := gitsafe.Command(ctx, dir, "rev-parse", "--is-inside-work-tree").Output()
 	if err != nil {
 		return false
 	}
@@ -291,7 +292,7 @@ func gitInsideWorkTree(ctx context.Context, dir string) bool {
 // gitTrackedFiles lists the files that belong to the project: tracked files
 // plus untracked ones that are not ignored.
 func gitTrackedFiles(ctx context.Context, dir string) ([]string, error) {
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
+	out, err := gitsafe.Command(ctx, dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard").Output()
 	if err != nil {
 		return nil, err
 	}
