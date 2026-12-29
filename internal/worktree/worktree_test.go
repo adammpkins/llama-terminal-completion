@@ -198,7 +198,7 @@ func TestCreateRefusals(t *testing.T) {
 	if _, err := Create(r.ctx, r.repo, r.parent, "taken"); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Errorf("Create over existing folder error = %v, want contains %q", err, "already exists")
 	}
-	os.Remove(exists)
+	_ = os.Remove(exists)
 
 	// Folder path exists as a file.
 	fileAt := filepath.Join(r.parent, "filey")
@@ -206,7 +206,7 @@ func TestCreateRefusals(t *testing.T) {
 	if _, err := Create(r.ctx, r.repo, r.parent, "filey"); err == nil || !strings.Contains(err.Error(), "is not a directory") {
 		t.Errorf("Create over a file error = %v, want contains %q", err, "is not a directory")
 	}
-	os.Remove(fileAt)
+	_ = os.Remove(fileAt)
 
 	// Branch already exists.
 	r.run(t, r.repo, "branch", "lt/dup")
@@ -249,6 +249,10 @@ func TestCommitDiffAndFiles(t *testing.T) {
 	}
 	if hash != head {
 		t.Fatalf("Commit hash %q != HEAD %q", hash, head)
+	}
+
+	if who, err := gitOut(r.ctx, tree.Dir, "log", "-1", "--format=%an|%ae|%cn|%ce"); err != nil || who != "Test User|test@example.com|Test User|test@example.com" {
+		t.Errorf("identity = %q, %v; want the one from the repository", who, err)
 	}
 
 	files, err := tree.Files(r.ctx)
@@ -454,7 +458,7 @@ func TestOpen(t *testing.T) {
 	}
 	checkTree(t, opened, "omega", dir, "lt/omega", created.Base, r.repo)
 
-	// After the repository advances, Open reports the current HEAD as Base.
+	// After the repository advances, Base is still where the branch began.
 	writeFile(t, filepath.Join(r.repo, "upstream.txt"), "upstream\n")
 	r.run(t, r.repo, "add", "-A")
 	r.run(t, r.repo, "commit", "-m", "upstream")
@@ -462,8 +466,8 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened.Base != r.head(t) {
-		t.Fatalf("opened.Base = %q, want current HEAD %q", opened.Base, r.head(t))
+	if opened.Base != created.Base {
+		t.Fatalf("opened.Base = %q, want %q", opened.Base, created.Base)
 	}
 
 	// Refusals.
@@ -551,5 +555,83 @@ func TestDirty(t *testing.T) {
 	}
 	if dirty {
 		t.Fatal("committed repository reported dirty")
+	}
+}
+
+func TestRemoveDoesNotFollowJunctions(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	r := newRepo(t, true)
+	tree, err := Create(r.ctx, r.repo, r.parent, "junction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(r.root, "outside")
+	precious := filepath.Join(outside, "precious.txt")
+	writeFile(t, precious, "keep me\n")
+	link := filepath.Join(tree.Dir, "node_modules")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v: %s", err, out)
+	}
+	if err := removeLinks(tree.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Errorf("the junction is still there for git to follow: %v", err)
+	}
+	if err := tree.Remove(r.ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(precious); err != nil {
+		t.Errorf("a file outside the tree is gone: %v", err)
+	}
+}
+
+func TestOpenAndListAfterTheRepositoryMovedOn(t *testing.T) {
+	r := newRepo(t, true)
+	made, err := Create(r.ctx, r.repo, r.parent, "older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(made.Dir, "agent.txt"), "from the agent\n")
+	if _, _, err := made.Commit(r.ctx, "agent work"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(r.repo, "user.txt"), "from the user\n")
+	r.run(t, r.repo, "add", "-A")
+	r.run(t, r.repo, "commit", "-m", "user work")
+
+	opened, err := Open(r.ctx, r.repo, r.parent, "older")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := opened.Files(r.ctx)
+	if err != nil || len(files) != 1 || files[0] != "agent.txt" {
+		t.Errorf("Files = %v, %v; want only the agent's change", files, err)
+	}
+	all, err := List(r.ctx, r.repo)
+	if err != nil || len(all) != 1 || all[0].Base != made.Base {
+		t.Errorf("List = %+v, %v; want base %s", all, err, made.Base)
+	}
+}
+
+func TestCommitDoesNotRunHooks(t *testing.T) {
+	r := newRepo(t, true)
+	hook := filepath.Join(r.repo, ".git", "hooks", "post-commit")
+	writeFile(t, hook, "#!/bin/sh\ntouch hook-ran\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := Create(r.ctx, r.repo, r.parent, "hooked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(tree.Dir, "a.txt"), "a\n")
+	if _, _, err := tree.Commit(r.ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(tree.Dir, "hook-ran")); !os.IsNotExist(err) {
+		t.Errorf("the post-commit hook ran: %v", err)
 	}
 }

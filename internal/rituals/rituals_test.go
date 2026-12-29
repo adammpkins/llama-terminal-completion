@@ -1,6 +1,7 @@
 package rituals
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -244,27 +245,32 @@ func TestRemove(t *testing.T) {
 	}
 }
 
-func TestLoadSkipsInvalidEntries(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "rituals.json")
-	body := `[
-		{"name":"good","prompt":"p","schedule":"daily 07:30","dir":"/x","enabled":true},
-		{"name":"BadName","prompt":"p","schedule":"daily 07:30","dir":"/x"},
-		{"name":"badsched","prompt":"p","schedule":"hourly","dir":"/x"},
-		{"name":"good","prompt":"later","schedule":"daily 07:30","dir":"/x","enabled":false}
-	]`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+func TestLoadNamesInvalidEntries(t *testing.T) {
+	abs := t.TempDir()
+	good := Ritual{Name: "good", Prompt: "p", Schedule: "daily 07:30", Dir: abs}
+	bad := map[string]Ritual{
+		"BadName":  {Name: "BadName", Prompt: "p", Schedule: "daily 07:30", Dir: abs},
+		"badsched": {Name: "badsched", Prompt: "p", Schedule: "hourly", Dir: abs},
+		"good":     good, // twice
 	}
-	all, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 1 {
-		t.Fatalf("Load returned %d rituals, want 1: %v", len(all), all)
-	}
-	if all[0].Name != "good" || all[0].Prompt != "later" || all[0].Enabled {
-		t.Errorf("Load = %+v, want the last \"good\" entry", all[0])
+	for name, r := range bad {
+		path := filepath.Join(t.TempDir(), "rituals.json")
+		data, err := json.Marshal([]Ritual{good, r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("Load with a bad %s: error %v, want one that names it", name, err)
+		}
+		if err := Save(path, good); err == nil {
+			t.Errorf("Save over a file with a bad %s: no error, the entry is lost", name)
+		}
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(data) {
+			t.Errorf("the file changed: %s, %v", after, err)
+		}
 	}
 }
 
@@ -308,6 +314,17 @@ func TestDue(t *testing.T) {
 	}
 	if got := Due([]Ritual{exact}, time.Date(2026, 12, 29, 7, 29, 59, 0, time.UTC)); len(got) != 0 {
 		t.Errorf("Due one second early = %v, want none", got)
+	}
+}
+
+func TestDueReadsTheClockInTheLocalZone(t *testing.T) {
+	zone := time.FixedZone("local", -5*3600)
+	r := Ritual{Name: "r", Schedule: "daily 07:30", Enabled: true, CreatedAt: utc(2026, 12, 29, 3, 0)} // 22:00 the day before
+	if got := Due([]Ritual{r}, time.Date(2026, 12, 29, 7, 29, 0, 0, zone)); len(got) != 0 {
+		t.Errorf("due before 07:30 local time: %v", got)
+	}
+	if got := Due([]Ritual{r}, time.Date(2026, 12, 29, 7, 30, 0, 0, zone)); len(got) != 1 {
+		t.Error("not due at 07:30 local time")
 	}
 }
 
@@ -368,13 +385,16 @@ func TestLockStaleTakeover(t *testing.T) {
 		{"exactly two hours", now.Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano), false},
 		{"two hours plus a second", now.Add(-2*time.Hour - time.Second).UTC().Format(time.RFC3339Nano), true},
 		{"three hours", now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano), true},
-		{"unreadable", "garbage", true},
+		{"no time in it yet", "", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "rituals.json")
 			lockPath := path + ".lock"
 			if err := os.WriteFile(lockPath, []byte(c.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(lockPath, now, now); err != nil {
 				t.Fatal(err)
 			}
 			unlock, ok, err := Lock(path)
@@ -412,16 +432,16 @@ func TestInstallCommandWindows(t *testing.T) {
 	if cmd != want {
 		t.Errorf("command = %q,\nwant    %q", cmd, want)
 	}
-	wantNote := "registers the Windows task \"LlamaTerm rituals\", running every 5 minute(s)"
+	wantNote := "registers the Windows task \"LlamaTerm rituals\", running every 5 minute(s); run it in the Command Prompt (cmd), PowerShell reads the quotes differently"
 	if note != wantNote {
 		t.Errorf("note = %q,\nwant   %q", note, wantNote)
 	}
-	// Paths without spaces work too, and goos matching is case-insensitive.
+	// Without spaces no inner quotes are needed, so any shell will do, and goos matching is case-insensitive.
 	cmd2, _, err := InstallCommand("Windows", `C:\lt.exe`, 59)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want2 := `schtasks /Create /F /SC MINUTE /MO 59 /TN "LlamaTerm rituals" /TR "\"C:\lt.exe\" ritual run-due"`
+	want2 := `schtasks /Create /F /SC MINUTE /MO 59 /TN "LlamaTerm rituals" /TR "C:\lt.exe ritual run-due"`
 	if cmd2 != want2 {
 		t.Errorf("command = %q,\nwant    %q", cmd2, want2)
 	}
@@ -434,12 +454,12 @@ func TestInstallCommandUnix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			line := "*/15 * * * * /usr/local/bin/lt ritual run-due"
-			want := "(crontab -l 2>/dev/null; echo '" + line + "') | crontab -"
+			line := `*/15 * * * * "/usr/local/bin/lt" ritual run-due`
+			want := "(crontab -l 2>/dev/null | grep -v '\" ritual run-due$'; echo '" + line + "') | crontab -"
 			if cmd != want {
 				t.Errorf("command = %q,\nwant    %q", cmd, want)
 			}
-			wantNote := "installs this crontab line without losing existing lines: " + line
+			wantNote := "installs this crontab line, replacing an earlier one of lt and keeping all others: " + line
 			if note != wantNote {
 				t.Errorf("note = %q,\nwant   %q", note, wantNote)
 			}

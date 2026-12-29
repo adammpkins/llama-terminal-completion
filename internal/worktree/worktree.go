@@ -67,14 +67,15 @@ func gitOut(ctx context.Context, dir string, args ...string) (string, error) {
 }
 
 // gitEnv returns the environment git children run with: the process
-// environment minus GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, plus
-// GIT_TERMINAL_PROMPT=0, so a lookup resolves the repository at the given
+// environment minus the variables a git hook sets to point at its own
+// repository, plus GIT_TERMINAL_PROMPT=0, so a lookup resolves the repository at the given
 // directory alone and git never asks for credentials.
 func gitEnv() []string {
 	ignore := map[string]bool{
 		"GIT_DIR":        true,
 		"GIT_WORK_TREE":  true,
 		"GIT_INDEX_FILE": true,
+		"GIT_COMMON_DIR": true,
 	}
 	env := os.Environ()
 	kept := make([]string, 0, len(env)+1)
@@ -138,15 +139,27 @@ func worktreeList(ctx context.Context, repo string) ([]worktreeEntry, error) {
 	return entries, nil
 }
 
-// samePath reports whether a and b name the same directory, normalizing
-// separators and, on Windows, letter case.
+// samePath reports whether a and b name the same directory. git resolves links
+// and short names in the paths it prints, so the folders themselves are
+// compared when both exist.
 func samePath(a, b string) bool {
+	if ia, err := os.Stat(a); err == nil {
+		if ib, err := os.Stat(b); err == nil {
+			return os.SameFile(ia, ib)
+		}
+	}
 	a = filepath.ToSlash(filepath.Clean(a))
 	b = filepath.ToSlash(filepath.Clean(b))
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+// mergeBase returns the commit where branch left the repository's HEAD: HEAD
+// itself may have moved on since the tree was created.
+func mergeBase(ctx context.Context, repo, branch string) (string, error) {
+	return gitOut(ctx, repo, "merge-base", "HEAD", "refs/heads/"+branch)
 }
 
 // Create makes a new worktree for repo in parent/name on branch lt/name,
@@ -195,9 +208,8 @@ func Create(ctx context.Context, repo, parent, name string) (*Tree, error) {
 
 // Open returns the Tree for a worktree that already exists at parent/name.
 // The folder must be a registered worktree of repo checked out on branch
-// lt/<name>. Base is set to the repository's current HEAD, so Diff and
-// Files are exact only while the repository has not advanced past the
-// commit the worktree was created from.
+// lt/<name>. Base is the commit where that branch left the repository's
+// HEAD; once the branch is merged, Diff and Files are empty.
 func Open(ctx context.Context, repo, parent, name string) (*Tree, error) {
 	if !validName(name) {
 		return nil, fmt.Errorf("invalid worktree name %q: must match %s", name, namePattern.String())
@@ -231,41 +243,20 @@ func Open(ctx context.Context, repo, parent, name string) (*Tree, error) {
 	if target.branch != "refs/heads/"+branch {
 		return nil, fmt.Errorf("%s is checked out on %s, not %s", dir, target.branch, branch)
 	}
-	base, err := headCommit(ctx, repo)
+	base, err := mergeBase(ctx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
 	return &Tree{Name: name, Dir: dir, Branch: branch, Base: base, Repo: repo}, nil
 }
 
-// configValues reads the repository's effective user.name and user.email
-// from all configuration scopes. An absent key yields "".
-func configValues(ctx context.Context, dir string) (name, email string, err error) {
-	out, err := gitRun(ctx, dir, "config", "--list", "--null")
+// configValue reads one effective configuration value, "" when it is not set.
+func configValue(ctx context.Context, dir, key string) string {
+	out, err := gitOut(ctx, dir, "config", "--get", key)
 	if err != nil {
-		return "", "", err
+		return ""
 	}
-	// git lists lower scopes first, so the last occurrence of a key wins.
-	var names, mails []string
-	for _, entry := range strings.Split(out, "\x00") {
-		key, value, ok := strings.Cut(entry, "\t")
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(key) {
-		case "user.name":
-			names = append(names, value)
-		case "user.email":
-			mails = append(mails, value)
-		}
-	}
-	if len(names) > 0 {
-		name = names[len(names)-1]
-	}
-	if len(mails) > 0 {
-		email = mails[len(mails)-1]
-	}
-	return name, email, nil
+	return out
 }
 
 // Commit stages everything in the tree and commits it with --no-verify and
@@ -286,19 +277,19 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	if status == "" {
 		return "", false, nil
 	}
-	name, email, err := configValues(ctx, t.Dir)
-	if err != nil {
-		return "", false, err
-	}
+	name := configValue(ctx, t.Dir, "user.name")
 	if name == "" {
 		name = fallbackName
 	}
+	email := configValue(ctx, t.Dir, "user.email")
 	if email == "" {
 		email = fallbackEmail
 	}
 	args := []string{
 		"-c", "user.name=" + name,
 		"-c", "user.email=" + email,
+		// --no-verify leaves post-commit hooks on, and one of them may start lt.
+		"-c", "core.hooksPath=/dev/null",
 		"commit", "--no-verify", "--no-gpg-sign", "-m", message,
 	}
 	if _, err := gitRun(ctx, t.Dir, args...); err != nil {
@@ -311,16 +302,16 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	return hash, true, nil
 }
 
-// Diff returns the unified diff between Base and HEAD, exactly as git
-// prints it, including binary patches.
+// Diff returns the unified diff between Base and HEAD, binary patches
+// included, in a form `git apply` reads whatever the user's diff settings.
 func (t *Tree) Diff(ctx context.Context) (string, error) {
-	return gitRun(ctx, t.Dir, "diff", "--binary", t.Base, "HEAD")
+	return gitRun(ctx, t.Dir, "diff", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", t.Base, "HEAD")
 }
 
 // Files returns the paths changed between Base and HEAD, one per line in
 // git's order. It returns nil when nothing changed.
 func (t *Tree) Files(ctx context.Context) ([]string, error) {
-	out, err := gitRun(ctx, t.Dir, "-c", "core.quotepath=false", "diff", "--name-only", t.Base, "HEAD")
+	out, err := gitRun(ctx, t.Dir, "-c", "core.quotepath=false", "diff", "--name-only", "--no-renames", "--no-ext-diff", t.Base, "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -333,13 +324,14 @@ func (t *Tree) Files(ctx context.Context) ([]string, error) {
 
 // removeLinks deletes symlinks and, on Windows, folder junctions inside
 // root without following them, so a later removal cannot reach through a
-// link to files outside the tree.
+// link to files outside the tree. Go reports a junction as an irregular file,
+// not as a symlink.
 func removeLinks(root string) error {
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.Type()&os.ModeSymlink != 0 {
+		if d.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 			return os.Remove(path)
 		}
 		return nil
@@ -376,6 +368,11 @@ func (t *Tree) Remove(ctx context.Context, deleteBranch bool) error {
 	if target.branch != "refs/heads/"+t.Branch {
 		return fmt.Errorf("%s is checked out on %s, not %s", t.Dir, target.branch, t.Branch)
 	}
+	if st, err := os.Lstat(t.Dir); err != nil {
+		return err
+	} else if !st.IsDir() {
+		return fmt.Errorf("%s is a link, not a folder", t.Dir)
+	}
 	if err := removeLinks(t.Dir); err != nil {
 		return err
 	}
@@ -391,13 +388,9 @@ func (t *Tree) Remove(ctx context.Context, deleteBranch bool) error {
 }
 
 // List returns the live worktrees of repo whose branch is lt/<name>,
-// sorted by name. Base is set to the repository's current HEAD.
+// sorted by name, with Base as in [Open].
 func List(ctx context.Context, repo string) ([]Tree, error) {
 	entries, err := worktreeList(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
-	base, err := headCommit(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -408,6 +401,10 @@ func List(ctx context.Context, repo string) ([]Tree, error) {
 			continue
 		}
 		name := strings.TrimPrefix(e.branch, prefix)
+		base, err := mergeBase(ctx, repo, "lt/"+name)
+		if err != nil {
+			return nil, err
+		}
 		trees = append(trees, Tree{Name: name, Dir: filepath.FromSlash(e.path), Branch: "lt/" + name, Base: base, Repo: repo})
 	}
 	sort.Slice(trees, func(i, j int) bool { return trees[i].Name < trees[j].Name })
