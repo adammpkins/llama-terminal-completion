@@ -4,42 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// TestMain doubles as the hook program: a hook command is this test binary
-// with "hook-helper <mode> [file]".
-func TestMain(m *testing.M) {
-	if len(os.Args) > 2 && os.Args[1] == "hook-helper" {
-		in, _ := io.ReadAll(os.Stdin)
-		switch os.Args[2] {
-		case "record":
-			_ = os.WriteFile(os.Args[3], in, 0o600)
-		case "deny":
-			fmt.Fprintln(os.Stderr, "secrets are off limits")
-			os.Exit(2)
-		case "crash":
-			fmt.Fprintln(os.Stderr, "boom")
-			os.Exit(1)
-		case "sleep":
-			time.Sleep(20 * time.Second)
-		case "say":
-			fmt.Println("lint: 2 warnings")
-		case "flood":
-			fmt.Print(strings.Repeat("x", 100000))
-		}
-		os.Exit(0)
+// helperProgram is the hook that the tests run: testdata/helper, built once.
+var helperProgram string
+
+func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+
+func runTests(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "lt-hooks-test")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
-	os.Exit(m.Run())
+	defer func() { _ = os.RemoveAll(dir) }()
+	helperProgram = filepath.Join(dir, "helper.exe") // the ending only matters on Windows
+	if out, err := exec.Command("go", "build", "-o", helperProgram, "./testdata/helper").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "building the test helper: %v\n%s", err, out)
+		return 1
+	}
+	return m.Run()
 }
 
 func helper(args ...string) []string {
-	return append([]string{os.Args[0], "hook-helper"}, args...)
+	return append([]string{helperProgram}, args...)
 }
 
 func call(tool string) Call {

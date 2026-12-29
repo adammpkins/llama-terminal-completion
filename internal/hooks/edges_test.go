@@ -13,8 +13,6 @@ import (
 
 // TestEdgeCases covers odd files, payloads and failures.
 func TestEdgeCases(t *testing.T) {
-	hlp := func(args ...string) []string { return append([]string{os.Args[0], "hook-helper"}, args...) }
-
 	// Load("") and an empty file give an empty set and nil error.
 	if s, err := Load(""); err != nil || !s.Empty() {
 		t.Errorf(`Load(""): set %v, err %v`, s, err)
@@ -42,7 +40,7 @@ func TestEdgeCases(t *testing.T) {
 
 	// Empty args are sent as a JSON string; pre payload omits result/error.
 	out := filepath.Join(t.TempDir(), "a.json")
-	s := &Set{PreTool: []Hook{{Name: "r", Command: hlp("record", out)}}}
+	s := &Set{PreTool: []Hook{{Name: "r", Command: helper("record", out)}}}
 	if err := s.Pre(context.Background(), Call{Tool: "t"}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +57,7 @@ func TestEdgeCases(t *testing.T) {
 
 	// Invalid JSON args are sent as a JSON string.
 	out2 := filepath.Join(t.TempDir(), "b.json")
-	s.PreTool[0].Command = hlp("record", out2)
+	s.PreTool[0].Command = helper("record", out2)
 	if err := s.Pre(context.Background(), Call{Tool: "t", Args: json.RawMessage(`{oops`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +70,7 @@ func TestEdgeCases(t *testing.T) {
 	}
 
 	// Pre ignores stdout of a successful hook.
-	if err := (&Set{PreTool: []Hook{{Name: "say", Command: hlp("say")}}}).Pre(context.Background(), Call{Tool: "t"}); err != nil {
+	if err := (&Set{PreTool: []Hook{{Name: "say", Command: helper("say")}}}).Pre(context.Background(), Call{Tool: "t"}); err != nil {
 		t.Errorf("pre hook with stdout: %v", err)
 	}
 
@@ -91,7 +89,7 @@ func TestEdgeCases(t *testing.T) {
 	// The caller's own cancelled ctx comes back as that error, not a hook failure.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := (&Set{PreTool: []Hook{{Name: "slow", Command: hlp("sleep"), TimeoutSeconds: 30}}}).Pre(ctx, Call{Tool: "t"})
+	err := (&Set{PreTool: []Hook{{Name: "slow", Command: helper("sleep"), TimeoutSeconds: 30}}}).Pre(ctx, Call{Tool: "t"})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled caller ctx: err = %v, want context.Canceled", err)
 	}
@@ -116,7 +114,7 @@ func TestEdgeCases(t *testing.T) {
 	}
 
 	// Exact timeout message.
-	err = (&Set{PreTool: []Hook{{Name: "slow", Command: hlp("sleep"), TimeoutSeconds: 1}}}).Pre(context.Background(), Call{Tool: "t"})
+	err = (&Set{PreTool: []Hook{{Name: "slow", Command: helper("sleep"), TimeoutSeconds: 1}}}).Pre(context.Background(), Call{Tool: "t"})
 	if err == nil || !strings.Contains(err.Error(), "timed out after 1s") {
 		t.Errorf("timeout message = %v", err)
 	}
