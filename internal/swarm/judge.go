@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math/rand/v2"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -90,7 +91,13 @@ func Judge(ctx context.Context, ask Asker, task string, cs []Candidate, maxBytes
 		return Verdict{Winner: -1, Reason: noEligibleReason(cs), Scores: scores}, nil
 	}
 	if len(reps) == 1 {
-		return Verdict{Winner: reps[0], Reason: "only eligible candidate", Scores: scores}, nil
+		reason := "The only usable result."
+		for i := range cs {
+			if eligible[i] && i != reps[0] {
+				reason = "All usable results are the same."
+			}
+		}
+		return Verdict{Winner: reps[0], Reason: reason, Scores: scores}, nil
 	}
 
 	seed := judgeSeed(task, cs, reps)
@@ -149,11 +156,24 @@ func Judge(ctx context.Context, ask Asker, task string, cs []Candidate, maxBytes
 
 	return Verdict{
 		Winner: labelToRep[r.Winner],
-		Reason: oneLine300(r.Reason),
+		Reason: oneLine300(withNames(r.Reason, cs, labelToRep)),
 		Scores: scores,
 		Judged: true,
 	}, nil
 }
+
+// withNames replaces the judge's letters by the names of the candidates.
+func withNames(reason string, cs []Candidate, labelToRep map[string]int) string {
+	return candidateRef.ReplaceAllStringFunc(reason, func(ref string) string {
+		i, ok := labelToRep[ref[len("candidate "):]]
+		if !ok || cs[i].Name == "" {
+			return ref
+		}
+		return cs[i].Name
+	})
+}
+
+var candidateRef = regexp.MustCompile(`\b[Cc]andidate [A-Z]+\b`)
 
 // judgeEntry is one labelled candidate block in the judge's user message.
 type judgeEntry struct {
