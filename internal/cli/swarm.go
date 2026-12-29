@@ -364,16 +364,26 @@ func (r *swarmRun) judge(ctx context.Context, t models.Target) (swarm.Verdict, e
 		budget = min(window/2*3, 256<<10)
 	}
 	ask := func(ctx context.Context, system, user string) (string, error) {
-		resp, err := c.ChatCompletionWithOptions(
-			[]client.ChatMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
-			client.CompletionOptions{MaxTokens: answerTokens(window), Context: ctx})
-		if err != nil {
-			return "", err
+		for {
+			limit := answerTokens(window)
+			resp, err := c.ChatCompletionWithOptions(
+				[]client.ChatMessage{{Role: "system", Content: system}, {Role: "user", Content: user}},
+				client.CompletionOptions{MaxTokens: limit, Context: ctx})
+			if err != nil {
+				return "", err
+			}
+			if len(resp.Choices) == 0 {
+				return "", errors.New("empty answer")
+			}
+			// Ollama tells the window only of a model that is loaded, which the
+			// judge is by now. A judge that thinks needs the larger limit.
+			if resp.Choices[0].FinishReason == "length" && window == 0 {
+				if window = c.DiscoverContextWindow(ctx); answerTokens(window) > limit {
+					continue
+				}
+			}
+			return resp.Choices[0].Message.Content, nil
 		}
-		if len(resp.Choices) == 0 {
-			return "", errors.New("empty answer")
-		}
-		return resp.Choices[0].Message.Content, nil
 	}
 	cs := make([]swarm.Candidate, len(r.entries))
 	for i, e := range r.entries {

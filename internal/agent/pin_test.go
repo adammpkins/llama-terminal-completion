@@ -391,6 +391,7 @@ func TestPinDoesNotUseTheParentsWindow(t *testing.T) {
 	defer parent.Close()
 
 	var probes int
+	var limits []int
 	pinned := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -398,6 +399,14 @@ func TestPinDoesNotUseTheParentsWindow(t *testing.T) {
 			probes++
 			_, _ = w.Write([]byte(`{"data":[{"id":"pinned-model","max_model_len":7777}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/chat/completions":
+			var req struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if limits = append(limits, req.MaxTokens); len(limits) == 1 {
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":900,"completion_tokens":100}}`))
+				return
+			}
 			_, _ = w.Write([]byte(finalResp("ok")))
 		default:
 			http.NotFound(w, r)
@@ -410,11 +419,16 @@ func TestPinDoesNotUseTheParentsWindow(t *testing.T) {
 	parentWindows := 0
 	a.WindowFunc = func(context.Context) int { parentWindows++; return 999 }
 	a.Models = []ModelOption{{
-		Name:   "fast",
-		Client: client.NewClient(pinned.URL, "k", "pinned-model"),
+		Name:        "fast",
+		Client:      client.NewClient(pinned.URL, "k", "pinned-model"),
+		MaxTokens:   100,
+		AnswerLimit: func(window int) int { return window / 7 },
 	}}
 	if _, err := a.Run(context.Background(), "go"); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(limits, []int{100, 1111}) {
+		t.Errorf("answer limits %v: the pinned model must get another try with its own", limits)
 	}
 	if probes == 0 {
 		t.Error("the pinned client never discovered its own window; the parent's was used instead")

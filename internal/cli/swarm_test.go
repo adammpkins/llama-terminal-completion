@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -315,4 +316,38 @@ func TestSwarmEditRefusesUncommittedChanges(t *testing.T) {
 		t.Error("a model was asked")
 	}
 	noTreesLeft(t)
+}
+
+// Ollama tells the window of a model only once it is loaded.
+func TestSwarmJudgeCutOffAsksAgainWithTheRealLimit(t *testing.T) {
+	swarmSandbox(t, says(answer("ONE")), says(answer("TWO")), says(""))
+	var mu sync.Mutex
+	var limits []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			if len(limits) > 0 {
+				_, _ = io.WriteString(w, `{"data":[{"id":"`+cfg.Model+`","max_model_len":32768}]}`)
+			}
+			return
+		}
+		var req struct {
+			MaxTokens int `json:"max_tokens"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		limits = append(limits, req.MaxTokens)
+		if req.MaxTokens < 8192 {
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":"length"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, answer(`{"scores":{"A":9,"B":3},"winner":"A","reason":"clear"}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg.BaseURL, cfg.Model = srv.URL, "m-judge"
+	cfg.MaxTokens, cfg.AgentMaxTokens, cfg.ContextWindow = 0, 0, 0
+	_, log, err := runSwarmTest(t, swarmOptions{}, "task")
+	if err != nil || strings.Contains(log, "no usable") || !slices.Equal(limits, []int{4096, 8192}) {
+		t.Errorf("err = %v, limits = %v, log = %q", err, limits, log)
+	}
 }

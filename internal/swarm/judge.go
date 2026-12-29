@@ -138,7 +138,7 @@ func Judge(ctx context.Context, ask Asker, task string, cs []Candidate, maxBytes
 		if problem != "" {
 			return Verdict{
 				Winner: fallbackWinner(cs, eligible),
-				Reason: "judge gave no usable answer",
+				Reason: "judge gave no usable answer: " + problem,
 				Scores: scores,
 				Judged: true,
 			}, nil
