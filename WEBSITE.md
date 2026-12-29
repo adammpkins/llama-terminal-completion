@@ -116,7 +116,7 @@ The settings file is `config.yaml` in the config folder:
 
 `lt config init` creates the file there, `lt config path` prints where it is and `lt config show` prints the current settings. On macOS and Windows, `~/.config/lt/config.yaml` is also read when the folder above has none. A `config.yaml` in the current folder is not read. The `--config` flag is listed in the help but has no effect in 2.1.0.
 
-The config folder also holds `mcp.yaml`, `hooks.yaml`, `roles/`, saved plans, sessions, chat history, RAG indexes and the agent's audit log.
+The config folder also holds `mcp.yaml`, your hooks file, `roles/`, saved plans, sessions, chat history, RAG indexes and the agent's audit log.
 
 ```yaml
 base_url: https://api.openai.com/v1
