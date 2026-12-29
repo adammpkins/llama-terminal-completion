@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shell commands work on Windows. The default shell was `/bin/zsh` everywhere; now it is `$SHELL`, else `sh`, and on Windows Git Bash, else PowerShell. The model is told which one it is.
 - The agent chat screen fits its window: the title and long lines are no longer cut off, and typing no longer scrolls the transcript.
 - `lt config show` no longer crashes on a short API key.
+- `lt undo` gives files back with the line endings they had, whatever git is set to convert, and a checkpoint no longer misses an edit made in the same second as `git add`.
 
 ## [2.0.0] - 2026-12-20
 

@@ -49,6 +49,12 @@ func buildTreeIndex(root string) (topLevel, indexPath string, cleanup func(), er
 			cleanup()
 			return "", "", nil, fmt.Errorf("seed temp index: %w", werr)
 		}
+		// The copy keeps the original's time. Git compares it with the times
+		// of the files to notice an edit made in the same second as the last
+		// git add; with a newer time it would miss one that kept the size.
+		if info, serr := os.Stat(gitIndexPath); serr == nil {
+			_ = os.Chtimes(indexPath, info.ModTime(), info.ModTime())
+		}
 	case !os.IsNotExist(rerr):
 		cleanup()
 		return "", "", nil, fmt.Errorf("read user index: %w", rerr)
@@ -86,10 +92,18 @@ func (m *Manager) captureGit(turn int, ts time.Time) (string, error) {
 	}
 	// Commit the tree so we can restore it later. The explicit identity
 	// keeps captures working for users without a configured git identity.
-	commitMsg := fmt.Sprintf("lt checkpoint: session=%s turn=%d", m.SessionID, turn)
+	commitMsg := fmt.Sprintf("lt checkpoint: session=%s turn=%d\n", m.SessionID, turn)
+	if raw, ok := rawFiles(topLevel, indexPath); ok {
+		commitMsg += "\n" + endingsNote(raw)
+	}
+	// In a file, because the note can be longer than a command line.
+	msgPath := filepath.Join(filepath.Dir(indexPath), "message")
+	if err := writeFileFunc(msgPath, []byte(commitMsg), 0o600); err != nil {
+		return "", fmt.Errorf("write checkpoint message: %w", err)
+	}
 	commitHash, err := execGitEnvFunc(topLevel, env,
 		"-c", "user.name=lt", "-c", "user.email=lt@localhost",
-		"commit-tree", treeHash, "-m", commitMsg)
+		"commit-tree", treeHash, "-F", msgPath)
 	if err != nil {
 		return "", fmt.Errorf("git commit-tree: %w", err)
 	}
@@ -125,6 +139,9 @@ func (m *Manager) restoreGit(commitHash string) error {
 	if _, err := execGitEnvFunc(topLevel, []string{"GIT_INDEX_FILE=" + indexPath},
 		"read-tree", "--reset", "-u", commitHash); err != nil {
 		return fmt.Errorf("git read-tree: %w", err)
+	}
+	if err := restoreEndings(topLevel, indexPath, commitHash); err != nil {
+		return fmt.Errorf("restore line endings: %w", err)
 	}
 	return nil
 }
