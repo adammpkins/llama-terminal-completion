@@ -148,6 +148,14 @@ func TestMemoryCmdListJSON(t *testing.T) {
 	}
 }
 
+func TestMemoryCmdListJSONEmpty(t *testing.T) {
+	agentSandbox(t)
+	resetMemoryFlags(t)
+	if out, err := runMemory(t, "list", "--json"); err != nil || out != "[]\n" {
+		t.Errorf("empty list as JSON = %q, %v", out, err)
+	}
+}
+
 func TestMemoryCmdAdd(t *testing.T) {
 	agentSandbox(t)
 	resetMemoryFlags(t)
