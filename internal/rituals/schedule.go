@@ -136,7 +136,8 @@ func (s Schedule) Next(after time.Time) time.Time {
 		return after.Add(s.every)
 	}
 	loc := after.Location()
-	start := time.Date(after.Year(), after.Month(), after.Day(), 0, 0, 0, 0, loc)
+	// Noon: in some zones midnight does not exist on every day.
+	start := time.Date(after.Year(), after.Month(), after.Day(), 12, 0, 0, 0, loc)
 	for i := 0; i < 366; i++ {
 		day := start.AddDate(0, 0, i)
 		if !s.matchesDay(day) {

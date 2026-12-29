@@ -54,8 +54,8 @@ func Path() (string, error) {
 }
 
 // Load reads all rituals from the file at path, sorted by name. A missing
-// file yields an empty list, not an error. Entries whose name or schedule
-// fails validation are ignored.
+// file yields an empty list, not an error. An invalid entry is an error that
+// names it: leaving it out would lose it at the next Save.
 func Load(path string) ([]Ritual, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -68,22 +68,36 @@ func Load(path string) ([]Ritual, error) {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, fmt.Errorf("parse rituals %s: %w", path, err)
 	}
-	last := make(map[string]Ritual, len(all))
+	seen := make(map[string]bool, len(all))
 	for _, r := range all {
-		if !nameRe.MatchString(r.Name) {
-			continue
+		if err := validate(r); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if _, err := ParseSchedule(r.Schedule); err != nil {
-			continue
+		if seen[r.Name] {
+			return nil, fmt.Errorf("%s: ritual %q is there twice", path, r.Name)
 		}
-		last[r.Name] = r
+		seen[r.Name] = true
 	}
-	out := make([]Ritual, 0, len(last))
-	for _, r := range last {
-		out = append(out, r)
-	}
+	out := append([]Ritual{}, all...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// validate checks the fields a user can set.
+func validate(r Ritual) error {
+	if !nameRe.MatchString(r.Name) {
+		return fmt.Errorf("invalid ritual name %q", r.Name)
+	}
+	if strings.TrimSpace(r.Prompt) == "" {
+		return fmt.Errorf("ritual %q: the prompt must not be blank", r.Name)
+	}
+	if _, err := ParseSchedule(r.Schedule); err != nil {
+		return fmt.Errorf("ritual %q: %w", r.Name, err)
+	}
+	if !filepath.IsAbs(r.Dir) {
+		return fmt.Errorf("ritual %q: dir %q must be an absolute path", r.Name, r.Dir)
+	}
+	return nil
 }
 
 // Save adds r to the file at path, or replaces the existing ritual with the
@@ -92,17 +106,8 @@ func Load(path string) ([]Ritual, error) {
 // with mode 0700 and the file is written with mode 0600 via a temporary file
 // in the same folder that is renamed into place.
 func Save(path string, r Ritual) error {
-	if !nameRe.MatchString(r.Name) {
-		return fmt.Errorf("invalid ritual name %q", r.Name)
-	}
-	if strings.TrimSpace(r.Prompt) == "" {
-		return errors.New("ritual prompt must not be blank")
-	}
-	if _, err := ParseSchedule(r.Schedule); err != nil {
+	if err := validate(r); err != nil {
 		return err
-	}
-	if !filepath.IsAbs(r.Dir) {
-		return fmt.Errorf("ritual dir %q must be an absolute path", r.Dir)
 	}
 	if r.CreatedAt.IsZero() {
 		r.CreatedAt = nowFunc().UTC().Truncate(time.Second)
@@ -153,7 +158,7 @@ func Remove(path, name string) error {
 
 // Due returns the rituals in all that are enabled and whose next scheduled
 // moment (counted from LastRun, or from CreatedAt when never run) is at or
-// before now. Each ritual appears at most once, so a machine that was off
+// before now. Times of day are read in now's time zone. Each ritual appears at most once, so a machine that was off
 // for a week runs a missed ritual once, not once per missed slot. The result
 // keeps the order of all.
 func Due(all []Ritual, now time.Time) []Ritual {
@@ -170,7 +175,7 @@ func Due(all []Ritual, now time.Time) []Ritual {
 		if err != nil {
 			continue
 		}
-		if !s.Next(base).After(now) {
+		if !s.Next(base.In(now.Location())).After(now) {
 			out = append(out, r)
 		}
 	}
@@ -184,6 +189,9 @@ func Due(all []Ritual, now time.Time) []Ritual {
 // once or ignoring its effect is safe.
 func Lock(path string) (unlock func(), ok bool, err error) {
 	lockPath := path + ".lock"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, false, fmt.Errorf("create rituals dir: %w", err)
+	}
 	now := nowFunc()
 	acquire := func() (bool, error) {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -215,11 +223,19 @@ func Lock(path string) (unlock func(), ok bool, err error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read lock %s: %w", lockPath, err)
 	}
-	held, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
-	if perr == nil && now.Sub(held) <= lockStaleAfter {
+	held, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(data)))
+	if err != nil {
+		// Perhaps its owner has not written the time yet.
+		st, err := os.Stat(lockPath)
+		if err != nil {
+			return nil, false, nil // released just now; the next run gets it
+		}
+		held = st.ModTime()
+	}
+	if now.Sub(held) <= lockStaleAfter {
 		return nil, false, nil
 	}
-	// Stale or unreadable: take it over. Losing the race to another taker
+	// Stale: take it over. Losing the race to another taker
 	// just means someone else holds it now.
 	_ = os.Remove(lockPath)
 	got, err = acquire()
@@ -291,16 +307,24 @@ func InstallCommand(goos, exe string, everyMin int) (command string, note string
 	}
 	switch strings.ToLower(goos) {
 	case "windows":
+		note = fmt.Sprintf("registers the Windows task \"LlamaTerm rituals\", running every %d minute(s)", everyMin)
+		if !strings.ContainsAny(exe, " \t") {
+			command = fmt.Sprintf(`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "%s ritual run-due"`, everyMin, exe)
+			return command, note, nil
+		}
+		note += "; run it in the Command Prompt (cmd), PowerShell reads the quotes differently"
 		command = fmt.Sprintf(
 			`schtasks /Create /F /SC MINUTE /MO %d /TN "LlamaTerm rituals" /TR "\"%s\" ritual run-due"`,
 			everyMin, exe,
 		)
-		note = fmt.Sprintf("registers the Windows task \"LlamaTerm rituals\", running every %d minute(s)", everyMin)
 		return command, note, nil
 	case "darwin", "linux":
-		line := fmt.Sprintf("*/%d * * * * %s ritual run-due", everyMin, exe)
-		command = fmt.Sprintf("(crontab -l 2>/dev/null; echo '%s') | crontab -", line)
-		note = "installs this crontab line without losing existing lines: " + line
+		if strings.ContainsAny(exe, "$`\\") {
+			return "", "", fmt.Errorf("executable path %q has a character the shell would change", exe)
+		}
+		line := fmt.Sprintf(`*/%d * * * * "%s" ritual run-due`, everyMin, exe)
+		command = fmt.Sprintf(`(crontab -l 2>/dev/null | grep -v '" ritual run-due$'; echo '%s') | crontab -`, line)
+		note = "installs this crontab line, replacing an earlier one of lt and keeping all others: " + line
 		return command, note, nil
 	default:
 		return "", "", fmt.Errorf("unsupported OS %q", goos)
