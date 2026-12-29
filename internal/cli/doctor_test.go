@@ -101,8 +101,8 @@ func TestDoctorCmdHappyPath(t *testing.T) {
 	}
 }
 
-func TestDoctorCmdBrokenConfigStillRuns(t *testing.T) {
-	_, configDir := agentSandbox(t, answer("OK"), toolCall("get_current_time", "{}"))
+func TestDoctorCmdBrokenConfigIsTheOnlyFailure(t *testing.T) {
+	_, configDir := agentSandbox(t)
 	base := cfg.BaseURL
 	cfgPath := filepath.Join(configDir, "config.yaml")
 	put(t, cfgPath, "base_url: [broken\n")
@@ -118,8 +118,8 @@ func TestDoctorCmdBrokenConfigStillRuns(t *testing.T) {
 	if !strings.HasPrefix(lines[1], "fail  config  invalid YAML in "+cfgPath+": ") {
 		t.Errorf("config line = %q", lines[1])
 	}
-	if !strings.Contains(out, "ok  endpoint  server reachable at "+base+"/models") {
-		t.Errorf("the checks after the broken config did not run:\n%s", out)
+	if !strings.Contains(out, "skip  endpoint  skipped: config check failed") || !strings.Contains(out, "ok  state folder") {
+		t.Errorf("a broken config must skip only the server checks:\n%s", out)
 	}
 	if strings.Contains(out, "Ready.") {
 		t.Error("a failing run must not end ready")

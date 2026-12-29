@@ -118,6 +118,15 @@ func Run(ctx context.Context, in Input, onResult func(Result)) []Result {
 		d.emit(checkStateDir(d.in))
 	}
 
+	// Without a readable config nobody knows which server and model are meant.
+	if d.results[0].Status == StatusFail && d.ctx.Err() == nil {
+		for _, name := range checkOrder[2 : len(checkOrder)-1] {
+			d.emit(Result{Name: name, Status: StatusSkip, Detail: "skipped: config check failed"})
+		}
+		d.emit(checkGit())
+		return d.results
+	}
+
 	var list []string
 	endpointStatus, chatStatus := StatusOK, StatusOK
 	if !d.stopped() {

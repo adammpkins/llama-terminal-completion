@@ -3,7 +3,6 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
@@ -14,10 +13,6 @@ import (
 
 // doctorJSON selects the --json output of lt doctor.
 var doctorJSON bool
-
-// userConfigDir resolves the OS user configuration directory; tests replace
-// it to point at a temporary folder.
-var userConfigDir = os.UserConfigDir
 
 // doctorCmd checks that LlamaTerm's configuration and model server are
 // usable. A broken config file is reported by the config check instead of
@@ -49,7 +44,7 @@ func init() {
 // doctorPreRun loads the config for lt doctor. Unlike the root command's
 // pre-run it keeps going when the config file is broken: the run falls back
 // to the defaults and the config check reports the problem.
-func doctorPreRun(_ *cobra.Command, _ []string) error {
+func doctorPreRun(cmd *cobra.Command, _ []string) error {
 	c, err := config.Load()
 	if err != nil {
 		c = config.DefaultConfig()
@@ -64,7 +59,8 @@ func doctorPreRun(_ *cobra.Command, _ []string) error {
 	if model != "" {
 		cfg.Model = model
 	}
-	return nil
+	// The role may bring its own model.
+	return resolveRole(cmd)
 }
 
 // runDoctor runs every check, printing each result as it arrives, and fails
@@ -72,7 +68,7 @@ func doctorPreRun(_ *cobra.Command, _ []string) error {
 func runDoctor(cmd *cobra.Command, _ []string) error {
 	w := cmd.OutOrStdout()
 
-	stateDir, err := userConfigDir()
+	stateDir, err := userConfigDirFunc()
 	if err != nil {
 		return fmt.Errorf("cannot find the user config directory: %w", err)
 	}
