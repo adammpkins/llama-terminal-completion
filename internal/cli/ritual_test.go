@@ -425,7 +425,11 @@ func TestRitualCmdRunFails(t *testing.T) {
 	ritualExec = func(exe, dir string, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 		b, _ := io.ReadAll(stdin)
 		calls = append(calls, ritualExecCall{exe: exe, dir: dir, stdin: string(b), args: args})
-		cmd := exec.Command("go", "version", "--bogus-flag")
+		// Not the go command: it may still write into the test's home folder afterwards.
+		cmd := exec.Command("sh", "-c", "exit 2")
+		if runtime.GOOS == "windows" {
+			cmd = exec.Command("cmd", "/c", "exit 2")
+		}
 		cmd.Stderr = stderr
 		return cmd.Run()
 	}

@@ -226,7 +226,7 @@ func TestBigFiles(t *testing.T) {
 	if hs := Diff(old, strings.Join(edited, ""), 3); len(hs) != 3 {
 		t.Errorf("three edits far apart gave %d hunks", len(hs))
 	}
-	if took := time.Since(start); took > 2*time.Second {
+	if took := time.Since(start); took > slowdown*2*time.Second {
 		t.Errorf("took %v", took)
 	}
 }
