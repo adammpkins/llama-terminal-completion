@@ -524,6 +524,13 @@ func TestListIgnoresOtherWorktrees(t *testing.T) {
 		{Name: "zeta", Dir: filepath.Join(r.parent, "zeta"), Branch: "lt/zeta", Base: base, Repo: r.repo},
 	}
 	for i := range want {
+		// git names the real folder; the temporary one can be reached through a
+		// link (macOS) or a short name (Windows).
+		for _, dir := range []*string{&trees[i].Dir, &want[i].Dir} {
+			if *dir, err = filepath.EvalSymlinks(*dir); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if trees[i] != want[i] {
 			t.Fatalf("List[%d] = %+v, want %+v", i, trees[i], want[i])
 		}
