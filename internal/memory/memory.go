@@ -95,6 +95,12 @@ func Open(projectRoot string) (*Store, error) {
 	return &Store{path: path}, nil
 }
 
+// Path returns the full path of the store file. The file may not exist yet:
+// it is created on the first Add.
+func (s *Store) Path() string {
+	return s.path
+}
+
 // storeFile computes the full path of the store file for projectRoot.
 func storeFile(projectRoot string) (string, error) {
 	root, err := filepath.Abs(projectRoot)
