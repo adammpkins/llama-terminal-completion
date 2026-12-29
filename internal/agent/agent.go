@@ -21,12 +21,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	jsonschema "github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
@@ -97,6 +99,11 @@ func toolNames(reg *tools.Registry) string {
 // or a diff preview). It returns true to proceed.
 type ConfirmFunc func(action, detail string) (bool, error)
 
+// ReviewFunc is ConfirmFunc for a change to one file, which the user may also
+// accept in part. The answer has one entry per hunk, true to keep it; nil
+// declines everything.
+type ReviewFunc func(action, detail string, hs []hunks.Hunk) ([]bool, error)
+
 // ToolCall describes a single tool invocation as seen by the PreTool and
 // PostTool hooks. Result and Err are populated only for PostTool (after the
 // tool has run); PreTool sees them zero-valued.
@@ -149,6 +156,9 @@ type Agent struct {
 	// how (the REPL reads stdin; the TUI blocks on a channel filled by the UI).
 	// If nil, such tools are auto-approved.
 	Confirm ConfirmFunc
+	// Review, when non-nil, is asked instead of Confirm about a tool call whose
+	// effect on one file is known beforehand (tools.Planner).
+	Review ReviewFunc
 	// PreTool, when non-nil, is called before confirmation and execution of
 	// every tool call. Returning an error blocks the call: the tool does not
 	// run, the model is told not to retry it unchanged, and the call counts
@@ -637,7 +647,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 type AuditEntry struct {
 	Tool     string `json:"tool"`
 	Args     string `json:"args"`
-	Decision string `json:"decision"` // "executed" | "declined" | "blocked" | "error" | "unknown_tool"
+	Decision string `json:"decision"` // "executed" | "partial" | "declined" | "blocked" | "error" | "unknown_tool"
 	Result   string `json:"result,omitempty"`
 	Error    string `json:"error,omitempty"`
 	// Model is the model that handled the call; audit fills it from the
@@ -679,8 +689,9 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 		}
 	}
 
+	var partial toolFunc
 	if tool.Risk() >= tools.RiskWrite && a.Confirm != nil {
-		ok, err := a.Confirm(name, confirmDetail(name, args))
+		ok, part, err := a.approve(tool, args)
 		if err != nil {
 			entry.Decision = "error"
 			entry.Error = err.Error()
@@ -694,9 +705,16 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 			a.emit(Event{Kind: EventToolResult, Tool: name, Declined: true, RawArgs: args})
 			return "The user declined this call. Do not get the same effect another way. Continue with what does not need it, or stop and ask the user what they want.", false
 		}
+		partial = part
 	}
 
-	out, err := tool.Execute(ctx, args)
+	run := tool.Execute
+	decision := "executed"
+	if partial != nil {
+		run = partial
+		decision = "partial"
+	}
+	out, err := run(ctx, args)
 	toolOut := out // preserve the tool's own output for the event and audit
 
 	// PostTool hook: runs after the tool executed (success or failure). Its
@@ -724,12 +742,72 @@ func (a *Agent) executeToolCall(ctx context.Context, tool tools.Tool, call clien
 		}
 		return fmt.Sprintf("Error: %v", err), true
 	}
-	entry.Decision = "executed"
+	entry.Decision = decision
 	entry.Result = truncateAudit(toolOut)
 	a.audit(entry)
 	a.emit(Event{Kind: EventToolResult, Tool: name, Result: toolOut, RawArgs: args})
 	return out, true
 }
+
+// toolFunc is the signature of tools.Tool.Execute.
+type toolFunc func(ctx context.Context, args json.RawMessage) (string, error)
+
+// approve asks the user about one call. When they accept only some hunks of a
+// file change, the returned function writes those and must run instead of the
+// tool.
+func (a *Agent) approve(tool tools.Tool, args json.RawMessage) (bool, toolFunc, error) {
+	name := tool.Name()
+	detail := confirmDetail(name, args)
+	planner, ok := tool.(tools.Planner)
+	if a.Review == nil || !ok {
+		ok, err := a.Confirm(name, detail)
+		return ok, nil, err
+	}
+	change, err := planner.Plan(args)
+	var hs []hunks.Hunk
+	if err == nil {
+		hs = hunks.Diff(change.Old, change.New, 3)
+	}
+	if len(hs) == 0 {
+		// Nothing to choose from; the tool reports what is wrong, if anything.
+		ok, err := a.Confirm(name, detail)
+		return ok, nil, err
+	}
+	accept, err := a.Review(name, detail, hs)
+	if err != nil {
+		return false, nil, err
+	}
+	var refused []hunks.Hunk
+	for i, h := range hs {
+		if i >= len(accept) || !accept[i] {
+			refused = append(refused, h)
+		}
+	}
+	switch len(refused) {
+	case 0:
+		return true, nil, nil
+	case len(hs):
+		return false, nil, nil
+	}
+	text, err := hunks.Apply(change.Old, change.New, hs, accept)
+	if err != nil {
+		return false, nil, err
+	}
+	return true, func(context.Context, json.RawMessage) (string, error) {
+		if err := change.Write(text); err != nil {
+			return "", err
+		}
+		diff := hunks.Unified(filepath.ToSlash(change.Path), refused)
+		if len(diff) > maxRefusedDiff {
+			diff = strings.ToValidUTF8(diff[:maxRefusedDiff], "") + "\n[shortened]"
+		}
+		return fmt.Sprintf("The user accepted only part of this change: %d of %d hunks were written to %s. Read the file again before editing it further, and do not make the refused changes another way. Refused hunks:\n%s",
+			len(hs)-len(refused), len(hs), change.Path, diff), nil
+	}, nil
+}
+
+// maxRefusedDiff limits the refused hunks the model is shown, in bytes.
+const maxRefusedDiff = 4000
 
 // audit invokes the Audit hook if one is configured. It stamps the entry
 // with this agent's model first, so every row — tool calls, unknown tools,

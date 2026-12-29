@@ -10,6 +10,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/checkpoint"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -35,6 +36,14 @@ import (
 // Messages flowing from the worker goroutine into the Bubble Tea program.
 type agentEventMsg struct{ ev agent.Event }
 type agentConfirmMsg struct{ action, detail string }
+
+// agentReviewMsg asks about a change to one file. The answer goes to reply,
+// one entry per hunk; nil declines.
+type agentReviewMsg struct {
+	action, detail string
+	hunks          []hunks.Hunk
+	reply          chan<- []bool
+}
 type agentTurnDoneMsg struct {
 	messages []client.ChatMessage
 	final    string
@@ -108,9 +117,14 @@ type agentChatModel struct {
 	// turnProduced tracks whether the current turn emitted any visible output,
 	// so an empty turn (common with reasoning models that exhaust the token
 	// budget) can be surfaced instead of leaving a blank screen.
-	turnProduced  bool
-	running       bool
-	awaitConfirm  bool
+	turnProduced bool
+	running      bool
+	awaitConfirm bool
+	// change and changeReply are set while the question is about a file change;
+	// reviewing means it is being answered hunk by hunk.
+	change        *hunkChoice
+	changeReply   chan<- []bool
+	reviewing     bool
 	confirmAction string
 	confirmDetail string
 	confirmDanger bool // the command matches a dangerous pattern
@@ -179,6 +193,64 @@ func (m *agentChatModel) handlePlan(input string) (string, bool) {
 	return "", false
 }
 
+// askApproval puts the question about a call on the screen.
+func (m *agentChatModel) askApproval(action, detail string) {
+	m.flushStream()
+	m.awaitConfirm = true
+	m.confirmAction = action
+	m.confirmDanger = action == "run_command" && shellrun.IsDangerous(detail)
+	m.confirmDetail = detail
+	if lipgloss.Height(m.wrap(detail)) > m.height/3 {
+		// Too tall for the box below: everything that is being approved
+		// must be readable, so it goes where it can be scrolled.
+		m.appendBlock(toolLineStyle.Render(action) + "\n" + detail)
+		m.confirmDetail = "the call shown above (PgUp/PgDn to scroll)"
+	}
+	m.refresh()
+}
+
+// decide answers the waiting worker for the whole call and ends the question.
+func (m *agentChatModel) decide(ok bool) {
+	if m.change == nil {
+		m.decision <- ok
+	} else {
+		if ok {
+			m.change.answer("a")
+		} else {
+			m.change.answer("q")
+		}
+		m.sendChange()
+	}
+	m.awaitConfirm = false
+}
+
+// sendChange hands the answers about a file change to the worker.
+func (m *agentChatModel) sendChange() {
+	m.changeReply <- m.change.accept
+	m.change, m.changeReply = nil, nil
+	m.reviewing, m.awaitConfirm = false, false
+}
+
+// showHunk adds the hunk to decide next to the transcript, where a long one
+// can be scrolled.
+func (m *agentChatModel) showHunk() {
+	i := m.change.next()
+	m.appendBlock(renderHunk(m.change.hs[i], i+1, len(m.change.hs)))
+}
+
+// answerHunk takes one key during a review. Keys without a meaning are
+// ignored: a slip must neither keep nor refuse a change.
+func (m *agentChatModel) answerHunk(key string) {
+	if !m.change.answer(key) {
+		return
+	}
+	if m.change.next() >= 0 {
+		m.showHunk()
+		return
+	}
+	m.sendChange()
+}
+
 // waitForAgentMsg returns a command that blocks until the next worker message.
 // Exactly one of these is kept outstanding at any time (each handler re-issues
 // it), so there is a single reader of the channel.
@@ -203,17 +275,20 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if m.awaitConfirm {
-			switch msg.String() {
-			case "y", "Y":
-				m.decision <- true
-				m.awaitConfirm = false
-			case "ctrl+c":
-				m.decision <- false
+			key := msg.String()
+			switch {
+			case key == "ctrl+c":
+				m.decide(false)
 				return m, tea.Quit
+			case m.reviewing:
+				m.answerHunk(key)
+			case m.change != nil && (key == "r" || key == "R"):
+				m.reviewing = true
+				m.showHunk()
 			default:
-				m.decision <- false
-				m.awaitConfirm = false
+				m.decide(key == "y" || key == "Y")
 			}
+			m.refresh()
 			return m, nil
 		}
 
@@ -270,18 +345,12 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitForAgentMsg(m.events)
 
 	case agentConfirmMsg:
-		m.flushStream()
-		m.awaitConfirm = true
-		m.confirmAction = msg.action
-		m.confirmDanger = msg.action == "run_command" && shellrun.IsDangerous(msg.detail)
-		m.confirmDetail = msg.detail
-		if lipgloss.Height(m.wrap(msg.detail)) > m.height/3 {
-			// Too tall for the box below: everything that is being approved
-			// must be readable, so it goes where it can be scrolled.
-			m.appendBlock(toolLineStyle.Render(msg.action) + "\n" + msg.detail)
-			m.confirmDetail = "the call shown above (PgUp/PgDn to scroll)"
-		}
-		m.refresh()
+		m.askApproval(msg.action, msg.detail)
+		return m, waitForAgentMsg(m.events)
+
+	case agentReviewMsg:
+		m.change, m.changeReply = &hunkChoice{hs: msg.hunks}, msg.reply
+		m.askApproval(msg.action, msg.detail)
 		return m, waitForAgentMsg(m.events)
 
 	case agentTurnDoneMsg:
@@ -585,6 +654,10 @@ func (m agentChatModel) footerView() string {
 		b.WriteString(m.wrap(errorMsgStyle.Render("Error: "+m.err.Error())) + "\n")
 	}
 	switch {
+	case m.reviewing:
+		question := fmt.Sprintf("Keep change %d of %d in %s?", m.change.next()+1, len(m.change.hs), modelSelectorStyle.Render(m.confirmAction))
+		b.WriteString(inputStyle.Render(ansi.Wrap(question, m.innerWidth()-4, "")) + "\n")
+		b.WriteString(m.wrap(helpStyle.Render("y = keep • n = refuse • a = keep all the rest • q = none • PgUp/PgDn")))
 	case m.awaitConfirm:
 		warn := ""
 		if m.confirmDanger {
@@ -592,7 +665,11 @@ func (m agentChatModel) footerView() string {
 		}
 		question := fmt.Sprintf("Run %s?  %s%s", modelSelectorStyle.Render(m.confirmAction), m.confirmDetail, warn)
 		b.WriteString(inputStyle.Render(ansi.Wrap(question, m.innerWidth()-4, "")) + "\n")
-		b.WriteString(helpStyle.Render("y = approve • any other key = decline"))
+		keys := "y = approve • any other key = decline"
+		if m.change != nil {
+			keys = "y = approve • r = review each change • any other key = decline"
+		}
+		b.WriteString(m.wrap(helpStyle.Render(keys)))
 	case m.running:
 		b.WriteString(m.spinner.View() + " Working...\n")
 		b.WriteString(helpStyle.Render("Ctrl+C to quit"))
@@ -636,17 +713,22 @@ func runAgenticChatTUI() error {
 		}
 	}
 
-	confirm := agent.ConfirmFunc(nil)
+	confirm, review := agent.ConfirmFunc(nil), agent.ReviewFunc(nil)
 	if !agentYes && cfg.ConfirmCommands {
 		confirm = func(action, detail string) (bool, error) {
 			events <- agentConfirmMsg{action: action, detail: detail}
 			return <-decision, nil
 		}
+		review = func(action, detail string, hs []hunks.Hunk) ([]bool, error) {
+			reply := make(chan []bool, 1)
+			events <- agentReviewMsg{action: action, detail: detail, hunks: hs, reply: reply}
+			return <-reply, nil
+		}
 	}
 
 	ag := rt.newAgent()
 	ag.Emit = func(e agent.Event) { events <- agentEventMsg{ev: e} }
-	ag.Confirm = confirm
+	ag.Confirm, ag.Review = confirm, review
 	ag.Audit = auditLogger()
 
 	ta := textarea.New()

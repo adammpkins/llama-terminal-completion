@@ -206,6 +206,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		SystemPrompt:      subagentSystemPrompt,
 		Dir:               d.parent.Dir,
 		Confirm:           d.parent.Confirm,
+		Review:            d.parent.Review,
 		PreTool:           d.parent.PreTool,
 		PostTool:          d.parent.PostTool,
 		Stream:            false,
