@@ -32,6 +32,7 @@ const (
 	idBadArguments  = "bad-arguments"
 	idFileMissing   = "file-missing"
 	idLoop          = "loop"
+	idTooManySteps  = "too-many-steps"
 	idBlocked       = "blocked"
 	prefixDeclined  = "declined:"
 )
@@ -121,6 +122,8 @@ func Analyze(r io.Reader, since time.Time) ([]Finding, error) {
 // priority when a row could match more than one pattern.
 func classify(rw row) (string, bool) {
 	switch {
+	case rw.Tool == "task_metrics" && strings.HasPrefix(rw.Error, "loop_stopped") && mentions(rw.Error, "max iterations"):
+		return idTooManySteps, true
 	case rw.Tool == "task_metrics" && strings.HasPrefix(rw.Error, "loop_stopped"):
 		return idLoop, true
 	case rw.Decision == "blocked":
@@ -186,6 +189,8 @@ func adviceFor(id string, invented map[string]bool) string {
 		return "Check paths with list_dir or glob before reading a file."
 	case id == idLoop:
 		return "Stop repeating a call that gave the same result; change the approach instead."
+	case id == idTooManySteps:
+		return "Send several independent tool calls in one answer, such as reading all files you need, and finish as soon as the task is done; runs ended at the step limit."
 	case id == idBlocked:
 		return "Do not retry what a rule blocks; say what was blocked."
 	}

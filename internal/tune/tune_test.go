@@ -473,3 +473,11 @@ func TestOneLine(t *testing.T) {
 		t.Errorf("oneLine = %q, want %q", got, "a b c d")
 	}
 }
+
+func TestAnalyzeStepLimitIsNotALoop(t *testing.T) {
+	line := `{"time":"2026-12-29T10:00:00Z","tool":"task_metrics","decision":"error","error":"loop_stopped: agent stopped after reaching max iterations (25)"}` + "\n"
+	got, err := Analyze(strings.NewReader(strings.Repeat(line, 3)), time.Time{})
+	if err != nil || len(got) != 1 || got[0].ID != "too-many-steps" || !strings.Contains(got[0].Advice, "several independent tool calls") {
+		t.Errorf("%+v, %v", got, err)
+	}
+}
