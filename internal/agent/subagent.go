@@ -204,6 +204,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		WindowFunc:        windowFunc,
 		Temperature:       d.parent.Temperature,
 		SystemPrompt:      subagentSystemPrompt,
+		Dir:               d.parent.Dir,
 		Confirm:           d.parent.Confirm,
 		PreTool:           d.parent.PreTool,
 		PostTool:          d.parent.PostTool,

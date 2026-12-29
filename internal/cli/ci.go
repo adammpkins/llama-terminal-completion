@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
@@ -104,16 +103,12 @@ type ciDone struct {
 	Changed    []string `json:"changed"`
 }
 
-// ciRun is one unattended run. The agent works in a goroutine of its own,
-// which a timeout leaves behind, so what both sides touch is behind mu.
+// ciRun is one unattended run.
 type ciRun struct {
 	opts     ciOptions
 	out, log io.Writer
-
-	mu      sync.Mutex
-	closed  bool // nothing is printed or allowed any more
-	changed map[string]bool
-	tokens  int
+	changed  map[string]bool
+	tokens   int
 }
 
 func runCI(cmd *cobra.Command, args []string) error {
@@ -136,9 +131,6 @@ func runCI(cmd *cobra.Command, args []string) error {
 		err = errors.New("interrupted")
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.closed = true
 	if !r.opts.json {
 		if strings.TrimSpace(result) != "" {
 			_, _ = fmt.Fprintln(r.out, strings.TrimSpace(result))
@@ -198,7 +190,8 @@ func (r *ciRun) run(ctx context.Context, args []string) (string, error) {
 
 	for attempt := 0; ; attempt++ {
 		var result string
-		history, result, err = r.turn(ctx, a, history)
+		history, result, err = a.RunTurn(ctx, history)
+		r.tokens += a.Metrics.TotalTokens
 		if err != nil {
 			return result, err
 		}
@@ -265,42 +258,13 @@ func (r *ciRun) allowed(full *tools.Registry) *tools.Registry {
 }
 
 // confirm answers in place of a user: yes to every tool that was let in,
-// except for dangerous commands and once the run is over.
+// except for dangerous commands.
 func (r *ciRun) confirm(ctx context.Context) agent.ConfirmFunc {
 	return func(action, detail string) (bool, error) {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if r.closed || ctx.Err() != nil {
-			return false, errors.New("the run is over")
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
 		return action != "run_command" || !shellrun.IsDangerous(detail), nil
-	}
-}
-
-// turn runs one agent turn and gives up on it when ctx ends: a request to the
-// model cannot be interrupted.
-func (r *ciRun) turn(ctx context.Context, a *agent.Agent, history []client.ChatMessage) ([]client.ChatMessage, string, error) {
-	type outcome struct {
-		history []client.ChatMessage
-		result  string
-		err     error
-	}
-	ch := make(chan outcome, 1)
-	go func() {
-		h, out, err := a.RunTurn(ctx, history)
-		r.mu.Lock()
-		r.tokens += a.Metrics.TotalTokens
-		r.mu.Unlock()
-		ch <- outcome{h, out, err}
-	}()
-	select {
-	case o := <-ch:
-		if o.err == nil && ctx.Err() != nil {
-			o.err = ctx.Err()
-		}
-		return o.history, o.result, o.err
-	case <-ctx.Done():
-		return history, "", ctx.Err()
 	}
 }
 
@@ -321,9 +285,7 @@ func (r *ciRun) event(e agent.Event) {
 				Path string `json:"path"`
 			}
 			if json.Unmarshal(e.RawArgs, &arg) == nil && arg.Path != "" {
-				r.mu.Lock()
 				r.changed[arg.Path] = true
-				r.mu.Unlock()
 			}
 		}
 		msg := ""
@@ -344,9 +306,7 @@ func (r *ciRun) event(e agent.Event) {
 
 // emit prints a --json line; without --json it does nothing.
 func (r *ciRun) emit(e ciEvent) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.opts.json && !r.closed {
+	if r.opts.json {
 		r.writeJSON(e)
 	}
 }
@@ -358,11 +318,7 @@ func (r *ciRun) writeJSON(v any) {
 }
 
 func (r *ciRun) logf(format string, args ...any) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.closed {
-		_, _ = fmt.Fprintf(r.log, format, args...)
-	}
+	_, _ = fmt.Fprintf(r.log, format, args...)
 }
 
 // lastBytes returns at most the last n bytes of s, starting at a whole rune.
