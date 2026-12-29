@@ -486,6 +486,9 @@ func printFactTable(out io.Writer, choices []hardware.Choice) {
 		}
 	}
 	w1 := len(choices[0].Label)
+	for _, n := range names {
+		w1 = max(w1, len(factValue(choices[0], n)))
+	}
 	_, _ = fmt.Fprintf(out, "  %-*s  %-*s  %s\n", width, "Fact", w1, choices[0].Label, choices[1].Label)
 	for _, n := range names {
 		_, _ = fmt.Fprintf(out, "  %-*s  %-*s  %s\n", width, n, w1, factValue(choices[0], n), factValue(choices[1], n))
