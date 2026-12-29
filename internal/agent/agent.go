@@ -33,8 +33,9 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
-// DefaultMaxIterations bounds the number of model round-trips.
-const DefaultMaxIterations = 12
+// DefaultMaxIterations bounds the number of model round-trips. Models that make
+// one tool call per answer need about 15 to 20 for an edit across a few files.
+const DefaultMaxIterations = 25
 
 // DefaultHardMaxIterations is the hard ceiling on model round-trips, layered
 // on top of MaxIterations: even a raised --max-iterations can never push a run
