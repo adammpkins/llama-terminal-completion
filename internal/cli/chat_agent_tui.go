@@ -373,7 +373,7 @@ func (m *agentChatModel) startTurn() {
 		if needMap {
 			// Building the map can take up to 3 seconds; do it here, in the
 			// worker, so the screen never freezes.
-			history = m.rt.withRepoMap(context.Background(), history)
+			history = m.rt.withProjectContext(context.Background(), history)
 		}
 		updated, final, err := m.ag.RunTurn(context.Background(), history)
 		tr.finish()

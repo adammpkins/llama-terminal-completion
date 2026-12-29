@@ -196,7 +196,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		_, _ = fmt.Fprint(output, "\nAssistant: ")
 		history := messages
 		if !mapReady {
-			history = rt.withRepoMap(ctx, messages)
+			history = rt.withProjectContext(ctx, messages)
 		}
 		updated, out, rerr := a.RunTurn(ctx, history)
 		tr.finish()

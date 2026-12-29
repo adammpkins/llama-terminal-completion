@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
 )
 
@@ -236,5 +238,128 @@ func TestPlanCommands(t *testing.T) {
 		if err != nil || !strings.Contains(out.String(), want) {
 			t.Errorf("lt plan %s: %v\n%s", args, err, out.String())
 		}
+	}
+}
+
+// A subagent the model pins to a declared model talks to that model's server,
+// with that server's key, and the audit log says so.
+func TestAgentPinsASubagentToADeclaredModel(t *testing.T) {
+	var asked []string
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Header.Get("Authorization")+" "+string(b))
+		_, _ = io.WriteString(w, answer("three files"))
+	}))
+	t.Cleanup(fast.Close)
+	bodies, configDir := agentSandbox(t, toolCall("delegate_task", `{"task":"count the files","model":"fast"}`), answer("There are three."))
+	t.Setenv("FAST_KEY", "sesame")
+	cfg.Subagents = true
+	cfg.Models = []config.ModelEntry{{Name: "fast", Model: "small-model", BaseURL: fast.URL, APIKeyEnv: "FAST_KEY", GoodFor: "quick lookups"}}
+
+	if err := runAgent(agentCmd, []string{"how many files?"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains((*bodies)[0], "fast: quick lookups") {
+		t.Error("the model was not told what it can pin a subagent to")
+	}
+	if len(asked) != 1 || !strings.HasPrefix(asked[0], "Bearer sesame ") || !strings.Contains(asked[0], `"small-model"`) || !strings.Contains(asked[0], "count the files") {
+		t.Errorf("the declared model was asked %q", asked)
+	}
+	if !strings.Contains((*bodies)[1], "three files") {
+		t.Error("the subagent's report did not reach the main model")
+	}
+	log, err := os.ReadFile(filepath.Join(configDir, "agent-audit.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), `"model":"test-model"`) {
+		t.Errorf("the audit log does not name the model:\n%s", log)
+	}
+}
+
+func TestAgentPinRefusesAModelTooBigForItsCard(t *testing.T) {
+	bodies, _ := agentSandbox(t, toolCall("delegate_task", `{"task":"x","model":"huge"}`), answer("ok"))
+	cfg.Subagents = true
+	cfg.GPUs = []config.GPUEntry{{ID: "0", VRAMGB: 16}}
+	cfg.Models = []config.ModelEntry{{Name: "huge", Model: "huge-model", VRAMGB: 70}}
+	if err := runAgent(agentCmd, []string{"go"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains((*bodies)[1], "does not fit the graphics card") {
+		t.Errorf("the model was not told why: %s", (*bodies)[1])
+	}
+}
+
+// What one session noted must be in front of the model in the next one, and
+// out of what people see.
+func TestAgentRemembersBetweenSessions(t *testing.T) {
+	bodies, _ := agentSandbox(t,
+		toolCall("remember", `{"kind":"decision","text":"We store dates in UTC because of the export."}`), answer("Noted."),
+		answer("UTC."), answer("x"), answer("y"))
+	cfg.Memory = true
+	run := func(task string) string {
+		if err := runAgent(agentCmd, []string{task}); err != nil {
+			t.Fatal(err)
+		}
+		return (*bodies)[len(*bodies)-1]
+	}
+	if strings.Contains((run("remember the date rule")), "project_notes") {
+		t.Error("the first session has no notes to show")
+	}
+	req := run("which time zone do dates use?")
+	var sent struct {
+		Messages []struct{ Role, Content string }
+	}
+	if err := json.Unmarshal([]byte(req), &sent); err != nil {
+		t.Fatal(err)
+	}
+	first := sent.Messages[1].Content
+	if !strings.Contains(first, "[decision] We store dates in UTC") {
+		t.Errorf("message = %q", first)
+	}
+	if got := visibleText(first); got != "which time zone do dates use?" {
+		t.Errorf("visibleText = %q", got)
+	}
+	agentTools = []string{"read_file"}
+	if strings.Contains(run("again"), `"remember"`) {
+		t.Error("--tools must leave the memory tools out")
+	}
+	agentTools, cfg.Memory = nil, false
+	if req := run("again"); strings.Contains(req, "UTC") || strings.Contains(req, `"recall"`) {
+		t.Error("memory: false must turn notes and tools off")
+	}
+}
+
+// Rebuilding the context of a resumed conversation must not change a byte
+// when nothing else did, or the server loses its prompt cache.
+func TestProjectContextIsStable(t *testing.T) {
+	agentSandbox(t)
+	cfg.Memory = true
+	rt, err := newAgentRuntime(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.cleanup()
+	if _, _, err := rt.memory.Add("decision", "Tabs, not spaces.", "user"); err != nil {
+		t.Fatal(err)
+	}
+	first := rt.withProjectContext(t.Context(), []client.ChatMessage{{Role: "user", Content: "tabs or spaces?"}})
+	if !strings.Contains(first[0].Content, "Tabs, not spaces.") {
+		t.Fatalf("no notes in %q", first[0].Content)
+	}
+	next := append(first, client.ChatMessage{Role: "assistant", Content: "Tabs."}, client.ChatMessage{Role: "user", Content: "why?"})
+	again := rt.withProjectContext(t.Context(), next)
+	if again[0].Content != first[0].Content || again[2].Content != "why?" {
+		t.Errorf("the context changed:\n%q\n%+v", first[0].Content, again)
+	}
+	if err := rt.memory.Forget(rt.memory.List()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.withProjectContext(t.Context(), next)[0].Content; got != "tabs or spaces?" {
+		t.Errorf("a forgotten note is still there: %q", got)
 	}
 }

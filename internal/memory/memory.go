@@ -54,8 +54,10 @@ type Entry struct {
 }
 
 // Store is the per-project memory file. All methods are safe for concurrent
-// use, and two Stores opened on the same project never lose each other's
-// entries: every change re-reads the file before writing it.
+// use, and two Stores opened on the same project in one process never lose
+// each other's entries: every change re-reads the file before writing it. Two
+// processes writing at the same instant may lose one of the two notes, but
+// never damage the file.
 type Store struct {
 	path string
 }
@@ -292,8 +294,8 @@ func (s *Store) Prompt(query string, maxBytes int) string {
 // ("ghp_", "gho_" or "github_pat_" plus 16 or more characters of
 // [A-Za-z0-9_]), AWS access key ids ("AKIA" plus 16 uppercase alphanumerics),
 // "Bearer " followed by a token of 20 or more non-space characters, and the
-// value after password|passwd|secret|token|api_key|apikey followed by "=" or
-// ":" (whitespace between the separator and the value is allowed). Ordinary
+// value after password|passwd|secret|token|api_key|api-key|apikey, quoted or not,
+// followed by "=" or ":" (whitespace between the separator and the value is allowed). Ordinary
 // prose such as "the token count is 5" is left untouched.
 func Redact(text string) string {
 	text = pemKeyRe.ReplaceAllString(text, "[redacted]")
@@ -301,13 +303,7 @@ func Redact(text string) string {
 	text = ghTokenRe.ReplaceAllString(text, "[redacted]")
 	text = awsKeyRe.ReplaceAllString(text, "[redacted]")
 	text = bearerRe.ReplaceAllString(text, "[redacted]")
-	return kvSecretRe.ReplaceAllStringFunc(text, func(m string) string {
-		start := strings.IndexAny(m, "=:") + 1
-		if j := strings.LastIndexAny(m[start:], " \t\n\r\v\f"); j >= 0 {
-			start += j + 1
-		}
-		return m[:start] + "[redacted]"
-	})
+	return kvSecretRe.ReplaceAllString(text, "${1}[redacted]")
 }
 
 var (
@@ -316,8 +312,8 @@ var (
 	ghTokenRe  = regexp.MustCompile(`(?:ghp_|gho_)[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}`)
 	awsKeyRe   = regexp.MustCompile(`AKIA[A-Z0-9]{16}`)
 	bearerRe   = regexp.MustCompile(`Bearer \S{20,}`)
-	kvSecretRe = regexp.MustCompile(`(?i)(?:password|passwd|secret|token|api_key|apikey)\s*[=:]\s*\S+`)
-	wordRe     = regexp.MustCompile(`[a-z0-9]+`)
+	kvSecretRe = regexp.MustCompile(`(?i)((?:password|passwd|secret|token|api[_-]?key)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|\S+)`)
+	wordRe     = regexp.MustCompile(`[\p{L}\p{N}]+`)
 	wsRe       = regexp.MustCompile(`\s+`)
 )
 
@@ -419,12 +415,20 @@ func saveEntries(path string, es []Entry) error {
 	if err != nil {
 		return fmt.Errorf("encode memory file: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	// A name of its own: another lt may be writing at the same moment.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".memory-*.tmp") // created 0o600
+	if err != nil {
 		return fmt.Errorf("write memory file: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	defer func() { _ = os.Remove(tmp.Name()) }() // no-op once renamed
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("write memory file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("replace memory file: %w", err)
 	}
 	return nil
@@ -436,7 +440,7 @@ func words(s string) []string {
 	all := wordRe.FindAllString(strings.ToLower(s), -1)
 	out := make([]string, 0, len(all))
 	for _, w := range all {
-		if len(w) >= 3 {
+		if utf8.RuneCountInString(w) >= 3 {
 			out = append(out, w)
 		}
 	}
