@@ -837,3 +837,16 @@ func TestContextNudge(t *testing.T) {
 		}
 	}
 }
+
+func TestFactTableLinesUp(t *testing.T) {
+	var out strings.Builder
+	printFactTable(&out, []hardware.Choice{
+		{Label: "One", Facts: []hardware.Fact{{Name: "Coding", Value: "11 of 18 (11 s)"}, {Name: "RAM", Value: "2 GB"}}},
+		{Label: "Two", Facts: []hardware.Fact{{Name: "Coding", Value: "Two"}, {Name: "RAM", Value: "Two"}}},
+	})
+	for _, line := range strings.Split(strings.TrimRight(out.String(), "\n"), "\n") {
+		if at := strings.Index(line, "Two"); at != 27 {
+			t.Errorf("second column at %d in %q", at, line)
+		}
+	}
+}
