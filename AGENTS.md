@@ -19,7 +19,7 @@ go test ./... -cover # Coverage report
 - **`internal/shellrun/`** - Shared command execution, dangerous-command detection, confirmation (used by `cmd` and the agent's `run_command` tool — single-sourced to avoid an import cycle)
 - **`internal/tools/`** - `Tool` interface, `Registry`, and built-in tools (read_file, list_dir, grep, glob, todo_write, write_file, edit_file, run_command, web_fetch, web_search). MCP tools implement the same interface and register here.
 - **`internal/agent/`** - Bounded, confirmation-gated tool-use loop (`lt agent`). Non-streamed; `Risk() >= RiskWrite` tools require confirmation.
-- **`internal/instructions/`** - Loads the nearest `AGENTS.md` (walk-up from cwd, 32KB cap) and idempotently appends it to the agent system prompt (`AppendToSystemPrompt`).
+- **`internal/instructions/`** - Loads the nearest `AGENTS.md` (walk-up from cwd, 32KB cap) and idempotently appends it to the system prompt of `ask` and the agent (`AppendToSystemPrompt`).
 - **`internal/checkpoint/`** - Undo: git shadow refs inside repositories, sidecar copies in the user's config folder outside. Never touches branch, HEAD or index.
 - **`internal/gitsafe/`** - Runs git without the programs a hostile `.git/config` names. Every git call goes through `gitsafe.Command`; commands that read or write file contents (even `write-tree`) also need `FilterArgs`.
 - **`internal/hooks/`** - User commands before/after tool calls. Read only from the user's config folder, never from a project.
@@ -27,7 +27,7 @@ go test ./... -cover # Coverage report
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
 - **`internal/bench/`** - Reliability scenarios (`lt bench run`, only with `-tags bench`).
-- **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `~/.config/lt/roles/*.yaml`.
+- **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
 - **`internal/fetch/`** - URL fetch + HTML→text, shared by `web_fetch` and `@url` expansion.
@@ -37,11 +37,11 @@ go test ./... -cover # Coverage report
 ### API Client (`internal/client/client.go`)
 
 The client handles model-specific quirks:
-- **Newer models** (gpt-4o, gpt-5, o1): Use `max_completion_tokens` not `max_tokens`
+- **gpt-4o and o1**: Use `max_completion_tokens` not `max_tokens`
 - **o1 and gpt-5+**: Don't support `temperature` parameter
 - **gpt-5+**: Skip token limits entirely, let API use defaults
 
-See `usesMaxCompletionTokens()` and `buildRequest()` for this logic.
+See `buildRequest()` for this logic. It matches on the model name.
 
 ### Chat TUI (`internal/cli/chat_tui.go`)
 
@@ -61,7 +61,7 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 
 - The client exposes `ChatCompletionWithOptions(messages, CompletionOptions{...})` (non-streamed) and `ChatCompletionStreamWithOptions(...)` which reassembles fragmented streaming `tool_calls` deltas by index. `Agent.Stream` selects which is used.
 - The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early).
-- `Agent.Audit` records every tool call; the CLI writes it to `~/.config/lt/agent-audit.jsonl` and warns if a run invokes zero tools (endpoint may not support function calling).
+- `Agent.Audit` records every tool call; the CLI writes it to `agent-audit.jsonl` in the config folder and warns if a run invokes zero tools (endpoint may not support function calling).
 - New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match.
 
 ### Evented agent core + frontends
@@ -86,7 +86,7 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 ### Reliability & sessions
 
 - `client.doRequest` retries transient failures (network errors, 429/5xx) with exponential backoff. Tests neutralize the sleep via `client.DisableRetryBackoffForTest()` (called in the cli/client `TestMain`).
-- Sessions (`internal/cli/session.go`) persist named conversations under `~/.config/lt/sessions/`; `--session` on `ask`/`agent`/`chat` loads prior context and saves the exchange. The agentic TUI renders the model's `todo_write` task list as a status strip.
+- Sessions (`internal/cli/session.go`) persist named conversations under `sessions/` in the config folder; `--session` on `ask`/`agent`/`chat` loads prior context and saves the exchange. The agentic TUI renders the model's `todo_write` task list as a status strip.
 - The shell widget: `lt complete` is the engine (buffer → one command, silent on error), `lt widget {bash,zsh,fish}` prints the Ctrl-G keybinding.
 
 ### Multimodal content
@@ -97,16 +97,18 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 
 Many functions use injectable dependencies for testing:
 - `stdinStatFunc` - Override `os.Stdin.Stat()` checks
-- `userConfigDirFunc`, `userHomeDirFunc` - Override path lookups
-- `osGOOSFunc`, `execLookPathFunc` - Override clipboard detection
+- `userConfigDirFunc`, `userHomeDirFunc` (and package-prefixed ones such as `config.ConfigUserConfigDirFunc`) - Override path lookups
+- `getOS`, `lookPath`, `runClipboardCmd` - Override clipboard detection
 - New packages follow the same seam: package-level `var xFunc = realImpl` for FS/network (e.g. `roles.configDirFunc`, `rag.readFileFunc`, `mcp.readFileFunc`, `referenceFetchFunc`). Tests use `t.TempDir()` + `httptest` + the MCP SDK's `NewInMemoryTransports`.
 
 ## Testing
 
-Coverage targets:
-- `internal/client`: >90% (currently 93.9%)
-- `internal/config`: >85% (currently 88.0%)
-- `internal/cli`: Lower due to TUI complexity (currently 61.7%)
+Coverage targets, with the figures for v2.1.0 (`go test -cover ./...`, Windows):
+- `internal/client`: >90% (currently 92.1%)
+- `internal/config`: >85% (currently 94.4%)
+- `internal/cli`: Lower due to TUI complexity (currently 61.3%)
+
+The other packages: agent 85.7, bench 93.0, checkpoint 79.2, fetch 79.3, gitsafe 49.0, hooks 94.4, instructions 95.7, mcp 58.6, plans 83.7, rag 61.9, repomap 92.7, roles 73.2, search 72.4, shellrun 68.9, tools 81.2, cmd/lt 71.4.
 
 Most TUI code is difficult to unit test. Focus tests on:
 - Command execution logic
@@ -131,9 +133,7 @@ Most TUI code is difficult to unit test. Focus tests on:
 
 ### Modifying Model Compatibility
 
-Update these functions in `client.go`:
-- `usesMaxCompletionTokens()` - Which models need new token param
-- `buildRequest()` - How requests are constructed
+Change `buildRequest()` in `client.go`: it decides which token parameter and whether `temperature` are sent for a model name.
 
 ## Gotchas
 

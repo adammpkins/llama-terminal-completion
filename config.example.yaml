@@ -1,16 +1,25 @@
+# Copy to config.yaml in the config folder: ~/.config/lt on Linux,
+# ~/Library/Application Support/lt on macOS, %AppData%\lt on Windows.
+# `lt config path` prints the file's path.
+#
+# Every key can also be set with an LT_ environment variable (LT_BASE_URL,
+# LT_MAX_TOKENS, ...). OPENAI_API_KEY, OPENAI_BASE_URL and OPENAI_MODEL work
+# too. Flags win over variables, variables win over this file.
+
 # Default endpoint configuration
 base_url: http://localhost:11434/v1
 model: llama3.2
 api_key: ""
 
 # Behavior settings
-max_tokens: 1024
+max_tokens: 1024        # limit for one answer
 temperature: 0.7
 stream: true
-confirm_commands: true
+confirm_commands: true  # false: cmd and the agent run commands without asking
 # shell: /bin/bash  # default: $SHELL, else sh; on Windows Git Bash, else PowerShell
 
-# Default role (system-prompt preset) applied when no --role is given
+# Default role (system-prompt preset) applied when no --role is given,
+# e.g. code-reviewer (see `lt role list`)
 default_role: ""
 
 # Structured output (--schema): auto | native | prompt
@@ -22,6 +31,7 @@ embedding_model: nomic-embed-text
 # Agent (lt agent, lt chat --agent)
 context_window: 0     # tokens the server accepts; 0 = ask the server
 agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the window
+                      # (4096 if unknown, else window/4 up to 8192, never below max_tokens)
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 
