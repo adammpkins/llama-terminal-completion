@@ -42,7 +42,7 @@ func init() {
 	mk := &cobra.Command{Use: "make <folder>", Short: "Fill a folder with lt, a model and checksums", Args: cobra.ExactArgs(1), RunE: packMake}
 	mk.Flags().StringVar(&packFlags.model, "model", "", "Ollama model to take along (default: the model in the config)")
 	mk.Flags().StringArrayVar(&packFlags.add, "add", nil, "another file to take along, such as Ollama's installer; can be repeated")
-	in := &cobra.Command{Use: "install [folder]", Short: "Check a pack, give its model to Ollama and save the config", Args: cobra.MaximumNArgs(1), RunE: packInstall}
+	in := &cobra.Command{Use: "install [folder]", Short: "Check a pack, give its model to Ollama and save the config", Args: cobra.MaximumNArgs(1), RunE: packInstall, Annotations: createsConfig}
 	in.Flags().BoolVarP(&packFlags.yes, "yes", "y", false, "save the config without asking")
 	for _, c := range []*cobra.Command{mk, in} {
 		c.Flags().StringVar(&packFlags.modelsDir, "models-dir", "", "folder Ollama keeps its models in (default: $OLLAMA_MODELS, else ~/.ollama/models)")

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -59,7 +60,8 @@ func executeQuickCmd(cmd *cobra.Command, args []string) error {
 	apiClient := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
 
 	systemPrompt := `You are a command-line expert. Generate a single shell command that accomplishes the user's task.
-Output ONLY the command, nothing else. No explanations, no markdown, no code blocks.`
+Output ONLY the command, nothing else. No explanations, no markdown, no code blocks.
+The command runs in ` + shellrun.Describe(cfg.Shell) + `: use its syntax and common commands.`
 
 	messages := []client.ChatMessage{
 		{Role: "system", Content: systemPrompt},

@@ -23,6 +23,10 @@ var (
 	temperature float64
 	roleName    string
 
+	// ltProgram finds the program that background jobs and rituals start. In
+	// the tests it names one that does not exist: they must not start themselves.
+	ltProgram = os.Executable
+
 	// Global config
 	cfg *config.Config
 
@@ -49,11 +53,11 @@ Examples:
 		// From here on an error is about the run, not the command line: the
 		// help text would only bury it.
 		cmd.SilenceUsage = true
-		var err error
-		cfg, err = config.Load()
+		c, err := loadConfig(cmd)
 		if err != nil {
 			return err
 		}
+		cfg = c
 
 		// Override with flags if provided
 		if baseURL != "" {
@@ -86,6 +90,23 @@ Examples:
 		return nil
 	},
 }
+
+// loadConfig reads the config file, the one named with --config if there is
+// one. Only a command that creates or locates it may name a file that is not
+// there.
+func loadConfig(cmd *cobra.Command) (*config.Config, error) {
+	create := cmd.Annotations["config"] == "create"
+	if err := config.UseFile(cfgFile, create); err != nil {
+		return nil, err
+	}
+	if cfgFile != "" {
+		cfgFile = config.GetConfigPath() // absolute, for a process started in another folder
+	}
+	return config.Load()
+}
+
+// createsConfig marks the commands that may name a new file with --config.
+var createsConfig = map[string]string{"config": "create"}
 
 // resolveRole loads the role named by --role (or cfg.DefaultRole) and applies
 // its model/temperature overrides unless those were set explicitly via flags.
@@ -131,7 +152,7 @@ func activeRoleSystem() string {
 
 func init() {
 	// Global flags
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default: ~/.config/lt/config.yaml)")
+	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "Config file to use instead of the default one (see: lt config path)")
 	rootCmd.PersistentFlags().StringVar(&baseURL, "base-url", "", "API base URL (default: http://localhost:11434/v1)")
 	rootCmd.PersistentFlags().StringVar(&apiKey, "api-key", "", "API key")
 	rootCmd.PersistentFlags().StringVarP(&model, "model", "m", "", "Model to use (default: llama3.2)")

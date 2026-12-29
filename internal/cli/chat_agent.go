@@ -30,7 +30,19 @@ func buildAgentRuntime(dir string) (*tools.Workspace, *tools.Registry, func(), e
 	if err != nil {
 		return nil, nil, func() {}, err
 	}
-	return ws, registry, cleanup, nil
+	return ws, roleTools(registry), cleanup, nil
+}
+
+// roleTools leaves out the tools that the active role does not allow, whatever
+// else let them in.
+func roleTools(reg *tools.Registry) *tools.Registry {
+	var drop []string
+	for _, t := range reg.List() {
+		if !activeRole.AllowsTool(t.Name()) {
+			drop = append(drop, t.Name())
+		}
+	}
+	return reg.Without(drop...)
 }
 
 // runAgenticChat is an interactive REPL where each turn can use tools (read,
@@ -170,9 +182,12 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}
 
 		rawInput := input
-		// Inline @file/@url references like the other commands.
-		if expanded, eerr := expandReferences(input); eerr == nil {
-			input = expanded
+		// Inline @file/@url references like the other commands: only in what
+		// somebody typed, not in piped lines.
+		if !stdinStatFunc() {
+			if expanded, eerr := expandReferences(input); eerr == nil {
+				input = expanded
+			}
 		}
 
 		sent := input

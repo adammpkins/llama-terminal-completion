@@ -138,9 +138,9 @@ func runListen(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if listenAsk {
-		return runAsk(askCmd, []string{text})
+		return askModel("", text) // spoken, not typed: "@" names no files
 	}
-	return runAgent(agentCmd, []string{text})
+	return runAgentTask(text, text)
 }
 
 // confirmSend prints "Send this? [Y/n] " to out and reads the answer from
