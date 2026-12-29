@@ -42,6 +42,7 @@ Do not make changes yourself and do not ask to run mutating tools.`
 // line REPL build one per conversation; the Bubble Tea TUI keeps its own
 // builder.
 type agentRuntime struct {
+	dir      string // the folder the conversation is about
 	client   *client.Client
 	full     *tools.Registry // every tool, including delegate_task when enabled
 	readOnly *tools.Registry
@@ -57,7 +58,17 @@ type agentRuntime struct {
 // hooks (a broken hooks file stops the run), and the context window (from
 // config, or asked of the server when unset).
 func newAgentRuntime(ctx context.Context) (*agentRuntime, error) {
-	_, registry, cleanup, err := buildAgentRuntime()
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("cannot determine working directory: %w", err)
+	}
+	return newAgentRuntimeIn(ctx, cwd)
+}
+
+// newAgentRuntimeIn is newAgentRuntime for the folder dir, an absolute path.
+// Conversations about different folders can run side by side.
+func newAgentRuntimeIn(ctx context.Context, dir string) (*agentRuntime, error) {
+	_, registry, cleanup, err := buildAgentRuntime(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +82,7 @@ func newAgentRuntime(ctx context.Context) (*agentRuntime, error) {
 	if window == 0 {
 		window = c.DiscoverContextWindow(ctx)
 	}
-	rt := &agentRuntime{client: c, full: registry, hookSet: set, window: window, cleanup: cleanup}
+	rt := &agentRuntime{dir: dir, client: c, full: registry, hookSet: set, window: window, cleanup: cleanup}
 	if len(cfg.Models) > 0 {
 		if rt.models, err = models.New(cfg, os.Getenv); err != nil {
 			cleanup()
@@ -129,6 +140,7 @@ func (rt *agentRuntime) pinModels(a *agent.Agent) {
 func (rt *agentRuntime) newAgent() *agent.Agent {
 	a := &agent.Agent{
 		Client:        rt.client,
+		Dir:           rt.dir,
 		Registry:      rt.full,
 		MaxIterations: agentMaxIter,
 		MaxTokens:     answerTokens(rt.window),
@@ -138,14 +150,14 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 	}
 	if !rt.hookSet.Empty() {
 		a.PreTool = func(ctx context.Context, call agent.ToolCall) error {
-			return rt.hookSet.Pre(ctx, hooks.Call{Tool: call.Tool, Args: call.Args, Risk: riskName(call.Risk)})
+			return rt.hookSet.Pre(ctx, hooks.Call{Dir: rt.dir, Tool: call.Tool, Args: call.Args, Risk: riskName(call.Risk)})
 		}
 		a.PostTool = func(ctx context.Context, call agent.ToolCall) string {
 			errText := ""
 			if call.Err != nil {
 				errText = call.Err.Error()
 			}
-			return rt.hookSet.Post(ctx, hooks.Call{Tool: call.Tool, Args: call.Args, Risk: riskName(call.Risk), Result: call.Result, Error: errText})
+			return rt.hookSet.Post(ctx, hooks.Call{Dir: rt.dir, Tool: call.Tool, Args: call.Args, Risk: riskName(call.Risk), Result: call.Result, Error: errText})
 		}
 	}
 	if rt.window == 0 {
@@ -307,11 +319,7 @@ func (rt *agentRuntime) openMemory(ctx context.Context) {
 	if !cfg.Memory {
 		return
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return
-	}
-	store, err := memory.Open(memoryRoot(ctx, cwd))
+	store, err := memory.Open(memoryRoot(ctx, rt.dir))
 	if err != nil {
 		return
 	}
@@ -328,10 +336,7 @@ func (rt *agentRuntime) openMemory(ctx context.Context) {
 // directory) and maps only the files git tracks or would track, skipping
 // every other file and every folder that holds none of them.
 func (rt *agentRuntime) repoMap(ctx context.Context, task string) (string, bool) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", false
-	}
+	cwd := rt.dir
 	if !gitInsideWorkTree(ctx, cwd) {
 		return "", false
 	}
