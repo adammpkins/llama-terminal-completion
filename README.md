@@ -139,6 +139,7 @@ On Windows the file is `%AppData%\lt\config.yaml`, on macOS `~/Library/Applicati
 | `lt swarm <task>` | Give one task to several models, keep the best result |
 | `lt bg start\|list\|show\|merge\|drop` | Agent runs in the background, in their own worktree (experimental) |
 | `lt ci <task>` | Agent run without questions, for scripts and pipelines |
+| `lt ritual add\|list\|run\|log\|install` | Prompts on a schedule |
 | `lt git-hook install\|list\|remove` | Run lt from a repository's git hooks |
 | `lt memory` | Notes lt keeps about a project |
 | `lt pack make\|install` | Take lt and a model to a computer without a network |
@@ -149,8 +150,9 @@ On Windows the file is `%AppData%\lt\config.yaml`, on macOS `~/Library/Applicati
 | `lt stats` | Tokens, time and tool calls of past agent runs (`--days`, `--json`) |
 | `lt explain <file>` | Explain code or file contents |
 | `lt fix <error>` | Get help fixing an error |
-| `lt role list\|show\|add` | Manage roles (system-prompt presets) |
+| `lt role list\|show\|add\|tune` | Manage roles (system-prompt presets), learn from past mistakes |
 | `lt session list\|show\|rm` | Manage named sessions (persistent context) |
+| `lt export lora` | Saved conversations as a training set |
 | `lt rag add\|list\|search\|rm` | Build and query embeddings-backed indexes |
 | `lt mcp list\|tools` | Manage Model Context Protocol servers |
 | `lt complete <buffer>` | Complete a command line into a shell command |
@@ -211,6 +213,8 @@ lt role add sql "You are a senior SQL expert. Answer with portable SQL."
 
 Built-in roles: `shell`, `code-reviewer`, `commit-message`. User roles live in `~/.config/lt/roles/*.yaml` and override built-ins of the same name.
 
+`lt role tune sql` looks for mistakes that keep happening in the agent's audit log and proposes sentences for the role that prevent them. You see the change as a diff and confirm it; `lt role tune sql --undo` takes it out again.
+
 ### Agent (tool use)
 
 `lt agent` runs a bounded, confirmation-gated loop where the model can read, search and write files, run shell commands, search the web and fetch URLs:
@@ -224,6 +228,8 @@ lt do --tools read_file,run_command "find and explain the failing test"
 Write and command-execution tools prompt for confirmation (reusing the dangerous-command detection) unless `--yes` is given. File access is restricted to the working directory unless `--allow-outside` is set. Every tool invocation is recorded to an audit log at `~/.config/lt/agent-audit.jsonl`.
 
 > **Tool calling requires a function-calling-capable endpoint** (e.g. local Ollama models like `qwen3.5`/`gpt-oss`, or OpenAI). If the endpoint ignores the `tools` parameter, `lt` warns that no tools were called rather than letting the model pretend to act.
+
+**Part of a change.** Asked about a write or an edit, answer `r` to go through it hunk by hunk: `y` keeps one, `n` refuses it, `a` keeps all the rest, `q` refuses everything. The agent learns what you refused.
 
 **Plan first.** With `--plan` the agent only has read-only tools and its answer is saved as a plan:
 
@@ -287,6 +293,17 @@ lt ci --write --check "go test ./..." "Fix the failing tests"
 ```
 
 `lt git-hook install` puts such a command into a git hook without touching the rest of the hook, and `lt git-hook remove` takes it out again.
+
+`lt ritual` runs a prompt on a schedule in a fixed folder, read-only unless you add `--write`:
+
+```bash
+lt ritual add standup --at "weekdays 08:30" --dir ~/work/app "What changed in this repository since yesterday?"
+lt ritual run standup     # try it now
+lt ritual install         # prints the one command that lets your system's scheduler call lt
+lt ritual log standup
+```
+
+Times: `every 30m`, `daily 07:30`, `weekdays 07:30`, `weekly mon 09:00`, `monthly 1 09:00`.
 
 `lt bg` (experimental) does the work while you do something else. A job starts from your last commit in a git worktree of its own. It never merges or pushes, that is up to you:
 
@@ -358,6 +375,8 @@ lt ask --session debug "what does errno 13 mean?"
 lt ask --session debug "and how do I fix it?"   # remembers the above
 lt session list
 ```
+
+`lt export lora` turns saved sessions and chats into a training set for a model of your own, with common secrets removed. [docs/personal-model.md](docs/personal-model.md) goes from there to a model `lt` can use.
 
 ### Shell completion widget
 

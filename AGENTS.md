@@ -90,6 +90,7 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 - **Folders**: a runtime works in `agentRuntime.dir`, not in the process's folder (`newAgentRuntimeIn`): tools, hooks, `AGENTS.md` and commands follow it. An editor session or a swarm has several at once.
 - **Cancelling**: pass the context on (`CompletionOptions.Context`, `shellrun.RunCaptureIn`). A turn that ends early still answers its open tool calls, or the next request is refused.
 - **Unattended runs** (`lt ci`, `lt bg`, git hooks) get their tools from `ciRun.allowed`, an allow list by name. New tools stay out unless they only read.
+- **Partial approval**: tools that change one file implement `tools.Planner`. When `Agent.Review` is set it replaces `Confirm` for them, and accepted hunks are written by the core instead of the tool (audit decision `partial`).
 - **Plan mode** swaps the agent to `Registry.ReadOnly()`. The checkpoint emitter always gets the full registry, so it also sees writes by subagents.
 - **Failures** are `agent.FailureError` with a code; `cmd/lt/main.go` maps them to exit codes 3-6.
 - **Shell**: `shellrun.ResolveShell` picks one that exists; use `shellrun.Describe` in any prompt that asks a model for a command.
