@@ -6,6 +6,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -284,6 +285,9 @@ func (t *Tree) Commit(ctx context.Context, message string) (string, bool, error)
 	if err := t.checkLink(ctx); err != nil {
 		return "", false, err
 	}
+	if err := t.dropCaches(ctx); err != nil {
+		return "", false, err
+	}
 	if _, err := gitOut(ctx, t.Dir, "add", "-A"); err != nil {
 		return "", false, err
 	}
@@ -341,6 +345,27 @@ func (t *Tree) Files(ctx context.Context) ([]string, error) {
 		return nil, nil
 	}
 	return strings.Split(out, "\n"), nil
+}
+
+// cacheFile matches what running Python leaves behind. A project that does not
+// ignore it would get it into the commit.
+var cacheFile = regexp.MustCompile(`(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache)/|\.py[co]$`)
+
+// dropCaches deletes the caches in the tree that git does not track.
+func (t *Tree) dropCaches(ctx context.Context) error {
+	out, err := gitRun(ctx, t.Dir, "ls-files", "-z", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for f := range strings.SplitSeq(out, "\x00") {
+		if !cacheFile.MatchString(f) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(t.Dir, filepath.FromSlash(f))); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // removeLinks deletes symlinks and, on Windows, folder junctions inside
