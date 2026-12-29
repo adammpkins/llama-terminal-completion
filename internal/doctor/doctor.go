@@ -78,6 +78,9 @@ const minContextWindow = 8192
 // toolFix is the fix shown when the model cannot make a valid tool call.
 const toolFix = "pick a model with tool support; `lt agent` cannot act without it"
 
+// v1Fix is the fix shown when the server knows none of the paths asked for.
+const v1Fix = "many servers need /v1 at the end of base_url"
+
 // probeTool is the single tool offered by the tool-call check.
 var probeTool = client.Tool{
 	Type: "function",
@@ -116,7 +119,7 @@ func Run(ctx context.Context, in Input, onResult func(Result)) []Result {
 	}
 
 	var list []string
-	endpointStatus := StatusOK
+	endpointStatus, chatStatus := StatusOK, StatusOK
 	if !d.stopped() {
 		r, l, st, stopped := d.checkEndpoint()
 		if stopped {
@@ -136,10 +139,11 @@ func Run(ctx context.Context, in Input, onResult func(Result)) []Result {
 			d.abortCurrent("chat")
 			return d.results
 		}
+		chatStatus = r.Status
 		d.emit(r)
 	}
 	if !d.stopped() {
-		r, stopped := d.checkTools(endpointStatus)
+		r, stopped := d.checkTools(endpointStatus, chatStatus)
 		if stopped {
 			d.abortCurrent("tool calls")
 			return d.results
@@ -306,7 +310,7 @@ func (d *doctor) checkEndpoint() (Result, []string, Status, bool) {
 			Name:   name,
 			Status: StatusWarn,
 			Detail: "no /models endpoint (HTTP 404); a chat request may still work",
-			Fix:    "many servers need /v1 at the end of base_url",
+			Fix:    v1Fix,
 		}, nil, StatusWarn, false
 	default:
 		return Result{
@@ -378,7 +382,11 @@ func (d *doctor) checkChat(endpointStatus Status) (Result, bool) {
 	}
 	elapsed := nowFunc().Sub(start).Round(10 * time.Millisecond)
 	if err != nil {
-		return Result{Name: name, Status: StatusFail, Detail: fmt.Sprintf("chat request failed in %s: %s", elapsed, err.Error())}, false
+		r := Result{Name: name, Status: StatusFail, Detail: fmt.Sprintf("chat request failed in %s: %s", elapsed, err.Error())}
+		if endpointStatus == StatusWarn {
+			r.Fix = v1Fix
+		}
+		return r, false
 	}
 	content := ""
 	if len(resp.Choices) > 0 {
@@ -392,8 +400,11 @@ func (d *doctor) checkChat(endpointStatus Status) (Result, bool) {
 
 // checkTools offers one simple tool and asks for it. Any response without a
 // valid call of that tool is fail.
-func (d *doctor) checkTools(endpointStatus Status) (Result, bool) {
+func (d *doctor) checkTools(endpointStatus, chatStatus Status) (Result, bool) {
 	name := "tool calls"
+	if endpointStatus != StatusFail && chatStatus == StatusFail {
+		return Result{Name: name, Status: StatusSkip, Detail: "skipped: chat check failed"}, false
+	}
 	if endpointStatus == StatusFail {
 		return Result{Name: name, Status: StatusSkip, Detail: "skipped: endpoint check failed"}, false
 	}
