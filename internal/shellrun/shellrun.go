@@ -6,6 +6,7 @@ package shellrun
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -67,15 +68,40 @@ func RunInteractive(command, shell string) error {
 // the model. A non-zero exit is returned as an error with the captured output
 // included so callers can surface it.
 func RunCapture(ctx context.Context, command, shell string) (string, error) {
+	return RunCaptureIn(ctx, "", command, shell)
+}
+
+// RunCaptureIn is RunCapture in the folder dir; "" is the current one.
+func RunCaptureIn(ctx context.Context, dir, command, shell string) (string, error) {
 	cmd := shellCommand(ctx, command, shell)
-	out, err := cmd.CombinedOutput()
+	cmd.Dir = dir
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := runTree(cmd)
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return string(out), fmt.Errorf("command exited with code %d", exitErr.ExitCode())
+			return out.String(), fmt.Errorf("command exited with code %d", exitErr.ExitCode())
 		}
-		return string(out), fmt.Errorf("failed to run command: %w", err)
+		return out.String(), fmt.Errorf("failed to run command: %w", err)
 	}
-	return string(out), nil
+	return out.String(), nil
+}
+
+// runTree runs cmd. When its context ends, everything it started ends too.
+func runTree(cmd *exec.Cmd) error {
+	var kill func() error
+	ready := make(chan struct{})
+	cmd.Cancel = func() error {
+		<-ready
+		return kill()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	kill, release := processTree(cmd.Process)
+	defer release()
+	close(ready)
+	return cmd.Wait()
 }
 
 // Confirm writes prompt to out and reads a yes/no answer from in. It returns

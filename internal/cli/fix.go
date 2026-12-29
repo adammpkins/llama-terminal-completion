@@ -1,11 +1,8 @@
 package cli
 
 import (
-	"bufio"
 	"fmt"
 	"io"
-	"os"
-	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/spf13/cobra"
@@ -19,13 +16,14 @@ var fixCmd = &cobra.Command{
 	Short: "Get suggestions to fix an error",
 	Long: `Analyze an error message and get suggestions for fixing it.
 
-You can provide the error as an argument or pipe it in.
+You can provide the error as an argument, pipe it in, or both.
 
 Examples:
   lt fix "Error: cannot find module 'express'"
   lt fix "undefined is not a function"
   cat error.log | lt fix
-  npm run build 2>&1 | lt fix`,
+  npm run build 2>&1 | lt fix
+  npm run build 2>&1 | lt fix "this started after the upgrade"`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runFix,
 }
@@ -90,37 +88,8 @@ IMPORTANT: Do NOT use any markdown formatting. No **bold**, no ### headers, no b
 	return err
 }
 
-// getErrorMessage gets the error from args or stdin
+// getErrorMessage gets the error from args, stdin or both.
 func getErrorMessage(args []string) (string, error) {
-	// If argument provided, use it
-	if len(args) > 0 {
-		return args[0], nil
-	}
-
-	// If a test reader is set, use it
-	if stdinForError != nil {
-		return readErrorFromStdin(stdinForError)
-	}
-
-	// Check if stdin has data (pipe)
-	if stdinStatFunc() {
-		// Data is being piped - read all of it
-		return readErrorFromStdin(os.Stdin)
-	}
-
-	return "", nil
-}
-
-// readErrorFromStdin reads all content from a reader
-func readErrorFromStdin(r io.Reader) (string, error) {
-	reader := bufio.NewReader(r)
-	var builder strings.Builder
-	for {
-		line, err := reader.ReadString('\n')
-		builder.WriteString(line)
-		if err != nil {
-			break
-		}
-	}
-	return strings.TrimSpace(builder.String()), nil
+	typed, piped, err := readInput(args, stdinForError)
+	return joinInput(typed, piped), err
 }

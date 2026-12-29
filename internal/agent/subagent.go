@@ -49,9 +49,13 @@ func (d *delegateTool) Description() string {
 	return "Delegate a self-contained side investigation or subtask to a fresh subagent. Use it when the work would produce intermediate output that clutters this conversation (for example exploring many files or running a series of read-only checks). Not for a single tool call: call that tool directly instead. The subagent sees only the task text you give it, so make it complete and self-contained. It reports back a summary; you remain responsible for acting on it."
 }
 
-// Parameters implements tools.Tool.
+// Parameters implements tools.Tool. Without configured models it is exactly
+// the plain task/write schema; with them it adds an optional model property
+// whose enum lists the option names and whose description pairs each name
+// with its good-for hint.
 func (d *delegateTool) Parameters() json.RawMessage {
-	return json.RawMessage(`{
+	if len(d.parent.Models) == 0 {
+		return json.RawMessage(`{
 		"type": "object",
 		"properties": {
 			"task": {
@@ -66,6 +70,42 @@ func (d *delegateTool) Parameters() json.RawMessage {
 		"required": ["task"],
 		"additionalProperties": false
 	}`)
+	}
+	names := make([]string, 0, len(d.parent.Models))
+	hints := make([]string, 0, len(d.parent.Models))
+	for _, m := range d.parent.Models {
+		names = append(names, m.Name)
+		if m.GoodFor == "" {
+			hints = append(hints, m.Name)
+		} else {
+			hints = append(hints, m.Name+": "+m.GoodFor)
+		}
+	}
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"task": map[string]any{
+				"type":        "string",
+				"description": "A complete, self-contained instruction for the subagent. It sees nothing else, so include all context it needs.",
+			},
+			"write": map[string]any{
+				"type":        "boolean",
+				"description": "Allow the subagent to change files and run commands. Defaults to false (read-only). Each write or command is still confirmed individually.",
+			},
+			"model": map[string]any{
+				"type":        "string",
+				"enum":        names,
+				"description": "Choose the model the subagent runs on: " + strings.Join(hints, "; ") + ". Leave it out to use the current model.",
+			},
+		},
+		"required":             []string{"task"},
+		"additionalProperties": false,
+	}
+	b, err := json.Marshal(schema)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return b
 }
 
 // Risk implements tools.Tool. Delegation itself has no direct side effects;
@@ -73,13 +113,15 @@ func (d *delegateTool) Parameters() json.RawMessage {
 func (d *delegateTool) Risk() tools.RiskLevel { return tools.RiskRead }
 
 // Execute implements tools.Tool. It spawns a fresh subagent scoped to the
-// given task, forwards only tool events and audit rows (labelled "subagent"),
-// folds the subagent's metrics into the parent, and returns the subagent's
-// final report (truncated to 16 KiB) as the tool result.
+// given task, forwards only tool events and audit rows (labelled "subagent",
+// or "subagent:<name>" for a pinned model), folds the subagent's metrics into
+// the parent, and returns the subagent's final report (truncated to 16 KiB)
+// as the tool result.
 func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var p struct {
 		Task  string `json:"task"`
 		Write bool   `json:"write"`
+		Model string `json:"model"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &p); err != nil {
@@ -89,6 +131,41 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if strings.TrimSpace(p.Task) == "" {
 		return "", errors.New("delegate_task: task must not be blank")
 	}
+
+	// Resolve the pin before holding anything: an unknown name is an error
+	// and no subagent runs.
+	var opt *ModelOption
+	if p.Model != "" {
+		if len(d.parent.Models) == 0 {
+			return "", errors.New("delegate_task: no models are configured for pinning")
+		}
+		opt = findModelOption(d.parent.Models, p.Model)
+		if opt == nil {
+			return "", fmt.Errorf("delegate_task: unknown model %q; the available models are: %s", p.Model, modelNames(d.parent.Models))
+		}
+		if opt.Client == nil {
+			return "", fmt.Errorf("delegate_task: model %q has no client", opt.Name)
+		}
+	}
+
+	// Hold the subagent's model for its whole run; the parent's own model is
+	// held by nobody meanwhile. A failed acquire runs nothing.
+	release := func() {}
+	if d.parent.Acquire != nil {
+		name := ""
+		if opt != nil {
+			name = opt.Name
+		}
+		rel, err := d.parent.Acquire(ctx, name)
+		if err != nil {
+			if name == "" {
+				return "", fmt.Errorf("delegate_task: acquiring the current model: %w", err)
+			}
+			return "", fmt.Errorf("delegate_task: acquiring model %q: %w", name, err)
+		}
+		release = rel
+	}
+	defer release()
 
 	// Read the parent's seams at call time: frontends replace Emit, Audit and
 	// Registry between turns, and the subagent must follow the current ones.
@@ -100,17 +177,44 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		registry = registry.ReadOnly()
 	}
 
-	sub := &Agent{
-		Client:            d.parent.Client,
+	var sub *Agent
+	subClient := d.parent.Client
+	contextWindow := d.parent.ContextWindow
+	windowFunc := d.parent.WindowFunc
+	maxTokens := d.parent.MaxTokens
+	label := subagentLabel
+	if opt != nil {
+		label = subagentLabel + ":" + opt.Name
+		subClient = opt.Client
+		contextWindow = opt.ContextWindow
+		// A pinned model discovers its window through its own client, never
+		// through the parent's WindowFunc.
+		windowFunc = func(ctx context.Context) int {
+			window := opt.Client.DiscoverContextWindow(ctx)
+			if window > 0 && opt.AnswerLimit != nil {
+				sub.MaxTokens = opt.AnswerLimit(window)
+			}
+			return window
+		}
+		if opt.MaxTokens > 0 {
+			maxTokens = opt.MaxTokens
+		}
+	}
+
+	sub = &Agent{
+		Client:            subClient,
 		Registry:          registry,
 		MaxIterations:     d.parent.MaxIterations,
 		HardMaxIterations: d.parent.HardMaxIterations,
-		MaxTokens:         d.parent.MaxTokens,
-		ContextWindow:     d.parent.ContextWindow,
-		WindowFunc:        d.parent.WindowFunc,
+		MaxTokens:         maxTokens,
+		RetryCutAnswer:    d.parent.RetryCutAnswer,
+		ContextWindow:     contextWindow,
+		WindowFunc:        windowFunc,
 		Temperature:       d.parent.Temperature,
 		SystemPrompt:      subagentSystemPrompt,
+		Dir:               d.parent.Dir,
 		Confirm:           d.parent.Confirm,
+		Review:            d.parent.Review,
 		PreTool:           d.parent.PreTool,
 		PostTool:          d.parent.PostTool,
 		Stream:            false,
@@ -124,7 +228,7 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 			if e.Kind != EventToolRequested && e.Kind != EventToolResult {
 				return
 			}
-			e.Agent = subagentLabel
+			e.Agent = label
 			emit(e)
 		},
 		Audit: func(e AuditEntry) {
@@ -132,9 +236,12 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 				return
 			}
 			if e.Tool == "task_metrics" {
-				return // one metrics row per parent turn, not per subagent
+				if opt == nil {
+					return // the parent's row covers it: same model
+				}
+				e.Tool = "subagent_metrics"
 			}
-			e.Agent = subagentLabel
+			e.Agent = label
 			audit(e)
 		},
 	}
@@ -142,11 +249,10 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	report, err := sub.Run(ctx, p.Task)
 	// Fold the subagent's usage into the parent's totals even when it failed,
 	// so the turn's cost accounting stays honest.
-	d.parent.Metrics.PromptTokens += sub.Metrics.PromptTokens
-	d.parent.Metrics.CompletionTokens += sub.Metrics.CompletionTokens
-	d.parent.Metrics.TotalTokens += sub.Metrics.TotalTokens
-	d.parent.Metrics.DurationMs += sub.Metrics.DurationMs
-	d.parent.Metrics.Cost += sub.Metrics.Cost
+	d.parent.Metrics.add(sub.Metrics, 1)
+	if opt != nil {
+		d.parent.pinned.add(sub.Metrics, 1)
+	}
 
 	if err != nil {
 		// Return any partial report as output alongside the error so the
@@ -157,6 +263,26 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		return "", errors.New("delegate_task: subagent returned an empty report")
 	}
 	return truncateReport(report), nil
+}
+
+// findModelOption returns the option whose Name matches name without regard
+// to case, or nil when no option does.
+func findModelOption(models []ModelOption, name string) *ModelOption {
+	for i := range models {
+		if strings.EqualFold(models[i].Name, name) {
+			return &models[i]
+		}
+	}
+	return nil
+}
+
+// modelNames joins the configured option names for an error message.
+func modelNames(models []ModelOption) string {
+	names := make([]string, 0, len(models))
+	for _, m := range models {
+		names = append(names, m.Name)
+	}
+	return strings.Join(names, ", ")
 }
 
 // truncateReport bounds a subagent report to maxReportBytes, cutting on a rune

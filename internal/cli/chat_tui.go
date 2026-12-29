@@ -401,7 +401,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "/clear":
 				m.messages = []chatMessage{}
 				m.apiMessages = m.apiMessages[:1]
-				m.viewport.SetContent("")
+				m.updateViewport()
 				m.textarea.Reset()
 				return m, nil
 			case "/help":
@@ -620,6 +620,10 @@ func (m *chatModel) sendMessage() tea.Cmd {
 }
 
 func (m *chatModel) updateViewport() {
+	if len(m.messages) == 0 {
+		m.viewport.SetContent(welcomeArt(m.viewport.Width, m.viewport.Height))
+		return
+	}
 	var content strings.Builder
 
 	for _, msg := range m.messages {

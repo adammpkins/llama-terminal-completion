@@ -3,10 +3,12 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,6 +27,10 @@ type Client struct {
 	// streamOptionsDisabled remembers that this server rejected the
 	// stream_options field, so later stream requests omit it.
 	streamOptionsDisabled atomic.Bool
+
+	// reasoningDisabled remembers that this server refused messages that carry
+	// what the model thought.
+	reasoningDisabled atomic.Bool
 }
 
 // NewClient creates a new API client
@@ -73,7 +79,10 @@ func isRetryableStatus(code int) bool {
 // transient failures (network errors and retryable statuses). The body bytes
 // are re-sent on each attempt. On success it returns the response; the caller
 // is responsible for closing the body and checking the status.
-func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response, error) {
+func (c *Client) doRequest(ctx context.Context, method, urlPath string, body []byte) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	attempts := c.maxRetries() + 1
 	var lastErr error
 	for attempt := range attempts {
@@ -85,7 +94,7 @@ func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response,
 		if body != nil {
 			reader = bytes.NewReader(body)
 		}
-		req, err := http.NewRequest(method, c.BaseURL+urlPath, reader)
+		req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+urlPath, reader)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create request: %w", err)
 		}
@@ -93,6 +102,9 @@ func (c *Client) doRequest(method, urlPath string, body []byte) (*http.Response,
 
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
 			continue
 		}
@@ -115,6 +127,8 @@ type CompletionOptions struct {
 	ToolChoice     any
 	ResponseFormat *ResponseFormat
 	Stream         bool
+	// Context ends the request early when it is cancelled; nil never does.
+	Context context.Context
 }
 
 // ChatCompletion sends a chat completion request and returns the full response
@@ -137,14 +151,18 @@ func (c *Client) ChatCompletionWithOptions(messages []ChatMessage, opts Completi
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/chat/completions", body)
+	resp, err := c.doRequest(opts.Context, "POST", "/chat/completions", body)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, c.handleError(resp)
+		errBody, _ := io.ReadAll(resp.Body)
+		if c.rejectsReasoning(resp.StatusCode, errBody, req.Messages) {
+			return c.ChatCompletionWithOptions(messages, opts)
+		}
+		return nil, c.handleResponseError(resp, errBody)
 	}
 
 	var result ChatCompletionResponse
@@ -180,6 +198,9 @@ func (c *Client) usesMaxCompletionTokens() bool {
 
 // buildRequest creates a ChatCompletionRequest with the correct token parameter for the model
 func (c *Client) buildRequest(messages []ChatMessage, opts CompletionOptions) ChatCompletionRequest {
+	if c.reasoningDisabled.Load() {
+		messages = WithoutReasoning(messages)
+	}
 	req := ChatCompletionRequest{
 		Model:          c.Model,
 		Messages:       messages,
@@ -235,7 +256,7 @@ func (c *Client) ChatCompletionStream(messages []ChatMessage, maxTokens int, tem
 		return fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/chat/completions", body)
+	resp, err := c.doRequest(context.Background(), "POST", "/chat/completions", body)
 	if err != nil {
 		return err
 	}
@@ -270,7 +291,7 @@ func (c *Client) ChatCompletionStreamWithOptions(messages []ChatMessage, opts Co
 			return nil, fmt.Errorf("failed to marshal request: %w", err)
 		}
 
-		resp, err := c.doRequest("POST", "/chat/completions", body)
+		resp, err := c.doRequest(opts.Context, "POST", "/chat/completions", body)
 		if err != nil {
 			return nil, err
 		}
@@ -289,8 +310,35 @@ func (c *Client) ChatCompletionStreamWithOptions(messages []ChatMessage, opts Co
 			req.StreamOptions = nil
 			continue
 		}
+		if c.rejectsReasoning(resp.StatusCode, errBody, req.Messages) {
+			return c.ChatCompletionStreamWithOptions(messages, opts, onContent)
+		}
 		return nil, c.handleResponseError(resp, errBody)
 	}
+}
+
+// WithoutReasoning returns a copy of messages without what the model thought.
+func WithoutReasoning(messages []ChatMessage) []ChatMessage {
+	out := append([]ChatMessage(nil), messages...)
+	for i := range out {
+		out[i].Reasoning, out[i].ReasoningContent = "", ""
+	}
+	return out
+}
+
+// rejectsReasoning reports whether the server refused the thinking in messages.
+// It is then left out of every later request, so this is true at most once for
+// a conversation.
+func (c *Client) rejectsReasoning(status int, body []byte, messages []ChatMessage) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		return false
+	}
+	sent := slices.ContainsFunc(messages, func(m ChatMessage) bool { return m.Reasoning+m.ReasoningContent != "" })
+	if !sent || !strings.Contains(strings.ToLower(string(body)), "reasoning") {
+		return false
+	}
+	c.reasoningDisabled.Store(true)
+	return true
 }
 
 // rejectsStreamOptions reports whether resp is a 400/422 whose error body
@@ -315,7 +363,7 @@ type toolCallAccumulator struct {
 // reassembling tool calls, returning the final StreamResult.
 func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*StreamResult, error) {
 	reader := bufio.NewReader(body)
-	var content strings.Builder
+	var content, reasoning, reasoningContent strings.Builder
 	finishReason := ""
 	var usage Usage
 	accs := map[int]*toolCallAccumulator{}
@@ -351,6 +399,8 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 			continue
 		}
 		choice := chunk.Choices[0]
+		reasoning.WriteString(choice.Delta.Reasoning)
+		reasoningContent.WriteString(choice.Delta.ReasoningContent)
 		if choice.Delta.Content != "" {
 			content.WriteString(choice.Delta.Content)
 			if onContent != nil {
@@ -382,7 +432,10 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 		}
 	}
 
-	result := &StreamResult{Content: content.String(), FinishReason: finishReason, Usage: usage}
+	result := &StreamResult{
+		Content: content.String(), FinishReason: finishReason, Usage: usage,
+		Reasoning: reasoning.String(), ReasoningContent: reasoningContent.String(),
+	}
 	for _, idx := range order {
 		acc := accs[idx]
 		typ := acc.typ
@@ -400,7 +453,7 @@ func (c *Client) processStreamFull(body io.Reader, onContent func(string)) (*Str
 
 // ListModels fetches available models from the /models endpoint
 func (c *Client) ListModels() (*ModelsResponse, error) {
-	resp, err := c.doRequest("GET", "/models", nil)
+	resp, err := c.doRequest(context.Background(), "GET", "/models", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +484,7 @@ func (c *Client) Embeddings(input []string, model string) ([][]float32, error) {
 		return nil, fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	resp, err := c.doRequest("POST", "/embeddings", body)
+	resp, err := c.doRequest(context.Background(), "POST", "/embeddings", body)
 	if err != nil {
 		return nil, err
 	}

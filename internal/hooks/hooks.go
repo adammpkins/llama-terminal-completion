@@ -67,6 +67,7 @@ func (s *Set) Empty() bool {
 // Call describes the tool call that hooks react to. Args is the raw JSON
 // argument object; Result and Error are filled in for post_tool events.
 type Call struct {
+	Dir    string // where the hook runs; "" is the current folder
 	Tool   string
 	Args   json.RawMessage
 	Risk   string
@@ -244,6 +245,7 @@ func (h Hook) run(ctx context.Context, event string, c Call) (string, string, er
 	defer cancel()
 
 	cmd := exec.CommandContext(deadline, h.Command[0], h.Command[1:]...)
+	cmd.Dir = c.Dir
 	cmd.WaitDelay = waitDelay
 	cmd.Stdin = bytes.NewReader(body)
 	out := limitedWriter{limit: outputLimit}
@@ -294,9 +296,9 @@ func encodePayload(event string, c Call) ([]byte, error) {
 		}
 		args = quoted
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = ""
+	cwd := c.Dir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
 	}
 	return json.Marshal(payload{
 		Event:  event,

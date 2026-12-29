@@ -88,7 +88,7 @@ Rules:
 	// Display the command
 	fmt.Println()
 	printInfo("Command: ")
-	fmt.Println(command)
+	fmt.Println(shellrun.Visible(command))
 	fmt.Println()
 
 	// Check for dangerous patterns

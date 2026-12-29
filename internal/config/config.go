@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -36,6 +38,33 @@ type Config struct {
 	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
 	RepoMap        bool `mapstructure:"repo_map"`
 	Subagents      bool `mapstructure:"subagents"`
+	Memory         bool `mapstructure:"memory"` // notes about a project that outlive a session
+
+	// Orchestration. Models are extra models subagents and swarms may use;
+	// GPUs tell the scheduler how much memory each card has.
+	Models []ModelEntry `mapstructure:"models"`
+	GPUs   []GPUEntry   `mapstructure:"gpus"`
+}
+
+// ModelEntry declares one model the user can pin work to by Name.
+type ModelEntry struct {
+	Name  string `mapstructure:"name"`  // the short handle, e.g. "fast"
+	Model string `mapstructure:"model"` // the server's model ID
+	// BaseURL defaults to the main base_url. The main API key is only ever
+	// sent to the main base_url; another server needs APIKeyEnv.
+	BaseURL       string  `mapstructure:"base_url"`
+	APIKeyEnv     string  `mapstructure:"api_key_env"`
+	GPU           string  `mapstructure:"gpu"`          // a GPUEntry ID; "" is the first card
+	VRAMGB        float64 `mapstructure:"vram_gb"`      // 0 = unknown: it gets the card to itself
+	MaxParallel   int     `mapstructure:"max_parallel"` // requests at once; 0 = 1
+	ContextWindow int     `mapstructure:"context_window"`
+	GoodFor       string  `mapstructure:"good_for"` // a hint shown to the orchestrating model
+}
+
+// GPUEntry declares one graphics card.
+type GPUEntry struct {
+	ID     string  `mapstructure:"id"`
+	VRAMGB float64 `mapstructure:"vram_gb"`
 }
 
 // DefaultConfig returns the default configuration
@@ -53,7 +82,28 @@ func DefaultConfig() *Config {
 		EmbeddingModel:       "nomic-embed-text",
 		RepoMap:              true,
 		Subagents:            true,
+		Memory:               true,
 	}
+}
+
+// namedFile is the file given with --config, an absolute path, or "".
+var (
+	namedFile string
+	mayBeNew  bool
+)
+
+// UseFile makes path the only config file; "" goes back to the usual places.
+// Loading fails when there is no such file, unless the command may create it.
+func UseFile(path string, create bool) error {
+	if path != "" {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		path = abs
+	}
+	namedFile, mayBeNew = path, create
+	return nil
 }
 
 // Load reads configuration from file and environment variables
@@ -75,6 +125,8 @@ func Load() (*Config, error) {
 	}
 	// Not the current directory: a project could point lt, and the API key from
 	// the environment, at a server of its own.
+
+	viper.SetConfigFile(namedFile) // "" changes nothing
 
 	// Environment variable bindings
 	viper.SetEnvPrefix("LT")
@@ -99,10 +151,13 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("agent_max_tokens", "LT_AGENT_MAX_TOKENS")
 	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
 	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
+	_ = viper.BindEnv("memory", "LT_MEMORY")
 
 	// Read config file (ignore if not found)
 	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		_, none := err.(viper.ConfigFileNotFoundError)
+		none = none || mayBeNew && errors.Is(err, fs.ErrNotExist)
+		if !none {
 			return nil, fmt.Errorf("error reading config: %w", err)
 		}
 	}
@@ -123,6 +178,9 @@ var (
 
 // GetConfigPath returns the path where config file should be stored
 func GetConfigPath() string {
+	if namedFile != "" {
+		return namedFile
+	}
 	if configDir, err := ConfigUserConfigDirFunc(); err == nil {
 		return filepath.Join(configDir, "lt", "config.yaml")
 	}

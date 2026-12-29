@@ -2,8 +2,11 @@ package shellrun
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsDangerous(t *testing.T) {
@@ -77,6 +80,37 @@ func TestConfirm(t *testing.T) {
 		}
 		if !strings.Contains(out.String(), "?") {
 			t.Error("expected prompt to be written")
+		}
+	}
+}
+
+func TestCancelEndsWhatTheCommandStarted(t *testing.T) {
+	if !strings.Contains(ResolveShell(""), "sh") {
+		t.Skip("needs a POSIX shell")
+	}
+	late := filepath.Join(t.TempDir(), "late")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	// The trailing command keeps the shell from replacing itself with the child.
+	command := "sh -c 'sleep 4; echo late > \"" + filepath.ToSlash(late) + "\"; :'; :"
+	if _, err := RunCapture(ctx, command, ""); err == nil {
+		t.Fatal("no error")
+	}
+	time.Sleep(5 * time.Second)
+	if _, err := os.Stat(late); err == nil {
+		t.Error("the child went on after the cancel")
+	}
+}
+
+func TestVisible(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain\ttext\r\nz\u00e9":       "plain\ttext\nz\u00e9",
+		"a\x1b]0;hidden\x07b":          `a\x1b]0;hidden\ab`,
+		"rm x\rls":                     `rm x\rls`,
+		"\u202eevil\u202c\u200b\u009b": `\u202eevil\u202c\u200b\u009b`,
+	} {
+		if got := Visible(in); got != want {
+			t.Errorf("Visible(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

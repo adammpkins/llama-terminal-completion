@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,13 +17,32 @@ import (
 )
 
 // Role is a named system-prompt preset with optional model/temperature
-// overrides and a default tool set for the agent.
+// overrides and a limit on the tools the agent may use.
 type Role struct {
 	Name        string   `yaml:"name"`
 	System      string   `yaml:"system"`
 	Model       string   `yaml:"model,omitempty"`
 	Temperature *float64 `yaml:"temperature,omitempty"`
-	Tools       []string `yaml:"tools,omitempty"`
+	Tools       ToolList `yaml:"tools,omitempty"`
+}
+
+// ToolList names the only tools a role may use; "*" matches any characters.
+// Without a list (nil) a role changes nothing, an empty one allows no tool.
+type ToolList []string
+
+// IsZero keeps an empty list in the file when a role is saved.
+func (l ToolList) IsZero() bool { return l == nil }
+
+// AllowsTool reports whether the role lets the tool be used. It is one limit
+// among others: a tool it names is not thereby available.
+func (r *Role) AllowsTool(name string) bool {
+	if r == nil || r.Tools == nil {
+		return true
+	}
+	return slices.ContainsFunc(r.Tools, func(pattern string) bool {
+		ok, err := path.Match(pattern, name)
+		return err == nil && ok
+	})
 }
 
 // Injectable filesystem hooks for testing.

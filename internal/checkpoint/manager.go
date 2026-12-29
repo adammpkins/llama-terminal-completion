@@ -227,12 +227,12 @@ func (m *Manager) nextTurn() (int, error) {
 
 // gitRef returns the shadow ref name for a session + turn.
 func gitRef(session string, turn int) string {
-	return fmt.Sprintf("refs/lt/checkpoints/%s/turn-%d", session, turn)
+	return fmt.Sprintf("refs/lt/checkpoints/%s/turn-%d", refName(session), turn)
 }
 
 // refPrefix returns the directory portion of the shadow ref (for for-each-ref).
 func refPrefix(session string) string {
-	return fmt.Sprintf("refs/lt/checkpoints/%s/", session)
+	return fmt.Sprintf("refs/lt/checkpoints/%s/", refName(session))
 }
 
 // sha256File computes the SHA-256 hash of a file's content.

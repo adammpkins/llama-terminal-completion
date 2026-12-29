@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,11 +12,11 @@ import (
 )
 
 func TestResolveShellAlwaysFindsOneThatRuns(t *testing.T) {
-	self, err := os.Executable()
-	if err != nil {
+	configured := filepath.Join(t.TempDir(), "myshell.exe")
+	if err := os.WriteFile(configured, nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got := ResolveShell(self); got != self {
+	if got := ResolveShell(configured); got != configured {
 		t.Errorf("a configured program that exists must be used, got %q", got)
 	}
 	for _, env := range []string{"", "/no/such/shell"} {

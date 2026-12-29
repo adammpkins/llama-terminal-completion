@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,7 +14,6 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 	"github.com/spf13/cobra"
 )
@@ -37,6 +37,9 @@ commands, and fetch URLs to accomplish a task.
 Write and command-execution tools ask for confirmation before running (unless
 --yes is given or confirm_commands is disabled). File access is restricted to
 the current working directory unless --allow-outside is set.
+
+The task is the argument or, without one, what is piped in. With an argument,
+standard input is left for the answers to the confirmations.
 
 Examples:
   lt agent "create a hello.txt file containing 'hi', then read it back"
@@ -63,15 +66,19 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	if agentPlan && agentFromPlan != "" {
 		return fmt.Errorf("--plan and --from-plan cannot be combined")
 	}
-	ctx := context.Background()
-
 	// Settle the task first: starting servers and asking for the context
 	// window is pointless when there is nothing to do.
 	rawTask, task, err := agentTask(args)
 	if err != nil {
 		return err
 	}
+	return runAgentTask(rawTask, task)
+}
 
+// runAgentTask runs the agent on a task. rawTask is what a saved plan is
+// called after.
+func runAgentTask(rawTask, task string) error {
+	ctx := context.Background()
 	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
@@ -101,7 +108,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 
 	a := rt.newAgent()
 	a.Emit = tr.emit
-	a.Confirm = agentConfirmFunc()
+	a.Confirm, a.Review = plainApproval(agentStdin(), os.Stdout)
 	a.Audit = audit
 	rt.setPlanMode(a, agentPlan)
 	base := agentSystemPrompt(rt.full)
@@ -123,7 +130,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 			task = planModePrompt + "\n" + task
 		}
 		prior = append(prior, client.ChatMessage{Role: "user", Content: task})
-		updated, out, rerr := a.RunTurn(ctx, rt.withRepoMap(ctx, prior))
+		updated, out, rerr := a.RunTurn(ctx, rt.withProjectContext(ctx, prior))
 		tr.finish()
 		if rerr != nil {
 			return rerr
@@ -134,7 +141,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		a.SystemPrompt = base
-		first := rt.withRepoMap(ctx, []client.ChatMessage{{Role: "user", Content: task}})
+		first := rt.withProjectContext(ctx, []client.ChatMessage{{Role: "user", Content: task}})
 		out, rerr := a.Run(ctx, first[0].Content)
 		tr.finish()
 		if rerr != nil {
@@ -155,7 +162,7 @@ func runAgent(cmd *cobra.Command, args []string) error {
 	// Carrying a plan out without tools is as wrong as any other task without
 	// them; only planning may need none.
 	if toolCalls == 0 {
-		printWarning("\n⚠️  The model did not call any tools. If your endpoint doesn't support function calling, the agent cannot act (and may describe actions it didn't take). Use a tool-capable model/endpoint.")
+		printWarning("\n⚠️  The model did not call any tools: it answered from what it was given. If it says that it changed or checked something, it did not. `lt doctor` tests whether your model and server support tools.")
 	} else if strings.TrimSpace(result) == "" {
 		printSuccess("\n✓ Done")
 	}
@@ -172,6 +179,9 @@ func agentTask(args []string) (raw, task string, err error) {
 		}
 		if strings.TrimSpace(raw) == "" {
 			return "", "", fmt.Errorf("no task provided")
+		}
+		if len(args) == 0 {
+			return raw, raw, nil // piped text names no files to read
 		}
 		task, err = expandReferences(raw)
 		return raw, task, err
@@ -234,10 +244,10 @@ func auditLogPath() string {
 }
 
 // isToolInvocation reports whether an audit row records an actual tool call.
-// The per-task "task_metrics" row carries usage accounting and must not be
-// counted, or the "model did not call any tools" warning would never appear.
+// The "task_metrics" and "subagent_metrics" rows carry usage accounting and
+// must not be counted, or the "model did not call any tools" warning would never appear.
 func isToolInvocation(e agent.AuditEntry) bool {
-	return e.Tool != "task_metrics"
+	return e.Tool != "task_metrics" && e.Tool != "subagent_metrics"
 }
 
 // auditLogger returns a hook that appends each tool invocation as a JSON line.
@@ -263,21 +273,10 @@ func auditLogger() func(agent.AuditEntry) {
 	}
 }
 
-// agentConfirmFunc builds the confirmation callback honoring --yes and
-// confirm_commands, and warning on dangerous shell commands.
-func agentConfirmFunc() agent.ConfirmFunc {
-	if agentYes || !cfg.ConfirmCommands {
-		return nil // auto-approve
+// agentStdin is what the one-shot command reads answers from.
+func agentStdin() *bufio.Reader {
+	if stdinForConfirm != nil {
+		return bufio.NewReader(stdinForConfirm)
 	}
-	return func(action, detail string) (bool, error) {
-		fmt.Println()
-		printInfo(fmt.Sprintf("%s\n", action))
-		if detail != "" {
-			fmt.Println(detail)
-		}
-		if action == "run_command" && shellrun.IsDangerous(detail) {
-			printWarning("⚠️  This command may be dangerous!")
-		}
-		return shellrun.Confirm("Proceed? [y/N]: ", stdinForConfirm, os.Stdout)
-	}
+	return bufio.NewReader(os.Stdin)
 }

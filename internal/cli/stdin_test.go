@@ -80,7 +80,7 @@ func TestGetErrorMessageWithStackTrace(t *testing.T) {
 	}
 }
 
-func TestGetErrorMessagePrefersArgs(t *testing.T) {
+func TestGetErrorMessageTakesBoth(t *testing.T) {
 	stdinForError = strings.NewReader("from stdin")
 	defer func() { stdinForError = nil }()
 
@@ -88,8 +88,8 @@ func TestGetErrorMessagePrefersArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
-	if result != "from args" {
-		t.Errorf("getErrorMessage() = %q, want 'from args'", result)
+	if result != "from args\n\nfrom stdin" {
+		t.Errorf("getErrorMessage() = %q, want the argument and the piped text", result)
 	}
 }
 
@@ -161,12 +161,12 @@ func TestReadErrorFromStdin(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reader := strings.NewReader(tt.input)
-			result, err := readErrorFromStdin(reader)
+			result, err := readFromStdin(reader)
 			if err != nil {
 				t.Fatalf("Unexpected error: %v", err)
 			}
 			if result != tt.expected {
-				t.Errorf("readErrorFromStdin() = %q, want %q", result, tt.expected)
+				t.Errorf("readFromStdin() = %q, want %q", result, tt.expected)
 			}
 		})
 	}
