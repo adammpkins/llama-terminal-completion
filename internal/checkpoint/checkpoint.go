@@ -4,11 +4,16 @@
 //
 // Inside git repositories, checkpoints are stored as shadow refs under
 // refs/lt/checkpoints/<session>/<turn-N>. Outside repositories, a sidecar
-// layout under .lt/checkpoints/<session>/turn-N/ (with a manifest.json) is
-// used instead.
+// layout in the user's config folder, lt/checkpoints/<project>/<session>/turn-N/
+// (with a manifest.json), is used instead. It is not kept in the project: a
+// project from elsewhere could bring prepared checkpoints along.
 package checkpoint
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -84,16 +89,58 @@ var defaultIgnoreDirs = map[string]bool{
 // MaxRetention is the default number of checkpoints to keep per session.
 const MaxRetention = 100
 
-// sidecarRoot returns the .lt/checkpoints directory for the given root and
-// session. It lives inside the working directory so checkpoints travel with
-// the project.
-func sidecarRoot(root, session string) string {
-	return filepath.Join(root, ".lt", "checkpoints", session)
+// userConfigDirFunc is overridable in tests.
+var userConfigDirFunc = os.UserConfigDir
+
+// sidecarStore returns the folder that holds the sidecar checkpoints of all
+// projects.
+func sidecarStore() (string, error) {
+	dir, err := userConfigDirFunc()
+	if err != nil {
+		return "", fmt.Errorf("find the config folder: %w", err)
+	}
+	return filepath.Abs(filepath.Join(dir, "lt", "checkpoints"))
+}
+
+// sidecarRoot returns the checkpoint folder for the given root and session.
+// The project is named by its full path.
+func sidecarRoot(root, session string) (string, error) {
+	store, err := sidecarStore()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
+	if session == "" || !filepath.IsLocal(session) {
+		return "", fmt.Errorf("invalid session name %q", session)
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Join(store, hex.EncodeToString(sum[:16]), session), nil
+}
+
+// isStore reports whether path is the folder of all sidecar checkpoints. It
+// lies inside the root when someone works in their home folder.
+func isStore(path string, info os.FileInfo) bool {
+	store, err := sidecarStore()
+	if err != nil || info == nil || filepath.Base(path) != filepath.Base(store) {
+		return false
+	}
+	own, err := os.Stat(store)
+	return err == nil && os.SameFile(own, info)
 }
 
 // checkpointDir returns the directory for a single turn's checkpoint.
-func checkpointDir(root, session string, turn int) string {
-	return filepath.Join(sidecarRoot(root, session), dirNameForTurn(turn))
+func checkpointDir(root, session string, turn int) (string, error) {
+	dir, err := sidecarRoot(root, session)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, dirNameForTurn(turn)), nil
 }
 
 func dirNameForTurn(turn int) string {

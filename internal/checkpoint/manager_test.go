@@ -351,7 +351,7 @@ func TestSidecarIgnoreList(t *testing.T) {
 	}
 
 	// Verify manifest does not include ignored files.
-	manifestPath := filepath.Join(sidecarRoot(dir, "ignore-test"), "turn-1", "manifest.json")
+	manifestPath := filepath.Join(mustSidecarRoot(t, dir, "ignore-test"), "turn-1", "manifest.json")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
 		t.Fatal(err)
@@ -385,7 +385,7 @@ func TestSidecarIgnoresItsOwnStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Verify the .lt directory is not in the manifest.
-	manifestPath := filepath.Join(sidecarRoot(dir, "self-ignore"), "turn-1", "manifest.json")
+	manifestPath := filepath.Join(mustSidecarRoot(t, dir, "self-ignore"), "turn-1", "manifest.json")
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
 		t.Fatal(err)

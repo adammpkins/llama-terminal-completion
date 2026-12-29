@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/gitsafe"
 )
 
 // execGitFunc runs a git command in the given directory and returns trimmed
@@ -42,11 +45,8 @@ func defaultExecGit(dir string, args ...string) (string, error) {
 // defaultExecGitEnv runs git in dir with explicit arguments (no shell) and,
 // when env is not empty, the process environment plus the given variables.
 func defaultExecGitEnv(dir string, env []string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	if len(env) > 0 {
-		cmd.Env = append(os.Environ(), env...)
-	}
+	cmd := gitsafe.Command(context.Background(), dir, args...)
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.Output()
 	if err != nil {
 		stderr := ""
@@ -83,7 +83,7 @@ func (m *Manager) isGitRepo() bool {
 	if err != nil {
 		return false
 	}
-	return strings.TrimSpace(out) == "true"
+	return strings.TrimSpace(out) == "true" && gitsafe.OwnWorkTree(context.Background(), root)
 }
 
 // Capture snapshots the current working tree. If inside a git repo, a shadow
@@ -166,7 +166,11 @@ func (m *Manager) Delete(turn int) error {
 		_, err := execGitFunc(m.Root, "update-ref", "-d", gitRef(m.SessionID, target.Turn))
 		return err
 	}
-	return removeAllFunc(filepath.Join(sidecarRoot(m.Root, m.SessionID), target.Ref))
+	store, err := sidecarRoot(m.Root, m.SessionID)
+	if err != nil {
+		return err
+	}
+	return removeAllFunc(filepath.Join(store, target.Ref))
 }
 
 // List returns all checkpoints for the current session, sorted newest first.
@@ -191,8 +195,8 @@ func (m *Manager) Prune(maxCount int) error {
 	for _, c := range cps[maxCount:] {
 		if c.Backend == BackendGit {
 			_, _ = execGitFunc(m.Root, "update-ref", "-d", gitRef(m.SessionID, c.Turn))
-		} else {
-			_ = removeAllFunc(filepath.Join(sidecarRoot(m.Root, m.SessionID), c.Ref))
+		} else if store, err := sidecarRoot(m.Root, m.SessionID); err == nil {
+			_ = removeAllFunc(filepath.Join(store, c.Ref))
 		}
 	}
 	return nil
@@ -246,16 +250,17 @@ func sha256File(path string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), size, nil
 }
 
-// copyFile copies content from src to dst, creating parent dirs.
+// copyFile copies content from src to dst, creating parent dirs. dst lies in
+// the user's config folder and may hold copies of private files.
 func copyFile(src, dst string) error {
 	data, err := readFileFunc(src)
 	if err != nil {
 		return err
 	}
-	if err := mkdirAllFunc(filepath.Dir(dst), 0o755); err != nil {
+	if err := mkdirAllFunc(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	return writeFileFunc(dst, data, 0o644)
+	return writeFileFunc(dst, data, 0o600)
 }
 
 // parseTurnFromDir parses "turn-N" into N.
@@ -292,7 +297,7 @@ func writeJSON(path string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	return writeFileFunc(path, data, 0o644)
+	return writeFileFunc(path, data, 0o600)
 }
 
 // readJSON reads and unmarshals JSON from path.
