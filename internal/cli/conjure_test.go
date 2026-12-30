@@ -237,8 +237,13 @@ func TestConjureStops(t *testing.T) {
 		}
 	}
 	conjureSetup(t, "", `{"cannot":"It needs the network."}`)
-	if _, err := newShout(t, "the weather"); err == nil || !strings.Contains(err.Error(), "needs the network") {
+	if _, err := newShout(t, "the weather"); err == nil || !strings.Contains(err.Error(), "needs the network.\n") || !strings.HasSuffix(err.Error(), `lt agent "the weather"`) {
 		t.Errorf("%v", err)
+	}
+	for _, wish := range []string{`say "hi"`, "$(date)", "`date`", `a\b`, "%PATH%", "hey!"} {
+		if got := conjureAgentLine(wish); got != `lt agent "..."` {
+			t.Errorf("a shell would read %q in its own way: %s", wish, got)
+		}
 	}
 	conjureSetup(t, "y\n")
 	conjureTerminal = func() bool { return false }

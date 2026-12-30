@@ -326,7 +326,8 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		return false, err
 	}
 	if plan.Cannot != "" {
-		return false, fmt.Errorf("lt cannot make this: %s", cleanLine(plan.Cannot))
+		return false, fmt.Errorf("lt cannot make this: %s.\nThe agent can run programs and look around, and asks first. Try: %s",
+			strings.TrimRight(cleanLine(plan.Cannot), "."), conjureAgentLine(wish))
 	}
 	for _, other := range plan.Existing {
 		if other == name || conjure.ValidName(other) != nil {
@@ -346,6 +347,16 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		conjureSay("%s", conjurePrintsNote)
 	}
 	return conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
+}
+
+// conjureAgentLine is the command that gives wish to the agent. A wish that a
+// shell could read in its own way is left for the user to type.
+func conjureAgentLine(wish string) string {
+	wish = cleanLine(wish)
+	if strings.ContainsAny(wish, "\"$`\\!%") {
+		wish = "..."
+	}
+	return `lt agent "` + wish + `"`
 }
 
 // conjureUsage makes sure that a usage line starts with the name.

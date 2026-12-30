@@ -5,7 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [2.5.1] - 2026-12-30
+
+### Fixed
+
+- When the server wants an API key, the error says what to do: that no key is set and where to put one, or that the key was not accepted. If you have just set the variable, it reminds you to restart the terminal app.
+- `lt conjure` more often notices when a command would need what another program, a website or an account keeps, such as your games or bookmarks. When it cannot make a command, it shows the `lt agent` line to try instead.
 
 ### Changed
 

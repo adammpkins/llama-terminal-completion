@@ -699,12 +699,25 @@ func (c *Client) handleError(resp *http.Response) error {
 // been read; the caller still owns closing resp.Body.
 func (c *Client) handleResponseError(resp *http.Response, body []byte) error {
 	if msg := errorMessage(body); msg != "" {
-		return fmt.Errorf("API error (%d): %s%s", resp.StatusCode, msg, c.missingModelHint(resp, msg))
+		return fmt.Errorf("API error (%d): %s%s%s", resp.StatusCode, msg, c.missingModelHint(resp, msg), c.keyHint(resp))
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		return fmt.Errorf("API error (%d): %w", resp.StatusCode, c.notAnAPI())
 	}
-	return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+	return fmt.Errorf("API error (%d): %s%s", resp.StatusCode, string(body), c.keyHint(resp))
+}
+
+// keyHint says what to do about the API key when the server wants another one.
+// It is empty for any other error.
+func (c *Client) keyHint(resp *http.Response) string {
+	switch {
+	case c.APIKey == "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
+		return "\nNo API key is set. Set the variable LT_API_KEY, or api_key in the config file (see: lt config path)." +
+			"\nIf you have just set the variable, restart your terminal app: a new tab or window can still have the old settings."
+	case resp.StatusCode == http.StatusUnauthorized:
+		return "\nThe server did not accept your API key. Check LT_API_KEY, or api_key in the config file (see: lt config path)."
+	}
+	return ""
 }
 
 // notAnAPI is the error for a web page where an answer should be.

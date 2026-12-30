@@ -665,6 +665,30 @@ func TestHandleErrorVariousStatusCodes(t *testing.T) {
 	}
 }
 
+func TestKeyHint(t *testing.T) {
+	for _, tt := range []struct {
+		status      int
+		key, body   string
+		want, avoid string
+	}{
+		{401, "", `{"error":{"message":"Authentication required"}}`, "No API key is set", "did not accept"},
+		{403, "", "no", "No API key is set", "did not accept"},
+		{401, "secret-key", `{"error":"Invalid token"}`, "did not accept your API key", "secret-key"},
+		{403, "secret-key", `{"error":"No access to this model"}`, "No access", "API key"},
+		{500, "", "down", "down", "API key"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(tt.body))
+		}))
+		_, err := NewClient(server.URL, tt.key, "m").ChatCompletion([]ChatMessage{{Role: "user", Content: "hi"}}, 10, 0)
+		server.Close()
+		if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), tt.avoid) {
+			t.Errorf("%d with key %q: %v", tt.status, tt.key, err)
+		}
+	}
+}
+
 func TestChatCompletionStreamNetworkError(t *testing.T) {
 	client := NewClient("http://localhost:99999", "key", "model")
 	messages := []ChatMessage{{Role: "user", Content: "test"}}

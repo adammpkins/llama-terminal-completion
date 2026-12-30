@@ -606,7 +606,7 @@ The command can only work with its arguments, the text of standard input, the te
 What does their wish need?
 - FILES: when it runs, it should change or make text files on disk.
 - PRINT: it prints a result and leaves every file as it is. Text from standard input can only be printed. If their words fit both, it prints.
-- OUTSIDE: its main job needs something the command does not have: to start, stop or watch programs, the network, the state of the computer or of its devices, a look at which files are in a folder, or to delete, move or rename files. If the user pipes in or names the text it works on, that is not OUTSIDE.
+- OUTSIDE: its main job needs something the command does not have: to start, stop or watch programs, the network, the state of the computer or of its devices, a look at which files are in a folder, or to delete, move or rename files. If the user pipes in or names the text it works on, that is not OUTSIDE. Something that a program, a website or an account keeps, such as the user's games, mails, songs or bookmarks, is OUTSIDE too, unless their words say that they give it as text or as a file.
 Answer with one word: FILES, PRINT or OUTSIDE.`}})
 	return strings.Trim(strings.TrimSpace(answer), ".*`\""), err
 }
