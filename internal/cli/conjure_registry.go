@@ -141,6 +141,7 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) error {
 	if err := store.Save(r, code); err != nil {
 		return err
 	}
+	conjureRelink(r.Name)
 	conjureSay("Built, and all %d examples pass. Use it:  lt conjure run %s\n", len(r.Examples), r.Usage)
 	return nil
 }

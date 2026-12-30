@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
+- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell (bash, zsh, fish or PowerShell) so that a missing command can be made on the spot, and `lt conjure link` makes conjured commands work in cmd.exe, scripts and editors.
 - `lt conjure search`, `lt conjure add <name>` and `lt conjure share` work with a public shelf of recipes, the [lt-commands](https://github.com/adammpkins/lt-commands) repository: search it, build a recipe by its name (shown and asked before anything is built), and print one of yours with a link where to paste it — it sends nothing. When the name you conjure is already on the shelf, lt offers that recipe first; a shelf that cannot be reached changes nothing. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
 
 ### Fixed

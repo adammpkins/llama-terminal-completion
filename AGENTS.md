@@ -41,6 +41,7 @@ go test ./... -cover # Coverage report
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
 - **`internal/conjure/`** - Small commands written by a model (`lt conjure`): JavaScript in `goja`, with no access to files, programs or the network except the files named in the arguments. `prelude.js` holds the ready functions the prompt offers. A saved command is `recipe.yaml` (what it does, approved examples) plus `code.js`, in `commands/` in the user's config folder. A recipe never carries code. Shared recipes come from a public Git repository read over HTTPS (`registry.go`): https only (http on loopback for tests), the index at most 4 MB, a recipe at most 256 KiB, and a fetched recipe must parse and be named the one asked for. The CLI seam `conjureRegistry` is off in the tests, so they never reach the network.
+  - The shell hooks are in `cli/conjure_hook.go`, the launchers and what the hooks hand to lt in `cli/conjure_link.go`. The environment variables between them: `LT_CONJURE_ARGS` (PowerShell's arguments), `LT_CONJURE_NOASK` (fish), `LT_CONJURE_EARLIER` (there is an older handler; exit 125 hands over to it). Try a change to a hook in the real shell: fish gives its handler no pipes, and PowerShell changes arguments.
 - **`internal/fetch/`** - URL fetch + HTML→text, shared by `web_fetch` and `@url` expansion.
 
 ## Key Patterns

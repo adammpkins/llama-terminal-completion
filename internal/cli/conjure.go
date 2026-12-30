@@ -34,6 +34,16 @@ var (
 		fd := os.Stdin.Fd()
 		return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
 	}
+	// conjureShown reports whether a question can be seen and what follows it
+	// too: not inside $(...), in a pipeline, or with errors thrown away.
+	conjureShown = func() bool {
+		for _, f := range []*os.File{os.Stdout, os.Stderr} {
+			if !isatty.IsTerminal(f.Fd()) && !isatty.IsCygwinTerminal(f.Fd()) {
+				return false
+			}
+		}
+		return true
+	}
 	conjurePrograms = conjure.Programs
 	conjureFinder   = conjure.Finder{
 		Look: func(p string) bool { _, err := exec.LookPath(p); return err == nil },
@@ -98,7 +108,11 @@ func init() {
 			if len(args) == 0 {
 				return errors.New("no command name")
 			}
-			return conjureMissing(cmd.Context(), args[0], args[1:])
+			rest, err := conjureHookArgs(args[1:])
+			if err != nil {
+				return err
+			}
+			return conjureMissing(cmd.Context(), args[0], rest)
 		},
 	}
 	conjureCmd.AddCommand(run, missing,
@@ -127,7 +141,9 @@ make the ones that do not exist. Add one line to your shell's start file:
   fish        lt conjure hook fish | source                               # config.fish
   PowerShell  lt conjure hook powershell | Out-String | Invoke-Expression # $PROFILE
 
-It replaces a "command not found" handler that you already have.`,
+In bash, zsh and fish a "command not found" handler that you already have is
+still called for what lt has nothing to say about. In PowerShell it is replaced.
+For cmd.exe, scripts and editors, see lt conjure link.`,
 			RunE: runConjureHook,
 		},
 	)
@@ -177,11 +193,42 @@ func conjureSay(format string, args ...any) { _, _ = fmt.Fprintf(os.Stderr, form
 // nothing is approved by accident.
 func conjureLine(prompt string) (string, error) {
 	conjureSay("%s", prompt)
-	line, err := conjureIn.ReadString('\n')
+	line, err := conjureReadLine()
+	if errors.Is(err, errConjureInterrupted) {
+		conjureSay("\n")
+		return "", err
+	}
 	if err != nil && line == "" {
 		return "", errors.New("stopped: no answer")
 	}
 	return strings.TrimSpace(line), nil
+}
+
+var errConjureInterrupted = errors.New("stopped")
+
+// conjureReadLine reads one line of answer and also ends on Ctrl+C. While a model
+// or a program is being asked, Ctrl+C only cancels that: without this, a
+// question would go on waiting and take the next line that the user types.
+func conjureReadLine() (string, error) {
+	interrupted := make(chan os.Signal, 1)
+	signal.Notify(interrupted, os.Interrupt)
+	defer signal.Stop(interrupted)
+	type answer struct {
+		line string
+		err  error
+	}
+	got := make(chan answer, 1)
+	in := conjureIn
+	go func() {
+		line, err := in.ReadString('\n')
+		got <- answer{line, err}
+	}()
+	select {
+	case <-interrupted:
+		return "", errConjureInterrupted
+	case a := <-got:
+		return a.line, a.err
+	}
 }
 
 func conjureYes(prompt string) (bool, error) {
@@ -206,10 +253,19 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 	if store.Has(name) {
 		return false, fmt.Errorf("you already have %s: change it with lt conjure fix %s, or delete it with lt conjure remove %s", name, name, name)
 	}
-	programs := append(conjurePrograms(), shellBuiltins...)
-	if slices.Contains(programs, name) {
+	installed := conjurePrograms()
+	if slices.Contains(installed, name) {
 		return false, fmt.Errorf("%s is already a command on this computer; choose another name", name)
 	}
+	if slices.Contains(shellBuiltins, name) {
+		// Reserved, but perhaps not installed: say where it comes from.
+		more := ""
+		if p, err := conjureFinder.Package(ctx, name); err == nil && p != nil && !p.Guess {
+			more = ". To install it: " + p.Install
+		}
+		return false, fmt.Errorf("%s is the name of a well-known program or shell command; choose another name%s", name, more)
+	}
+	programs := append(installed, shellBuiltins...)
 	if known := conjure.Typo(name, programs); known != "" {
 		if ok, err := conjureYes(fmt.Sprintf("Did you mean %s? Make a new command %s anyway?", known, name)); err != nil || !ok {
 			return false, err
@@ -292,7 +348,11 @@ func conjureInstead(ctx context.Context, name string, installed []string) (bool,
 	if p == nil {
 		return true, nil
 	}
-	conjureSay("There is a program for the command %s: %s, from %s.\n", name, cleanLine(p.Name), cleanLine(p.Publisher))
+	if p.Guess {
+		conjureSay("There is a package named %s, from %s. lt cannot tell whether it has a command %s.\n", cleanLine(p.Name), cleanLine(p.Publisher), name)
+	} else {
+		conjureSay("There is a program for the command %s: %s, from %s.\n", name, cleanLine(p.Name), cleanLine(p.Publisher))
+	}
 	if p.About != "" {
 		conjureSay("  %s\n", cleanLine(p.About))
 	}
@@ -367,6 +427,7 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 					return false, err
 				}
 				conjureSay("Saved.\n")
+				conjureRelink(r.Name)
 				return true, nil
 			case strings.EqualFold(answer, "n"):
 				return false, errConjureStopped
@@ -481,7 +542,7 @@ func conjureRun(name string, args []string) error {
 		if err != nil {
 			return fmt.Errorf("standard input: %w", err)
 		}
-		stdin = string(b)
+		stdin = conjureText8(string(b))
 	}
 	out, err := conjure.Run(context.Background(), code, conjure.Call{Args: args, Stdin: stdin, Read: conjureRead(args)})
 	if err != nil {
@@ -492,7 +553,7 @@ func conjureRun(name string, args []string) error {
 	if out != "" && !strings.HasSuffix(out, "\n") {
 		out += "\n"
 	}
-	if isTerminalOutput() {
+	if isTerminalOutput() || isatty.IsCygwinTerminal(os.Stdout.Fd()) {
 		// Escape sequences in the data must not reach the terminal.
 		out = shellrun.Visible(out)
 	}
@@ -564,7 +625,14 @@ func conjureMissing(ctx context.Context, name string, args []string) error {
 	if store.Has(name) {
 		return conjureRun(name, args)
 	}
+	// An earlier "command not found" handler of the shell takes over where lt
+	// has nothing to say. See conjure_hook.go.
+	earlier := os.Getenv("LT_CONJURE_EARLIER") != ""
 	notFound := func(more string) error {
+		if earlier && !strings.Contains(more, "Did you mean") {
+			conjureExit(exitHandOver)
+			return nil
+		}
 		conjureSay("%s: command not found%s\n", cleanLine(name), more)
 		conjureExit(exitNotFound)
 		return nil
@@ -581,7 +649,10 @@ func conjureMissing(ctx context.Context, name string, args []string) error {
 	if k := conjure.Typo(name, known); k != "" {
 		return notFound(". Did you mean " + k + "?")
 	}
-	if !conjureTerminal() {
+	if slices.Contains(shellBuiltins, name) {
+		return notFound("") // lt never makes one of these, so it does not ask
+	}
+	if !conjureTerminal() || !conjureShown() || os.Getenv("LT_CONJURE_NOASK") != "" {
 		return notFound(". lt can make it: lt conjure " + name)
 	}
 	conjureSay("%s: command not found.\n", name)
@@ -717,6 +788,9 @@ func runConjureShow(_ *cobra.Command, args []string) error {
 
 func runConjureRemove(_ *cobra.Command, args []string) error {
 	if err := conjureStore().Remove(args[0]); err != nil {
+		return err
+	}
+	if err := conjureUnlink(args[0]); err != nil {
 		return err
 	}
 	fmt.Println("Removed " + args[0] + ".")

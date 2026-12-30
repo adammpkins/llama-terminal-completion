@@ -218,6 +218,9 @@ type Package struct {
 	Publisher string
 	About     string
 	Install   string
+	// Guess is set when only the name of the package matches: it may not have
+	// a command of this name.
+	Guess bool
 }
 
 // Finder looks up packages through the manager programs on the system.
@@ -248,7 +251,7 @@ func (f Finder) Package(ctx context.Context, name string) (*Package, error) {
 		case "brew":
 			return f.brew(ctx, name)
 		default:
-			return f.aptCache(ctx, name)
+			return f.apt(ctx, name)
 		}
 	}
 	return nil, nil
@@ -327,7 +330,8 @@ func publisher(out string) string {
 	return ""
 }
 
-func (f Finder) brew(ctx context.Context, name string) (*Package, error) {
+// brewNamed looks for a formula or cask of this name or alias.
+func (f Finder) brewNamed(ctx context.Context, name string) (*Package, error) {
 	out, err := f.Exec(ctx, "brew", "info", "--json=v2", name)
 	if err != nil {
 		return nil, nil // brew exits non-zero when it finds nothing
@@ -349,11 +353,11 @@ func (f Finder) brew(ctx context.Context, name string) (*Package, error) {
 	}
 	if len(data.Formulae) > 0 {
 		x := data.Formulae[0]
-		return &Package{Name: x.Name, Publisher: x.Tap, About: x.Desc, Install: "brew install " + name}, nil
+		return &Package{Name: x.Name, Publisher: x.Tap, About: x.Desc, Install: "brew install " + name, Guess: true}, nil
 	}
 	if len(data.Casks) > 0 {
 		x := data.Casks[0]
-		return &Package{Name: x.Token, Publisher: x.Tap, About: x.Desc, Install: "brew install " + name}, nil
+		return &Package{Name: x.Token, Publisher: x.Tap, About: x.Desc, Install: "brew install " + name, Guess: true}, nil
 	}
 	return nil, nil
 }
@@ -383,7 +387,7 @@ func (f Finder) aptCache(ctx context.Context, name string) (*Package, error) {
 			}
 		}
 	}
-	return &Package{Name: name, Publisher: publisher, About: about, Install: "sudo apt install " + name}, nil
+	return &Package{Name: name, Publisher: publisher, About: about, Install: "sudo apt install " + name, Guess: true}, nil
 }
 
 // lines splits output on line ends. A program that draws its progress writes

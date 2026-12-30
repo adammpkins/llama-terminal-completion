@@ -29,6 +29,8 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	t.Helper()
 	w := &conjureWorld{exit: -1}
 	in, term, progs, finder, ask, exit, dir, c, reg := conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry
+	shown := conjureShown
+	t.Cleanup(func() { conjureShown = shown })
 	t.Cleanup(func() {
 		conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry = in, term, progs, finder, ask, exit, dir, c, reg
 	})
@@ -37,12 +39,16 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	conversationsConfigDirFunc = func() (string, error) { return tmp, nil }
 	conjureIn = bufio.NewReader(strings.NewReader(typed))
 	conjureTerminal = func() bool { return true }
+	conjureShown = func() bool { return true }
 	conjurePrograms = func() []string { return []string{"git", "jq", "docker"} }
 	conjureExit = func(code int) { w.exit = code }
 	conjureRegistry = func() (conjure.Registry, bool) { return conjure.Registry{}, false }
 	conjureFinder = conjure.Finder{
 		Look: func(p string) bool { return p == "brew" },
 		Exec: func(_ context.Context, _ string, args ...string) (string, error) {
+			if args[0] == "which-formula" {
+				return "", errors.New("unknown command")
+			}
 			name := args[len(args)-1]
 			w.list = append(w.list, name)
 			if name == "slugify" {
