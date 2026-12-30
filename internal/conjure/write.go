@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/dop251/goja"
 )
@@ -585,6 +586,17 @@ func (e Example) outcome(writes bool, cut func(string) string) string {
 		s += " and the text " + quote(cut(e.Gives))
 	}
 	return s
+}
+
+// wantsFiles asks whether a wish needs a command that writes. Among the other
+// questions of a plan, models overlook "delete the comment lines from the file".
+func (b Builder) wantsFiles(ctx context.Context, wish string) (bool, error) {
+	answer, err := b.Ask(ctx, []client.ChatMessage{{Role: "user", Content: `A user wants a small terminal command. In their words:
+` + wish + `
+
+When it runs, should it change or make files on disk, or only print a result and leave every file as it is? Text from standard input can only be printed. If their words fit both, it prints.
+Answer with one word: FILES or PRINT.`}})
+	return strings.Trim(strings.TrimSpace(answer), ".*`\"") == "FILES", err
 }
 
 // likeReal makes sample number i more like what users have. Models leave out the

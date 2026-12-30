@@ -507,15 +507,25 @@ func TestWritingRecipes(t *testing.T) {
 
 func TestPlanWrites(t *testing.T) {
 	const plan = `{"writes":%v,"usage":"s <f>","uses":[{"args":["f"],"files":{"f":"x"}},{"args":["f"],"files":{"f":"x"}}]}`
-	var asked []string
-	p, err := answers(&asked, fmt.Sprintf(plan, false), fmt.Sprintf(plan, true)).Plan(context.Background(), "s", "sort the file in place")
-	if err != nil || !p.Writes || p.Uses[0].Files["f"] != "x\n" || p.Uses[1].Files["data/f"] != "x" || p.Uses[1].Args[0] != "data/f" || len(asked) != 2 || !strings.Contains(asked[1], "in place") {
-		t.Errorf("%+v %v %q", p, err, asked)
-	}
-	if p, err = answers(&asked, fmt.Sprintf(plan, false), fmt.Sprintf(plan, false)).Plan(context.Background(), "s", "print it sorted, change nothing in place"); err != nil || p.Writes {
-		t.Errorf("the model insists: %+v %v", p, err)
-	}
-	if p, err = answers(&asked, fmt.Sprintf(plan, false)).Plan(context.Background(), "s", "print the lines of the file sorted"); err != nil || p.Writes {
-		t.Errorf("%+v %v", p, err)
+	no, yes := fmt.Sprintf(plan, false), fmt.Sprintf(plan, true)
+	for _, c := range []struct {
+		name    string
+		answers []string
+		writes  bool
+		asked   int
+	}{
+		{"overlooked", []string{no, "FILES", yes}, true, 3},
+		{"seen at once", []string{yes}, true, 1},
+		{"the model insists", []string{no, "FILES", no}, false, 3},
+		{"prints", []string{no}, false, 1},
+		{"a fence without its line", []string{"```json\n" + yes + "```"}, true, 1},
+	} {
+		var asked []string
+		p, err := answers(&asked, c.answers...).Plan(context.Background(), "s", "sort the file")
+		if err != nil || p.Writes != c.writes || len(asked) != c.asked {
+			t.Errorf("%s: %+v %v %q", c.name, p, err, asked)
+		} else if c.writes && (p.Uses[0].Files["f"] != "x\n" || p.Uses[1].Files["data/f"] != "x" || p.Uses[1].Args[0] != "data/f") {
+			t.Errorf("%s: samples %+v", c.name, p.Uses)
+		}
 	}
 }

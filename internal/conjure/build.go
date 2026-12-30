@@ -74,8 +74,14 @@ Answer with one JSON code block, an object with:
 			return Plan{}, err
 		}
 		p, err := readPlan(answer)
-		if err == nil && try == 0 && p.Cannot == "" && !p.Writes && inPlace.MatchString(wish) {
-			err = errors.New(`they speak of changing files in place; if they want that, "writes" is true and nothing is printed`)
+		if err == nil && try == 0 && p.Cannot == "" && !p.Writes {
+			writes, askErr := b.wantsFiles(ctx, wish)
+			if askErr != nil {
+				return Plan{}, askErr
+			}
+			if writes {
+				err = errors.New(`they want files changed or made; if that is so, "writes" is true and nothing is printed`)
+			}
 		}
 		if err == nil {
 			p.About = strings.TrimSpace(strings.TrimSpace(wish) + "\n" + p.Details)
@@ -88,12 +94,13 @@ Answer with one JSON code block, an object with:
 	return Plan{}, fmt.Errorf("the model gave no usable plan: %w", last)
 }
 
-// inPlace are words of a wish that needs a command that writes, as a rule.
-var inPlace = regexp.MustCompile(`(?i)\bin[- ]place\b`)
-
 func readPlan(answer string) (Plan, error) {
 	var p Plan
-	if err := json.Unmarshal([]byte(codeBlock(answer)), &p); err != nil {
+	text := codeBlock(answer)
+	if i, j := strings.Index(text, "{"), strings.LastIndex(text, "}"); 0 <= i && i < j {
+		text = text[i : j+1] // the fence is not always on lines of its own
+	}
+	if err := json.Unmarshal([]byte(text), &p); err != nil {
 		return p, err
 	}
 	p.Details, p.Cannot = strings.TrimSpace(strings.ReplaceAll(p.Details, `""`, "")), strings.TrimSpace(p.Cannot)
