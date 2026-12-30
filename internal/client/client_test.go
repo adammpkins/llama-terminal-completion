@@ -1209,3 +1209,36 @@ func TestChatCompletionWithResponseFormatInBody(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestMissingModelNamesTheModelsThereAre(t *testing.T) {
+	models := `{"data":[{"id":"gemma4:12b"},{"id":"qwen3.5:9b"}]}`
+	message := "model 'llama3.2' not found"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			_, _ = w.Write([]byte(models))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"message":"` + message + `"}}`))
+	}))
+	defer srv.Close()
+	ask := func() string {
+		c := NewClient(srv.URL, "", "llama3.2")
+		_, err := c.ChatCompletion([]ChatMessage{{Role: "user", Content: "hi"}}, 10, 0)
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		return err.Error()
+	}
+	if got := ask(); !strings.Contains(got, "This server has gemma4:12b, qwen3.5:9b. Choose one with -m <name>") {
+		t.Errorf("error = %q", got)
+	}
+	models = `{"data":[]}`
+	if got := ask(); !strings.Contains(got, "not found. Choose another with -m <name>") {
+		t.Errorf("error without a list = %q", got)
+	}
+	message = "page not found"
+	if got := ask(); got != "API error (404): page not found" {
+		t.Errorf("another 404 = %q", got)
+	}
+}

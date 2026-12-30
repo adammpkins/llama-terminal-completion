@@ -25,6 +25,7 @@ The full-screen chats have a new look, in the colours of the brand.
 - Changes under review are shown as green and red bands across the window.
 - `lt chat` shows the answer while it arrives, and the message box grows with what you type (Ctrl+J starts a new line).
 - Motion is small and stops by itself: a light on the edge of the pane while the agent works, an even flow of streamed text, a first light on the welcome screen. An idle chat uses no timer. `ui.motion: off` turns it off, and so does a system that asks for reduced motion.
+- When the server does not have the model, the error names the models it has and says how to choose one. Before, it only said "not found".
 - A picture named with `@` is no longer pasted into the message as bytes.
 - The terminal UI moved to Bubble Tea, Lip Gloss, Bubbles and Glamour 2.
 

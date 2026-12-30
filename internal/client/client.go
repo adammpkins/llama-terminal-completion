@@ -528,10 +528,37 @@ func (c *Client) handleError(resp *http.Response) error {
 func (c *Client) handleResponseError(resp *http.Response, body []byte) error {
 	var errResp ErrorResponse
 	if err := json.Unmarshal(body, &errResp); err == nil && errResp.Error.Message != "" {
-		return fmt.Errorf("API error (%d): %s", resp.StatusCode, errResp.Error.Message)
+		return fmt.Errorf("API error (%d): %s%s", resp.StatusCode, errResp.Error.Message, c.missingModelHint(resp, errResp.Error.Message))
 	}
 
 	return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+}
+
+// missingModelHint says how to go on when the server does not have the model:
+// which ones it has, and how to choose one. It is empty for any other error.
+func (c *Client) missingModelHint(resp *http.Response, message string) string {
+	msg := strings.ToLower(message)
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(msg, "model") ||
+		!strings.Contains(msg, "not found") && !strings.Contains(msg, "not exist") ||
+		resp.Request != nil && !strings.HasSuffix(resp.Request.URL.Path, "/chat/completions") {
+		return ""
+	}
+	const shown = 6
+	var names []string
+	if list, err := c.ListModels(); err == nil {
+		for _, m := range list.Data {
+			names = append(names, m.ID)
+		}
+	}
+	if len(names) == 0 {
+		return ". Choose another with -m <name>, or run `lt setup`"
+	}
+	more := ""
+	if len(names) > shown {
+		more = fmt.Sprintf(" and %d more", len(names)-shown)
+		names = names[:shown]
+	}
+	return ". This server has " + strings.Join(names, ", ") + more + ". Choose one with -m <name>, or run `lt setup`"
 }
 
 // processStream reads and processes Server-Sent Events (SSE) stream
