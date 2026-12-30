@@ -130,11 +130,11 @@ func TestConjureNew(t *testing.T) {
 	if err := os.WriteFile("in.txt", []byte("some text\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := conjureOutput(t, func() error { return conjureRun("shout", []string{"in.txt"}) })
+	out, _, err := conjureOutput(t, func() error { return conjureRun("shout", []string{"in.txt"}, false) })
 	if err != nil || out != "SOME TEXT\n" || w.exit != -1 {
 		t.Errorf("%q %v exit %d", out, err, w.exit)
 	}
-	out, text, err = conjureOutput(t, func() error { return conjureRun("shout", []string{"gone.txt"}) })
+	out, text, err = conjureOutput(t, func() error { return conjureRun("shout", []string{"gone.txt"}, false) })
 	if err != nil || out != "" || w.exit != 1 || !strings.Contains(text, "there is no file gone.txt\nusage: shout [file]") {
 		t.Errorf("%q %q %v exit %d", out, text, err, w.exit)
 	}

@@ -31,6 +31,8 @@ type Plan struct {
 	// Existing are programs that may already do this. A model makes names up:
 	// check them before showing any.
 	Existing []string `json:"existing"`
+	// Writes says that the wish needs a command that changes files.
+	Writes bool `json:"writes"`
 	// Uses are inputs to try the command with. They have no results yet.
 	Uses []Example `json:"uses"`
 }
@@ -55,14 +57,15 @@ func (b Builder) Plan(ctx context.Context, name, wish string) (Plan, error) {
 	prompt := fmt.Sprintf(`A user wants a small terminal command named %q. In their words:
 %s
 
-It gets arguments, text from standard input, and may read files that are named in its arguments. It answers with text.
+It gets arguments, text from standard input, and may read files that are named in its arguments. It answers with text. Only if they ask for it, it may also change files that are named in its arguments, or make new files next to them or in a folder named in its arguments.
 
 Answer with one JSON code block, an object with:
 - "usage": the command line, such as "%s <column>". Take it from their words if it is there. Else use as few arguments as possible, and standard input for text.
 - "details": your decisions on what their words leave open, in at most four short plain sentences: the output format, the order, equal values, empty input. Do not repeat or change what they said, and add no options. Leave it empty when nothing is open.
+- "writes": true only when their words ask to change files or to make files ("in place", "save as", "one file per ..."). Else false: the command prints its result.
 - "existing": at most three well-known programs made for exactly this job, by the name one types, such as "jq". Usually empty. No programming languages or general text tools.
-- "uses": %d short, realistic uses that succeed: the ordinary one first, then ones a careless version would get wrong. Each is an object with "args" (array of strings), "stdin" (string) and "files" (object: name to text, for every file in args). No results, and no wrong uses.
-- "cannot": "". Only when the main job itself is impossible without the network, starting programs or changing files, say so in one sentence. Limits and special cases are no reason.`, name, wish, name, maxUses)
+- "uses": %d short, realistic uses that succeed: the ordinary one first, then ones a careless version would get wrong. Each is an object with "args" (array of strings), "stdin" (string) and "files" (object: name to text, for every file in args that must exist; not for a folder or for a file that the command makes). No results, and no wrong uses.
+- "cannot": "". Only when the main job itself is impossible without the network, starting programs, or deleting or renaming files, say so in one sentence. Limits and special cases are no reason.`, name, wish, name, maxUses)
 	messages := []client.ChatMessage{{Role: "user", Content: prompt}}
 	var last error
 	for range 2 {
@@ -109,6 +112,8 @@ type Result struct {
 	// Other is what a second version of the command gave, if it gave something
 	// else. It marks the results that are worth a close look.
 	Other *string
+	// OtherChanges are the files of that other result.
+	OtherChanges map[string]string
 }
 
 // ErrNoFit means that no version of the code passed the examples.
@@ -140,8 +145,8 @@ func (b Builder) Draft(ctx context.Context, r Recipe, uses []Example) (code stri
 	}
 	var close, rest []Result
 	for i, res := range v.results {
-		if w.err == nil && w.results[i].Err == nil && (res.Err != nil || !Same(res.Gives, w.results[i].Gives)) {
-			res.Other = &w.results[i].Gives
+		if w.err == nil && w.results[i].Err == nil && (res.Err != nil || !res.agrees(w.results[i].Example)) {
+			res.Other, res.OtherChanges = &w.results[i].Gives, w.results[i].Changes
 		}
 		if i == 0 || res.Other != nil || res.Err != nil {
 			close = append(close, res)
@@ -169,13 +174,17 @@ func failures(results []Result) (n int) {
 func (b Builder) Build(ctx context.Context, r Recipe, uses []Example, old, change string) (code string, results []Result, err error) {
 	var examples strings.Builder
 	for _, e := range r.Examples {
-		examples.WriteString(e.describe() + " gives " + quote(e.Gives) + "\n")
+		examples.WriteString(e.describe() + " gives " + e.outcome(r.Writes, whole) + "\n")
 	}
 	if len(r.Examples) > 0 {
 		examples.WriteString("\n")
 	}
-	prompt := fmt.Sprintf("Write the command `%s` in plain JavaScript (no imports, no Node APIs): one function `main(args, stdin)` that returns the output text. "+
-		"args is an array of strings, stdin a string. `read(name)` returns the text of a file named in args. For a wrong use, throw an Error with a short message.\n%s\n%s\n", r.Usage, tools, r.About)
+	task, ready := "that returns the output text", tools
+	if r.Writes {
+		task, ready = "that changes files with write() and returns the output text, usually \"\"", tools+writeTools
+	}
+	prompt := fmt.Sprintf("Write the command `%s` in plain JavaScript (no imports, no Node APIs): one function `main(args, stdin)` %s. "+
+		"args is an array of strings, stdin a string. `read(name)` returns the text of a file named in args. For a wrong use, throw an Error with a short message.\n%s\n%s\n", r.Usage, task, ready, r.About)
 	if examples.Len() > 0 {
 		prompt += "Examples:\n" + examples.String()
 	}
@@ -183,19 +192,18 @@ func (b Builder) Build(ctx context.Context, r Recipe, uses []Example, old, chang
 
 	check := func(code string) (wrong []string, unsure []string, results []Result) {
 		for _, e := range r.Examples {
-			if got, err := Try(ctx, code, e); err != nil {
-				wrong = append(wrong, e.describe()+" fails with "+quote(err.Error())+", but should give "+quote(e.Gives))
-			} else if !Same(got, e.Gives) {
-				wrong = append(wrong, e.describe()+" gives "+quote(short(got))+", not "+quote(e.Gives))
+			if got, err := r.Try(ctx, code, e); err != nil {
+				wrong = append(wrong, e.describe()+" fails with "+quote(err.Error())+", but should give "+e.outcome(r.Writes, whole))
+			} else if !got.SameResult(e) {
+				wrong = append(wrong, e.describe()+" gives "+got.outcome(r.Writes, short)+", not "+e.outcome(r.Writes, whole))
 			}
 		}
 		for _, e := range uses {
-			got, err := Try(ctx, code, e)
+			got, err := r.Try(ctx, code, e)
 			if err != nil {
 				unsure = append(unsure, e.describe()+" fails with "+quote(err.Error()))
 			}
-			e.Gives = got
-			results = append(results, Result{Example: e, Err: err})
+			results = append(results, Result{Example: got, Err: err})
 		}
 		return wrong, unsure, results
 	}
@@ -289,6 +297,8 @@ func quote(v any) string {
 	}
 	return strings.TrimSpace(b.String())
 }
+
+func whole(s string) string { return s }
 
 func short(s string) string {
 	if r := []rune(s); len(r) > 500 {
