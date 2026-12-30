@@ -108,6 +108,9 @@ func (g Registry) get(ctx context.Context, raw string, limit int, missing error)
 	// A redirect may only stay on the same host and may not leave https
 	// (http on the same loopback host, for tests). Anything else is refused.
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("the registry redirects too often")
+		}
 		if req.URL.Host != host {
 			return fmt.Errorf("the registry redirects to another host, %s", req.URL.Host)
 		}
@@ -178,7 +181,7 @@ func Search(entries []Entry, query string) []Entry {
 	}
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		if has(e.Name) || has(e.Usage) || has(e.About) {
+		if has(e.Name + "\n" + e.Usage + "\n" + e.About) {
 			out = append(out, e)
 		}
 	}

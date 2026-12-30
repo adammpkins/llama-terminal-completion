@@ -176,3 +176,22 @@ func TestRegistryIndex(t *testing.T) {
 		t.Errorf("%q", entries[0].Usage)
 	}
 }
+
+func TestSearchFindsWordsSpreadOverNameAndAbout(t *testing.T) {
+	got := Search([]Entry{{Name: "slug", About: "Turns a title into a web address"}}, "slug address")
+	if len(got) != 1 {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestRegistryStopsAnEndlessRedirect(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		http.Redirect(w, r, r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+	if _, err := (Registry{URL: srv.URL}).Index(t.Context()); err == nil || hits > 10 {
+		t.Fatalf("err %v after %d requests", err, hits)
+	}
+}
