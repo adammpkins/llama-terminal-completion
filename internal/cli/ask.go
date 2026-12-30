@@ -1,11 +1,12 @@
 package cli
 
 import (
-	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
@@ -51,7 +52,6 @@ func askModel(typed, piped string) error {
 	if question == "" {
 		return fmt.Errorf("no question provided")
 	}
-	var err error
 
 	// Augment with retrieved context if --rag was given.
 	var ragSources []string
@@ -116,28 +116,9 @@ func askModel(typed, piped string) error {
 		}
 	}
 
-	var response strings.Builder
-
-	// Stream or non-stream response
-	if cfg.Stream {
-		fmt.Println() // Start on new line
-		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
-			response.WriteString(content)
-		})
-		fmt.Println() // End with newline
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			content := resp.Choices[0].Message.Content
-			fmt.Println()
-			fmt.Println(content)
-			response.WriteString(content)
-		}
-	}
+	fmt.Println() // Start on new line
+	response, err := getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(answerText(s)) })
+	fmt.Println() // End with newline
 
 	// Cite the RAG sources that were retrieved for this answer.
 	if len(ragSources) > 0 {
@@ -146,17 +127,17 @@ func askModel(typed, piped string) error {
 	}
 
 	// Persist the exchange to the session.
-	if sessionName != "" && response.Len() > 0 {
-		messages = append(messages, client.ChatMessage{Role: "assistant", Content: response.String()})
+	if sessionName != "" && response != "" {
+		messages = append(messages, client.ChatMessage{Role: "assistant", Content: response})
 		if serr := saveSession(sessionName, cfg.Model, messages); serr != nil {
 			printWarning("Could not save session: %v", serr)
 		}
 	}
 
 	// Handle --copy flag
-	if copyOutput && response.Len() > 0 {
+	if copyOutput && response != "" {
 		fmt.Println()
-		if err := copyToClipboard(response.String()); err != nil {
+		if err := copyToClipboard(response); err != nil {
 			printWarning("Could not copy to clipboard: %v", err)
 		} else {
 			printSuccess("✓ Copied to clipboard")
@@ -176,6 +157,9 @@ var stdinStatFunc = func() bool {
 	return !isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
+// pipeNoteAfter is how long piped text may take before lt says that it waits.
+const pipeNoteAfter = 3 * time.Second
+
 // readInput returns the first argument, which the user typed, and what is
 // piped in. They are kept apart because only typed text may name files to read
 // with "@": a log or a diff is anybody's text.
@@ -187,6 +171,14 @@ func readInput(args []string, stdin io.Reader) (typed, piped string, err error) 
 		stdin = os.Stdin
 	}
 	if stdin != nil {
+		if typed != "" {
+			// A program that starts lt can leave its end of the pipe open. Then
+			// this waits forever, and nobody would know for what.
+			note := time.AfterFunc(pipeNoteAfter, func() {
+				_, _ = fmt.Fprintln(os.Stderr, "Note: waiting for the end of the piped text. Without any, run lt with an empty input (< /dev/null, or in PowerShell: $null | lt ...).")
+			})
+			defer note.Stop()
+		}
 		piped, err = readFromStdin(stdin)
 	}
 	return typed, piped, err
@@ -219,15 +211,4 @@ func getQuestion(args []string) (string, error) {
 }
 
 // readFromStdin reads all content from a reader
-func readFromStdin(r io.Reader) (string, error) {
-	reader := bufio.NewReader(r)
-	var builder strings.Builder
-	for {
-		line, err := reader.ReadString('\n')
-		builder.WriteString(line)
-		if err != nil {
-			break
-		}
-	}
-	return strings.TrimSpace(builder.String()), nil
-}
+func readFromStdin(r io.Reader) (string, error) { return readFromReader(r) }

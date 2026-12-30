@@ -12,6 +12,10 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 )
 
+// summaryTokens limits the answer to the summary request. Models that think
+// first need much more than the 400 words they are asked for.
+const summaryTokens = 4096
+
 // summaryPrefix marks the message that carries a compactHistory summary, so a
 // later compaction never mistakes it for the user's newest real request.
 const summaryPrefix = "[Summary of earlier conversation]\n"
@@ -199,8 +203,8 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 	maxTok := a.MaxTokens
 	if a.ContextWindow > 0 {
 		maxTok = a.ContextWindow * 20 / 100
-		if maxTok > 1024 {
-			maxTok = 1024
+		if maxTok > summaryTokens {
+			maxTok = summaryTokens
 		}
 	}
 
@@ -364,7 +368,7 @@ func (a *Agent) calibrate(usage client.Usage, messages []client.ChatMessage, def
 
 // statedWindow finds the window in errors such as "This model's maximum
 // context length is 32768 tokens" (OpenAI, vLLM).
-var statedWindow = regexp.MustCompile(`(?i)maximum context length (?:is|of) (\d+)`)
+var statedWindow = regexp.MustCompile(`(?i)maximum context length\D{1,6}(\d+)`)
 
 // contextOverflow reports whether the server refused the request because the
 // prompt does not fit, and remembers the window when the message names it.
@@ -376,7 +380,7 @@ func (a *Agent) contextOverflow(err error) bool {
 		}
 		return true
 	}
-	for _, sign := range []string{"context_length_exceeded", "context length exceeded", "exceeds the available context size", "exceed_context_size"} {
+	for _, sign := range []string{"context_length_exceeded", "maximum context length", "context length exceeded", "exceeds the available context size", "exceed_context_size"} {
 		if strings.Contains(msg, sign) {
 			return true
 		}

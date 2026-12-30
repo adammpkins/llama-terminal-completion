@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // Shared helpers for the grep and glob search tools.
@@ -201,10 +203,14 @@ func (t *grepTool) scanFile(re *regexp.Regexp, include, rel, abs string, matches
 		}
 	}
 	data, err := os.ReadFile(abs)
-	if err != nil || looksBinary(data) {
+	if err != nil {
 		return nil
 	}
-	for i, line := range strings.Split(string(data), "\n") {
+	text := textenc.Text(data)
+	if looksBinary([]byte(text)) {
+		return nil
+	}
+	for i, line := range strings.Split(text, "\n") {
 		if !re.MatchString(line) {
 			continue
 		}

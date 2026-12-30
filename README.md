@@ -173,6 +173,7 @@ Every setting, with its default, is in [config.example.yaml](config.example.yaml
 | `lt git-hook install\|list\|remove` | Run lt from a repository's git hooks |
 | `lt memory` | Notes lt keeps about a project |
 | `lt pack make\|install` | Take lt and a model to a computer without a network |
+| `lt conjure <name>` | Make a small command that does not exist yet (experimental) |
 | `lt listen` | Speak instead of typing, transcribed on this computer (experimental) |
 | `lt acp` | Serve the agent to an editor that speaks the Agent Client Protocol (experimental) |
 | `lt plan list\|show <name\|last>` | Saved plans from `lt agent --plan` |
@@ -201,7 +202,7 @@ Global:
   -m, --model   Model to use
   -r, --role    Use a named role (see Roles for where it applies)
   --no-stream   Disable streaming output
-  --max-tokens  Maximum tokens to generate
+  --max-tokens  Limit for one answer, thinking included (default 8192)
   --temperature Temperature for generation
                 (cmd and quick ignore both; complete ignores this one)
 
@@ -284,7 +285,8 @@ lt listen: --seconds (default 15) --file --language --model-file --device --ask 
 | `/model`, Ctrl+O | Switch model |
 | `/llama` | Show the llama |
 | `/help` | List the commands and keys |
-| `exit`, `quit`, `q`, Esc, Ctrl+C | Leave |
+| Esc, Ctrl+C | Stop the answer that is being written; otherwise leave |
+| `exit`, `quit`, `q` | Leave |
 
 **Look.** The chats follow your terminal: a dark or a light theme, and as many colours as it has, down to 16 or none (`NO_COLOR`). On terminals that show pictures (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal) the llama mark greets you; elsewhere it is the llama in text. Little moves, and nothing when the chat is idle. The `ui` section of the config changes this:
 
@@ -438,6 +440,62 @@ lt bg merge <id>
 
 `--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder. `lt bg log <id>` shows what a job did, `lt bg stop <id>` stops it, `lt bg drop <id>` throws its changes away, and `lt bg start --wait` stays until the job is done. If a job changed the tests that its own `--check` runs, `lt bg` says so: read those first, because a check can also be passed by weakening the tests.
 
+### Commands that do not exist yet
+
+`lt conjure` (experimental) makes the small command you wish you had:
+
+```bash
+lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
+echo "Hello World" | lt conjure run slug
+```
+
+Your model writes the command twice, `lt` tries both versions on several inputs, and shows you what comes out. Where the two disagree you are asked to look closely. Answer `y` to keep the command, type a number to correct one result, or `t` to say what is wrong. The results you approve stay with the command as its examples: `lt conjure fix slug "keep dots"` shows you every one of them that a change affects.
+
+From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot start programs or reach the network.
+
+A command can also write files, if that is what you ask for:
+
+```bash
+lt conjure splitcsv "split a CSV into one file per value of a column, next to it"
+lt conjure run splitcsv orders.csv city
+lt conjure undo                              # take the last change back
+lt conjure undo --list                       # what can be taken back
+```
+
+`lt` says so before it builds such a command, and tries it only on samples in memory. If it says that the command will only print, and you want the file itself changed, stop and ask again with "in place". When you run it, it works on a copy in memory too. Then `lt` shows every change and asks `Write this? [y/N]`. It writes all of the files or none of them, and only if they are still as they were when you were asked. A script has nobody to ask, so there the command changes nothing and fails, unless you approve in advance: `lt conjure run --yes splitcsv orders.csv city`. With `--yes` a name that leads through a linked folder is refused; without it, `lt` shows you the real place.
+
+- It may change files that you name, and make new files next to them or in a folder that you name. A file that is there and that you did not name is never replaced. Nothing is deleted or renamed, and no folder is made.
+- It makes no hidden files, and no scripts or shortcuts for Windows, unless you name them yourself. It writes nothing in `.git` or in `lt`'s own folder, and never to a file that is itself a link.
+- Files must be UTF-8 text. Line endings, a byte order mark and the permissions stay, and a file that ended with a line break still does. So a command cannot change Windows line endings to Unix ones.
+- `undo` keeps the old text of the last 20 changes (at most 256 MB) in your config folder, readable only by you. It refuses when a file was changed again since.
+
+You do not need a new command for what a good program already does. So `lt` first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you. Where the system cannot say which package has a command (apt without `command-not-found`, or an older Homebrew), `lt` says that only the name of a package matches.
+
+To type just `slug`, and to be asked "Make it with `lt`?" when a command does not exist, add one line to your shell's start file:
+
+```bash
+eval "$(lt conjure hook bash)"                               # ~/.bashrc
+eval "$(lt conjure hook zsh)"                                # ~/.zshrc
+lt conjure hook fish | source                                # config.fish
+lt conjure hook powershell | Out-String | Invoke-Expression  # PowerShell $PROFILE
+```
+
+The question is asked only where you can see it and answer it: not in a script, in `$(...)`, in a pipeline or with errors thrown away. A few things differ between shells:
+
+- bash, zsh and fish still call the "command not found" handler you had before, such as Ubuntu's package hint, for what `lt` has nothing to say about. PowerShell's is replaced.
+- In fish each conjured command becomes a function. The first run right after making one still ends with status 127.
+- In PowerShell a `--` among the arguments is dropped, as it is for PowerShell's own commands, and a script file finds the conjured commands only if it runs in a session that has the hook.
+
+cmd.exe, shell scripts, editors, make and other programs do not use a hook. `lt conjure link` puts a launcher for each conjured command in one folder and prints where it is. Add that folder to your PATH. Commands you make later get a launcher by themselves; run `lt conjure link` again after you install a newer `lt`. On Windows a launcher is `lt` itself under the command's name (a hard link, or a copy on another disk), not a `.cmd` file, so that cmd.exe cannot read your arguments as more commands.
+
+`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`. It tells you first if the command writes files.
+
+There is also a public shelf of recipes, one file per command in the [lt-commands](https://github.com/adammpkins/lt-commands) repository. `lt conjure search csv` looks through it; `lt conjure add csvsum` fetches a recipe by its name, shows it, and asks before anything is built. When you make a command whose name is already on the shelf, `lt` offers that recipe instead of starting from scratch; if the shelf cannot be reached, nothing changes. To put a recipe there, `lt conjure share slug` prints it with a warning to read the examples first — they can hold private data — and a link where to paste it. It sends nothing. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
+
+Check the results with care: a command can be right on every example and still wrong on something nobody tried.
+
+Small models do worse at this. When yours seems to struggle (a use fails, or the two versions differ on four or more inputs, or it cannot make your corrections fit) `lt` says so and tells you how to try another one, with `lt -m <model> conjure ...`. It cannot tell you that one result is wrong: a model can be sure and mistaken.
+
 ### Without a network
 
 `lt` itself needs no network with a local model. To set up a computer that has none, fill a USB stick on one that does:
@@ -500,7 +558,7 @@ lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll. While the agent works, Esc or Ctrl+C stops it and what it did so far stays in the chat; Ctrl+C at the prompt quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
 
 The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 
@@ -550,7 +608,7 @@ Reference files and URLs directly in a prompt; they're fetched and inlined:
 lt ask "summarize @README.md and compare to @https://example.com/spec"
 ```
 
-This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Each is cut at 32 KB, all together at 128 KB. Use `\@` to write a literal `@`.
+This works in `ask`, `chat` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Put a path with spaces in quotes: `@"my notes.txt"`. Each is cut at 32 KB, all together at 128 KB; `lt` tells you when something was cut or could not be read. Use `\@` to write a literal `@`.
 
 Only what you type is searched for references. Piped text and spoken text are sent as they are, so an `@word` in a log cannot pull in a local file.
 

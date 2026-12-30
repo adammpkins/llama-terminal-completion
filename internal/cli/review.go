@@ -22,7 +22,7 @@ import (
 func renderHunk(th *theme, h hunks.Hunk, n, total, width int) string {
 	var b strings.Builder
 	b.WriteString(th.strong.Render(fmt.Sprintf("Change %d of %d", n, total)) + "  " + th.hunkHead.Render(h.Header()))
-	var added, removed []string
+	var after, before []string
 	row := func(style lipgloss.Style, sign, text string) {
 		parts := []string{text}
 		if width > 4 {
@@ -45,16 +45,17 @@ func renderHunk(th *theme, h hunks.Hunk, n, total, width int) string {
 		text := shellrun.Visible(strings.ReplaceAll(strings.TrimSuffix(l.Text, "\r"), "\t", "    "))
 		switch l.Op {
 		case '+':
-			added = append(added, l.Text)
+			after = append(after, l.Text)
 			row(th.added, "+", text)
 		case '-':
-			removed = append(removed, l.Text)
+			before = append(before, l.Text)
 			row(th.removed, "-", text)
 		default:
+			after, before = append(after, l.Text), append(before, l.Text)
 			row(lipgloss.NewStyle(), " ", text)
 		}
 	}
-	if strings.Join(added, "\n") == strings.Join(removed, "\n") {
+	if strings.Join(after, "\n") == strings.Join(before, "\n") { // not so for a line that moved
 		b.WriteString("\n" + th.mutedS.Render("(only the line endings change)"))
 	}
 	return b.String()

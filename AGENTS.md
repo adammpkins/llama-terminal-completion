@@ -36,10 +36,15 @@ go test ./... -cover # Coverage report
 - **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
+- **`internal/textenc/`** - Text that is not UTF-8 (UTF-16, Windows code pages, console output). Read files for a model with `textenc.Text`; `Decode`/`Encode` keep the encoding of a file that is written back.
 - **`internal/bench/`** - Reliability scenarios and small real tasks (`lt bench run --rounds N`, only with `-tags bench`). Measure before and after a change that is meant to help small models.
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
+- **`internal/conjure/`** - Small commands written by a model (`lt conjure`): JavaScript in `goja`, with no access to files, programs or the network except the files named in the arguments. `prelude.js` holds the ready functions the prompt offers. A saved command is `recipe.yaml` (what it does, approved examples) plus `code.js`, in `commands/` in the user's config folder. A recipe never carries code. Shared recipes come from a public Git repository read over HTTPS (`registry.go`): https only (http on loopback for tests), the index at most 4 MB, a recipe at most 256 KiB, and a fetched recipe must parse and be named the one asked for. The CLI seam `conjureRegistry` is off in the tests, so they never reach the network.
+  - Commands that write (`writes: true` in the recipe, approved files under `changes`): `write.go` collects writes in memory and holds the rules for names, for samples and the disk alike; `disk.go` finds the real files, checks again and writes all or none; `undo.go` keeps the old texts in `conjure-undo/`. The code never gets a handle to the disk; only `conjure.Apply` writes, after a yes. `internal/checkpoint` does not fit here: it saves and restores whole folders.
+  - `Builder.Unsure` fires when a use fails in either version or the versions differ on `maxShown` or more uses: a sign of a model too weak for the job, not of a wrong result. No signal measured so far picks out which results are wrong, and showing more of them did not help, so change neither without measuring.
+  - The shell hooks are in `cli/conjure_hook.go`, the launchers and what the hooks hand to lt in `cli/conjure_link.go`. The environment variables between them: `LT_CONJURE_ARGS` (PowerShell's arguments), `LT_CONJURE_NOASK` (fish), `LT_CONJURE_EARLIER` (there is an older handler; exit 125 hands over to it). Try a change to a hook in the real shell: fish gives its handler no pipes, and PowerShell changes arguments.
 - **`internal/fetch/`** - URL fetch + HTML→text, shared by `web_fetch` and `@url` expansion.
 
 ## Key Patterns
@@ -169,7 +174,8 @@ Change `buildRequest()` in `client.go`: it decides which token parameter and whe
 2. **TTY Detection**: `runChat()` checks for TTY before launching TUI.
 3. **Model List**: `/models` endpoint not available on all providers.
 4. **Temperature**: Some models (o1, gpt-5) don't accept temperature.
-5. **Token Params**: Newer models reject `max_tokens`, need `max_completion_tokens`.
+5. **Cut answers**: one-shot commands and the plain chat go through `getAnswer` (`get_answer.go`). Its error can come with a text worth keeping. Commands go through `commandFrom`, which refuses half a command. A failed agent turn is closed with `agent.KeepUnfinished`.
+6. **Token Params**: Newer models reject `max_tokens`, need `max_completion_tokens`.
 6. **TUI tests and motion**: `TestMain` of the cli package answers "reduced motion" for the system, so screens are still. A test that wants motion sets `m.ui.motion` itself.
 7. **Code blocks in 16 colours**: the highlighter only reads `#rrggbb`; `theme.markdown` brings its output down to the terminal's colours afterwards.
 

@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
@@ -49,11 +51,16 @@ func (t *runCommandTool) Execute(ctx context.Context, args json.RawMessage) (str
 	defer stop()
 	out, err := shellrun.RunCaptureIn(deadline, t.ws.Root, a.Command, t.ws.Shell)
 	out = t.ws.truncateMiddle(out)
+	if note := shellrun.SlashNote(a.Command, t.ws.Shell); note != "" {
+		out = strings.TrimRight(out, "\n") + "\n" + note
+	}
 	if err != nil {
-		// Only our own deadline produces the timeout message; a caller context
-		// that ended keeps its original error.
+		// Only our own deadline produces the timeout message.
 		if deadline.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			err = fmt.Errorf("the command was stopped after %s; pass a larger timeout_s if it needs longer, and do not start servers or other programs that never end", t.ws.commandTimeout(a.TimeoutS).Round(time.Second))
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			err = errors.New("the user stopped the command before it was finished")
 		}
 		// Return the output alongside the error message so the model can react.
 		if out != "" {

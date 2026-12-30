@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -199,41 +201,32 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 			continue
 		}
 
-		// Add user message to history
+		// Add user message to history, with the files it names
+		sent, err := expandReferences(input)
+		if err != nil {
+			return err
+		}
 		messages = append(messages, client.ChatMessage{
 			Role:    "user",
-			Content: input,
+			Content: sent,
 		})
 
 		// Get response
 		_, _ = fmt.Fprintln(output)
 		_, _ = fmt.Fprint(output, "Assistant: ")
 
-		var responseBuilder strings.Builder
-
-		if cfg.Stream {
-			err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-				_, _ = fmt.Fprint(output, content)
-				responseBuilder.WriteString(content)
-			})
-		} else {
-			resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-			if err == nil && len(resp.Choices) > 0 {
-				content := resp.Choices[0].Message.Content
-				_, _ = fmt.Fprint(output, content)
-				responseBuilder.WriteString(content)
-			}
-		}
-
+		answer, err := getAnswer(context.Background(), apiClient, messages, func(s string) { _, _ = fmt.Fprint(output, shellrun.Display(s)) })
 		if err != nil {
-			_, _ = fmt.Fprintf(output, "Error: %v\n", err)
+			_, _ = fmt.Fprintf(output, "\nError: %v\n", err)
+		}
+		if err != nil && answer == "" {
 			// Remove failed user message
 			messages = messages[:len(messages)-1]
 		} else {
 			// Add assistant response to history
 			messages = append(messages, client.ChatMessage{
 				Role:    "assistant",
-				Content: responseBuilder.String(),
+				Content: answer,
 			})
 		}
 
@@ -252,6 +245,7 @@ func printChatHelpTo(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  /clear  - Clear conversation history")
 	_, _ = fmt.Fprintln(w, "  /save   - Save conversation to history")
 	_, _ = fmt.Fprintln(w, "  /help   - Show this help")
+	_, _ = fmt.Fprintln(w, "  @file   - Attach a file or a web page")
 	_, _ = fmt.Fprintln(w, "  exit    - End the chat session")
 	_, _ = fmt.Fprintln(w)
 }

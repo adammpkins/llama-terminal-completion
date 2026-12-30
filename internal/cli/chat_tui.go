@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"image"
 	"net/url"
@@ -64,6 +66,7 @@ type chatModel struct {
 	conversationList     list.Model
 	messages             []chatMessage
 	apiMessages          []client.ChatMessage
+	typed                string // the last question, without the files it names
 	apiClient            *client.Client
 	loading              bool
 	loadingModels        bool
@@ -85,7 +88,8 @@ type chatModel struct {
 	shown     int
 	events    chan tea.Msg
 	turnStart time.Time
-	showLlama bool // /llama: the welcome screen once more
+	stop      context.CancelFunc // ends the answer that is arriving
+	showLlama bool               // /llama: the welcome screen once more
 
 	// drawn keeps the drawn form of messages; it is shared by the copies
 	// Bubble Tea makes of the model.
@@ -120,7 +124,6 @@ type conversationsMsg struct {
 func newChatModel(sessionMsgs []client.ChatMessage) chatModel {
 	ui := newTUIShared()
 	ta := newChatTextarea("Ask me anything…", ui.theme())
-	ta.CharLimit = 4000
 
 	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(20))
 	vp.KeyMap = scrollKeys
@@ -202,7 +205,9 @@ func (m *chatModel) save() {
 	if len(m.apiMessages) > 1 {
 		m.currentConversation.Messages = m.apiMessages
 		m.currentConversation.Model = m.model
-		_ = saveConversation(m.currentConversation)
+		if err := saveConversation(m.currentConversation); err != nil && m.err == nil {
+			m.err = fmt.Errorf("this chat is not saved: %w", err)
+		}
 	}
 }
 
@@ -217,8 +222,10 @@ func (m *chatModel) submit(input string) (tea.Cmd, bool) {
 	case "exit", "quit", "q":
 		return nil, true
 	case "/clear":
+		m.save() // the old one stays saved
+		m.currentConversation = newConversation(m.model)
+		m.apiMessages = m.currentConversation.Messages
 		m.messages = []chatMessage{}
-		m.apiMessages = m.apiMessages[:1]
 		m.updateViewport()
 		m.textarea.Reset()
 		return nil, false
@@ -254,8 +261,16 @@ func (m *chatModel) submit(input string) (tea.Cmd, bool) {
 		return m.fetchModels(), false
 	}
 
+	m.typed = input
+	sent, notices := expandNoted(input)
+	if n := len(sent) - len(input); n > 0 {
+		notices = append([]string{fmt.Sprintf("with %s characters of referenced content", formatThousands(int64(n)))}, notices...)
+	}
 	m.messages = append(m.messages, chatMessage{Role: "user", Content: input})
-	m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: input})
+	if len(notices) > 0 {
+		m.messages = append(m.messages, chatMessage{Role: "system", Content: strings.Join(notices, "\n")})
+	}
+	m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: sent})
 	m.stream, m.shown = "", 0
 	m.messages = append(m.messages, chatMessage{Role: "assistant", Content: ""})
 	m.textarea.Reset()
@@ -372,6 +387,12 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Handle chat view
 		switch msg.String() {
 		case "ctrl+c", "esc":
+			if m.loading && m.stop != nil {
+				// The first press ends the answer, the next one the chat.
+				m.stop()
+				m.stop = nil
+				return m, nil
+			}
 			// Auto-save before quitting
 			m.save()
 			return m, tea.Quit
@@ -432,6 +453,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i, model := range msg.models {
 			items[i] = modelItem{id: model.ID, ownedBy: model.OwnedBy}
 		}
+		m.modelList.ResetFilter() // of the last time
 		m.modelList.SetItems(items)
 
 		// Pre-select current model if it exists
@@ -454,14 +476,23 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case responseMsg:
 		m.loading = false
 		m.stream, m.shown = "", 0
-		if msg.err != nil {
-			m.err = msg.err
-			if len(m.apiMessages) > 1 {
-				m.apiMessages = m.apiMessages[:len(m.apiMessages)-1]
+		m.err, m.stop = msg.err, nil
+		if errors.Is(msg.err, context.Canceled) {
+			m.err = nil // the user stopped it
+		}
+		if msg.err != nil && strings.TrimSpace(msg.content) == "" {
+			// No answer: the question goes back into the input, to send it again.
+			if n := len(m.apiMessages); n > 1 {
+				if m.textarea.Value() == "" {
+					m.textarea.SetValue(m.typed)
+				}
+				m.apiMessages = m.apiMessages[:n-1]
 			}
-			if len(m.messages) > 0 {
-				m.messages = m.messages[:len(m.messages)-1]
+			m.messages = m.messages[:max(len(m.messages)-1, 0)]
+			for n := len(m.messages); n > 0 && m.messages[n-1].Role == "system"; n-- {
+				m.messages = m.messages[:n-1] // what was attached
 			}
+			m.messages = m.messages[:max(len(m.messages)-1, 0)]
 		} else {
 			if len(m.messages) > 0 {
 				m.messages[len(m.messages)-1].Content = msg.content
@@ -492,6 +523,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				model:     conv.Model,
 			}
 		}
+		m.conversationList.ResetFilter() // of the last time
 		m.conversationList.SetItems(items)
 		return m, nil
 
@@ -569,28 +601,12 @@ func (m *chatModel) fetchConversations() tea.Cmd {
 // answer.
 func (m *chatModel) sendMessage() tea.Cmd {
 	apiClient, messages, events := m.apiClient, m.apiMessages, m.events
+	ctx, cancel := context.WithCancel(context.Background())
+	m.stop = cancel
 	ask := func() responseMsg {
-		var fullContent strings.Builder
-
-		if cfg.Stream {
-			err := apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-				fullContent.WriteString(content)
-				events <- chatTokenMsg(content)
-			})
-			if err != nil {
-				return responseMsg{err: err}
-			}
-			return responseMsg{content: fullContent.String()}
-		}
-
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return responseMsg{err: err}
-		}
-		if len(resp.Choices) == 0 {
-			return responseMsg{err: fmt.Errorf("no response from API")}
-		}
-		return responseMsg{content: resp.Choices[0].Message.Content}
+		defer cancel()
+		text, err := getAnswer(ctx, apiClient, messages, func(s string) { events <- chatTokenMsg(s) })
+		return responseMsg{content: text, err: err}
 	}
 	return func() tea.Msg {
 		// The end takes the same way as the pieces, so it cannot overtake them.
@@ -620,6 +636,7 @@ func (m *chatModel) draw(msg chatMessage, width int) string {
 		out = drawAnswer(th, msg.Content, width, false)
 	case "help":
 		out = helpText(th, [][2]string{
+			{"@file", "attach a file or a web page"},
 			{"/model", "choose a model"},
 			{"/history", "browse the saved conversations"},
 			{"/new", "start a new conversation"},
@@ -746,7 +763,7 @@ func (m chatModel) footer() (string, *tea.Cursor) {
 		status += strings.Repeat(" ", max(inner-lipgloss.Width(status)-lipgloss.Width(took), 1)) + took
 		light := func(n int) string { return th.travellingLight(n, at, m.ui.motion) }
 		b.WriteString(th.pane(paneQuiet, "", status, width, light) + "\n")
-		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "quit"}))
+		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Esc", "stop"}))
 		return b.String(), nil
 	}
 	if c := m.textarea.Cursor(); c != nil {

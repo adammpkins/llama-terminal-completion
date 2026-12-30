@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 )
@@ -58,14 +60,15 @@ func generateConversationID() string {
 func generateTitle(messages []client.ChatMessage) string {
 	for _, msg := range messages {
 		if msg.Role == "user" {
-			title := msg.Content
+			// One line without control characters: it is also part of the
+			// file's name, where Windows does not take them.
+			title := strings.Join(strings.FieldsFunc(msg.Content, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}), " ")
 			// Truncate to 50 chars max
 			if r := []rune(title); len(r) > 50 {
 				title = string(r[:47]) + "..."
 			}
-			// Remove newlines
-			title = strings.ReplaceAll(title, "\n", " ")
-			title = strings.TrimSpace(title)
 			if title != "" {
 				return title
 			}
@@ -78,7 +81,12 @@ func generateTitle(messages []client.ChatMessage) string {
 func sanitizeFilename(s string) string {
 	// Replace unsafe characters with underscore
 	unsafe := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
-	result := s
+	result := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) { // Windows refuses them in a name.
+			return '_'
+		}
+		return r
+	}, s)
 	for _, char := range unsafe {
 		result = strings.ReplaceAll(result, char, "_")
 	}
@@ -125,24 +133,55 @@ func loadConversation(id string) (*Conversation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read conversations directory: %w", err)
 	}
-	if name := conversationFile(entries, id); name != "" {
-		return loadConversationFromFile(filepath.Join(dir, name))
+	name, err := conversationFile(entries, id)
+	if err != nil {
+		return nil, err
 	}
-
-	return nil, fmt.Errorf("conversation not found: %s", id)
+	return loadConversationFromFile(filepath.Join(dir, name))
 }
 
 // conversationFile finds the file of an ID, or of the start of one that a user
-// typed, in the entries of the folder. It returns "" when there is none.
-func conversationFile(entries []os.DirEntry, id string) string {
-	for _, prefix := range []string{id + "_", id} { // "X" is not "X-2"
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), ".json") {
-				return entry.Name()
-			}
+// typed, in the entries of the folder. A start that fits several chats is an
+// error that lists them: taking one of them could delete the wrong chat.
+func conversationFile(entries []os.DirEntry, id string) (string, error) {
+	var names, ids []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
 		}
+		fileID := conversationIDOf(entry.Name())
+		if id == "" || !strings.HasPrefix(fileID, id) {
+			continue
+		}
+		if fileID == id { // "X" is not "X-2"
+			return entry.Name(), nil
+		}
+		names = append(names, entry.Name())
+		ids = append(ids, "  "+strings.TrimSuffix(strings.Replace(entry.Name(), fileID+"_", fileID+"  ", 1), ".json"))
 	}
-	return ""
+	switch len(names) {
+	case 0:
+		return "", fmt.Errorf("conversation not found: %s", id)
+	case 1:
+		return names[0], nil
+	}
+	const shown = 10
+	if n := len(ids); n > shown {
+		ids = append(ids[:shown], fmt.Sprintf("  and %d more", n-shown))
+	}
+	return "", fmt.Errorf("%q fits %d conversations, type more of the ID:\n%s", id, len(names), strings.Join(ids, "\n"))
+}
+
+// generatedID is what generateConversationID and saveConversation make.
+var generatedID = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{6}(-\d+)?`)
+
+// conversationIDOf returns the ID in a file name of the form ID_title.json.
+func conversationIDOf(name string) string {
+	if id := generatedID.FindString(name); id != "" {
+		return id
+	}
+	id, _, _ := strings.Cut(strings.TrimSuffix(name, ".json"), "_")
+	return id
 }
 
 // loadConversationFromFile loads a conversation from a specific file path
@@ -199,9 +238,6 @@ func saveConversation(conv *Conversation) error {
 	filename := fmt.Sprintf("%s_%s.json", conv.ID, safeTitle)
 	path := filepath.Join(dir, filename)
 
-	// Delete old file if title changed (filename would be different)
-	_ = deleteConversationFiles(conv.ID, path)
-
 	// Marshal and save
 	data, err := json.MarshalIndent(conv, "", "  ")
 	if err != nil {
@@ -209,7 +245,32 @@ func saveConversation(conv *Conversation) error {
 	}
 
 	// It can hold what the tools read, so it is the user's alone.
-	return conversationsWriteFileFunc(path, data, 0o600)
+	if err := replaceFile(path, data, conversationsWriteFileFunc); err != nil {
+		return err
+	}
+	// Delete the old file if the title changed (the name would be different).
+	_ = deleteConversationFiles(conv.ID, path)
+	return nil
+}
+
+// replaceFile writes a private file under another name first and then moves it
+// into place, so that a full disk or a closed window in the middle leaves the
+// old file whole.
+func replaceFile(path string, data []byte, write func(string, []byte, os.FileMode) error) error {
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	err := write(tmp, data, 0o600)
+	for try := 0; err == nil; try++ {
+		// A virus scanner or another lt may have the file open for a moment.
+		if err = os.Rename(tmp, path); err == nil || try == 5 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		err = nil
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // deleteConversationFiles removes any existing files for this ID except the current one
@@ -239,14 +300,14 @@ func deleteConversation(id string) error {
 		return fmt.Errorf("failed to read conversations directory: %w", err)
 	}
 
-	if name := conversationFile(entries, id); name != "" {
-		if err := conversationsRemoveFunc(filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("failed to delete conversation: %w", err)
-		}
-		return nil
+	name, err := conversationFile(entries, id)
+	if err != nil {
+		return err
 	}
-
-	return fmt.Errorf("conversation not found: %s", id)
+	if err := conversationsRemoveFunc(filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("failed to delete conversation: %w", err)
+	}
+	return nil
 }
 
 // newConversation creates a new conversation with initial system message

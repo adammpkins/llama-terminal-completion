@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 	"github.com/spf13/viper"
 )
 
@@ -33,7 +34,7 @@ type Config struct {
 
 	// Agent. ContextWindow is the number of tokens the server accepts; 0 asks
 	// the server. AgentMaxTokens limits one agent answer; 0 picks a size that
-	// fits the window, because MaxTokens is too small for writing files.
+	// fits the window, because MaxTokens does not know it.
 	ContextWindow  int  `mapstructure:"context_window"`
 	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
 	RepoMap        bool `mapstructure:"repo_map"`
@@ -43,6 +44,10 @@ type Config struct {
 	// Orchestration. Models are extra models subagents and swarms may use;
 	// GPUs tell the scheduler how much memory each card has.
 	Models []ModelEntry `mapstructure:"models"`
+
+	// Conjure. ConjureRegistry is where lt conjure looks for shared recipes;
+	// "off" never contacts it.
+	ConjureRegistry string `mapstructure:"conjure_registry"`
 
 	// UI is the look of the full-screen chats.
 	UI   UIConfig   `mapstructure:"ui"`
@@ -78,13 +83,17 @@ type GPUEntry struct {
 	VRAMGB float64 `mapstructure:"vram_gb"`
 }
 
+// DefaultMaxTokens leaves room for a long answer, and for a model that thinks
+// first: its thoughts count too.
+const DefaultMaxTokens = 8192
+
 // DefaultConfig returns the default configuration
 func DefaultConfig() *Config {
 	return &Config{
 		BaseURL:              "http://localhost:11434/v1",
 		APIKey:               "",
 		Model:                "llama3.2",
-		MaxTokens:            1024,
+		MaxTokens:            DefaultMaxTokens,
 		Temperature:          0.7,
 		Stream:               true,
 		ConfirmCommands:      true,
@@ -94,6 +103,7 @@ func DefaultConfig() *Config {
 		RepoMap:              true,
 		Subagents:            true,
 		Memory:               true,
+		ConjureRegistry:      conjure.DefaultRegistry,
 		UI:                   UIConfig{Theme: "auto", Motion: "auto", Images: "auto", Notify: true},
 	}
 }
@@ -164,6 +174,7 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
 	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
 	_ = viper.BindEnv("memory", "LT_MEMORY")
+	_ = viper.BindEnv("conjure_registry", "LT_CONJURE_REGISTRY")
 	_ = viper.BindEnv("ui.theme", "LT_UI_THEME")
 	_ = viper.BindEnv("ui.motion", "LT_UI_MOTION")
 	_ = viper.BindEnv("ui.images", "LT_UI_IMAGES")

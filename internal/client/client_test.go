@@ -11,12 +11,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // TestMain disables real backoff sleeps so retry-path tests run instantly.
 func TestMain(m *testing.M) {
-	retrySleep = func(time.Duration) {}
+	DisableRetryBackoffForTest()
 	os.Exit(m.Run())
 }
 
@@ -243,7 +242,7 @@ func TestProcessStream(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var result strings.Builder
-			err := client.processStream(strings.NewReader(tt.input), func(content string) {
+			_, err := client.processStreamFull(strings.NewReader(tt.input+"data: [DONE]\n"), func(content string) {
 				result.WriteString(content)
 			})
 
@@ -405,9 +404,9 @@ func TestProcessStreamEdgeCases(t *testing.T) {
 	c := NewClient("http://test", "", "test")
 
 	// Test with empty choices array
-	input := `data: {"choices":[]}` + "\n"
+	input := `data: {"choices":[]}` + "\ndata: [DONE]\n"
 	var result strings.Builder
-	err := c.processStream(strings.NewReader(input), func(content string) {
+	_, err := c.processStreamFull(strings.NewReader(input), func(content string) {
 		result.WriteString(content)
 	})
 	if err != nil {

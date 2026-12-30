@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 	"github.com/spf13/cobra"
 )
 
@@ -37,10 +40,11 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	}
 
 	// Read the file
-	content, err := os.ReadFile(filePath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
 	}
+	content := textenc.Text(data)
 
 	// Detect file type for context
 	ext := filepath.Ext(filePath)
@@ -50,10 +54,10 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	var userPrompt string
 	if question != "" {
 		userPrompt = fmt.Sprintf("Here is a %s file named `%s`:\n\n```%s\n%s\n```\n\nQuestion: %s",
-			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), string(content), question)
+			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), content, question)
 	} else {
 		userPrompt = fmt.Sprintf("Here is a %s file named `%s`:\n\n```%s\n%s\n```\n\nPlease explain what this file does, its key components, and any notable patterns or issues.",
-			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), string(content))
+			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), content)
 	}
 
 	// Create API client
@@ -74,36 +78,12 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	printInfo("📄 Analyzing %s...\n\n", filepath.Base(filePath))
 
-	var receivedContent bool
-	if cfg.Stream {
-		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			receivedContent = true
-			fmt.Print(content)
-		})
-		fmt.Println()
-		if err != nil {
-			return err
-		}
-		if !receivedContent {
-			// File might be too large for context window
-			fileSize := len(content)
-			printError("No response received. The file may be too large for the model's context window.\n")
-			fmt.Printf("  File size: %d bytes (~%d tokens estimated)\n", fileSize, fileSize/4)
-			fmt.Println("  Try a smaller file or a model with larger context.")
-		}
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			fmt.Println(resp.Choices[0].Message.Content)
-		} else {
-			printError("No response received. The file may be too large for the model's context window.\n")
-		}
+	_, err = getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(answerText(s)) })
+	fmt.Println()
+	if errors.Is(err, errEmptyAnswer) {
+		return fmt.Errorf("the model said nothing. The file may be too large for its context window: %d bytes, about %d tokens", len(content), len(content)/4)
 	}
-
-	return nil
+	return err
 }
 
 func detectFileType(ext string) string {

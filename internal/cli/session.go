@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -86,7 +87,7 @@ func saveSession(name, model string, messages []client.ChatMessage) error {
 	if err != nil {
 		return fmt.Errorf("marshal session: %w", err)
 	}
-	if err := os.WriteFile(sessionPath(name), data, 0o600); err != nil {
+	if err := replaceFile(sessionPath(name), data, os.WriteFile); err != nil {
 		return fmt.Errorf("write session: %w", err)
 	}
 	return nil
@@ -180,7 +181,7 @@ var sessionShowCmd = &cobra.Command{
 			if m.Role == "system" {
 				continue
 			}
-			fmt.Printf("\n[%s]\n%s\n", m.Role, visibleText(m.Content))
+			fmt.Printf("\n[%s]\n%s\n", cleanLine(m.Role), shellrun.Display(visibleText(m.Content)))
 		}
 		return nil
 	},

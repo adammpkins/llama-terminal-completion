@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 	"github.com/spf13/viper"
 )
 
@@ -20,8 +21,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Model != "llama3.2" {
 		t.Errorf("Expected default Model llama3.2, got %s", cfg.Model)
 	}
-	if cfg.MaxTokens != 1024 {
-		t.Errorf("Expected default MaxTokens 1024, got %d", cfg.MaxTokens)
+	if cfg.MaxTokens != DefaultMaxTokens {
+		t.Errorf("Expected default MaxTokens %d, got %d", DefaultMaxTokens, cfg.MaxTokens)
 	}
 	if cfg.Temperature != 0.7 {
 		t.Errorf("Expected default Temperature 0.7, got %f", cfg.Temperature)
@@ -73,6 +74,7 @@ func TestLoadNewFieldsFromEnv(t *testing.T) {
 	t.Setenv("LT_DEFAULT_ROLE", "code-reviewer")
 	t.Setenv("LT_STRUCTURED_OUTPUT_MODE", "prompt")
 	t.Setenv("LT_EMBEDDING_MODEL", "bge-m3")
+	t.Setenv("LT_CONJURE_REGISTRY", "off")
 
 	cfg, err := Load()
 	if err != nil {
@@ -86,6 +88,19 @@ func TestLoadNewFieldsFromEnv(t *testing.T) {
 	}
 	if cfg.EmbeddingModel != "bge-m3" {
 		t.Errorf("Expected EmbeddingModel from env, got %q", cfg.EmbeddingModel)
+	}
+	if cfg.ConjureRegistry != "off" {
+		t.Errorf("Expected ConjureRegistry from env, got %q", cfg.ConjureRegistry)
+	}
+}
+
+func TestConjureRegistryDefault(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if cfg.ConjureRegistry != conjure.DefaultRegistry {
+		t.Errorf("Expected the default registry, got %q", cfg.ConjureRegistry)
 	}
 }
 
@@ -295,8 +310,8 @@ func TestConfigDefaultValues(t *testing.T) {
 	cfg := DefaultConfig()
 
 	// Verify all default values
-	if cfg.MaxTokens != 1024 {
-		t.Errorf("Default MaxTokens should be 1024, got %d", cfg.MaxTokens)
+	if cfg.MaxTokens != DefaultMaxTokens {
+		t.Errorf("Default MaxTokens should be %d, got %d", DefaultMaxTokens, cfg.MaxTokens)
 	}
 	if cfg.Temperature != 0.7 {
 		t.Errorf("Default Temperature should be 0.7, got %f", cfg.Temperature)
