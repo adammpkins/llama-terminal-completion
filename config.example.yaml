@@ -36,6 +36,10 @@ repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 memory: true          # keep notes about a project between sessions (see lt memory)
 
+# Shared recipes for lt conjure (lt conjure search, add <name>, share).
+# "off" never contacts the registry.
+conjure_registry: https://raw.githubusercontent.com/adammpkins/lt-commands/main
+
 # Look of the full-screen chats (lt chat, lt chat --agent)
 ui:
   theme: auto         # auto (ask the terminal) | dark | light

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 	"github.com/spf13/viper"
 )
 
@@ -73,6 +74,7 @@ func TestLoadNewFieldsFromEnv(t *testing.T) {
 	t.Setenv("LT_DEFAULT_ROLE", "code-reviewer")
 	t.Setenv("LT_STRUCTURED_OUTPUT_MODE", "prompt")
 	t.Setenv("LT_EMBEDDING_MODEL", "bge-m3")
+	t.Setenv("LT_CONJURE_REGISTRY", "off")
 
 	cfg, err := Load()
 	if err != nil {
@@ -86,6 +88,19 @@ func TestLoadNewFieldsFromEnv(t *testing.T) {
 	}
 	if cfg.EmbeddingModel != "bge-m3" {
 		t.Errorf("Expected EmbeddingModel from env, got %q", cfg.EmbeddingModel)
+	}
+	if cfg.ConjureRegistry != "off" {
+		t.Errorf("Expected ConjureRegistry from env, got %q", cfg.ConjureRegistry)
+	}
+}
+
+func TestConjureRegistryDefault(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if cfg.ConjureRegistry != conjure.DefaultRegistry {
+		t.Errorf("Expected the default registry, got %q", cfg.ConjureRegistry)
 	}
 }
 
