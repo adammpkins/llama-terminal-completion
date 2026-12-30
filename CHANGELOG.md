@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An answer that was cut off, came back empty or ended with the connection looked like a complete one, with exit code 0. `lt` now shows what arrived, says what is missing and ends with an error. A command that was cut off is never offered.
 - When a turn of the agent failed after it had done work (no network, too many steps), the chat forgot that work, and it was not saved. Now both keep it, so "go on" works. The same goes for `lt agent --session`.
+- A long chat could stop for good with "exceeds model's maximum context length", because `lt` knew this refusal only in the words of some servers. Now it shortens the history and goes on.
 - A question that got no answer returns to the input of the full-screen chats, to be sent again. Before, it was lost.
 - `lt chat` cut pasted text after 4,000 characters without a word.
 - Long answers were ended after 5 minutes although text was still arriving.

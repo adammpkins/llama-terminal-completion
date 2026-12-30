@@ -368,7 +368,7 @@ func (a *Agent) calibrate(usage client.Usage, messages []client.ChatMessage, def
 
 // statedWindow finds the window in errors such as "This model's maximum
 // context length is 32768 tokens" (OpenAI, vLLM).
-var statedWindow = regexp.MustCompile(`(?i)maximum context length (?:is|of) (\d+)`)
+var statedWindow = regexp.MustCompile(`(?i)maximum context length\D{1,6}(\d+)`)
 
 // contextOverflow reports whether the server refused the request because the
 // prompt does not fit, and remembers the window when the message names it.
@@ -380,7 +380,7 @@ func (a *Agent) contextOverflow(err error) bool {
 		}
 		return true
 	}
-	for _, sign := range []string{"context_length_exceeded", "context length exceeded", "exceeds the available context size", "exceed_context_size"} {
+	for _, sign := range []string{"context_length_exceeded", "maximum context length", "context length exceeded", "exceeds the available context size", "exceed_context_size"} {
 		if strings.Contains(msg, sign) {
 			return true
 		}

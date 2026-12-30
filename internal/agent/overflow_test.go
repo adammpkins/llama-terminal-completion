@@ -271,3 +271,18 @@ func TestCutsKeepWholeRunes(t *testing.T) {
 		t.Error("a cut that already is on a boundary must keep every byte")
 	}
 }
+
+func TestContextOverflowReadsWhatServersSay(t *testing.T) {
+	for msg, window := range map[string]int{
+		"API error (400): This model's maximum context length is 9000 tokens.":                    9000,
+		"API error (400): Input length (160155) exceeds model's maximum context length (131072).": 131072,
+		"API error (400): the request exceeds the available context size, try increasing it":      0,
+		"API error (400): prompt is longer than the maximum context length":                       0,
+		"API error (400): max_tokens is too large":                                                -1,
+	} {
+		a := &Agent{}
+		if got := a.contextOverflow(errors.New(msg)); got != (window >= 0) || a.ContextWindow != max(window, 0) {
+			t.Errorf("%s: %v, window %d", msg, got, a.ContextWindow)
+		}
+	}
+}
