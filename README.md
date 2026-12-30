@@ -617,6 +617,10 @@ make test
 ./bin/lt ask "Hello"
 ```
 
+## Contributing
+
+Small pull requests are welcome, first ones too. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test, and [good first issues](https://github.com/adammpkins/llama-terminal-completion/labels/good%20first%20issue) are a place to start.
+
 ## License
 
 MIT License
