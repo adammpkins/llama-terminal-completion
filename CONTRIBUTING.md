@@ -51,7 +51,13 @@ CI runs the tests on Linux, macOS and Windows, and golangci-lint.
 - the rule that file tools stay inside the project (`internal/tools`)
 - undo (`internal/checkpoint`) and calls to git (`internal/gitsafe`)
 
-If you find a security problem, don't put the details in a public issue. Open one that only says you found something, and we'll agree on a private way to share it.
+If you find a security problem, don't put the details in a public issue. Report it privately, as [SECURITY.md](SECURITY.md) describes.
+
+## How pull requests are reviewed
+
+People run `lt` on their own machines, so every line from outside is read before it is merged, tests included, and the change is tried for real. That can take a few days.
+
+Some files are only changed by the maintainer: the workflows in `.github`, `.goreleaser.yml`, the `Makefile`, `install.sh`, `go.mod` and `go.sum`, and binary files. If your change needs one of them, such as a new dependency, open an issue and we'll make that part.
 
 ## License
 

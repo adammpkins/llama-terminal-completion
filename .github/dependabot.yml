@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # The workflows name actions by commit, so updates have to be proposed.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # New versions wait: a hijacked one is usually found within days.
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
