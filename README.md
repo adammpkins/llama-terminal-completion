@@ -37,7 +37,7 @@ lt cmd "compress all images in this folder"
 
 ### Install
 
-Download a ready-made binary for Windows, macOS or Linux from the [releases page](https://github.com/adammpkins/llama-terminal-completion/releases), unpack it and put `lt` on your `PATH`. Or build it:
+Download a ready-made binary for Windows, macOS or Linux from the [releases page](https://github.com/adammpkins/llama-terminal-completion/releases), unpack it and put its `bin` folder on your `PATH` (in 2.3.0 and earlier, `lt` is at the top instead). Keep the `share` folder next to `bin`: it holds the icon that some terminals show for `lt`. Or build it:
 
 ```bash
 # Quick install: needs git, make and Go 1.25 or later
@@ -49,7 +49,7 @@ cd llama-terminal-completion
 make install
 ```
 
-The quick install builds the `main` branch and installs to `/usr/local/bin` (set `INSTALL_DIR` to change it), so `lt version` shows `dev`. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Release files and `checksums.txt` are on the releases page.
+The quick install builds the `main` branch and installs to `/usr/local/bin` (set `INSTALL_DIR` to change it), so `lt version` shows `dev`. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Both put the icon in the `share` folder next to that `bin` folder. Release files and `checksums.txt` are on the releases page.
 
 ### First run
 

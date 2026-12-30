@@ -10,7 +10,8 @@ before:
 builds:
   - id: lt
     main: ./cmd/lt
-    binary: lt
+    # bin and share side by side: that is where terminals look for the icon.
+    binary: bin/lt
     env:
       - CGO_ENABLED=0
     goos:
@@ -31,6 +32,11 @@ archives:
     format_overrides:
       - goos: windows
         format: zip
+    files:
+      - LICENSE*
+      - README*
+      - CHANGELOG*
+      - share/icons/**/*
 
 checksum:
   name_template: 'checksums.txt'

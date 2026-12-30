@@ -63,6 +63,18 @@ if command -v go &> /dev/null; then
         echo "Need sudo to install to $INSTALL_DIR"
         sudo cp bin/lt "$INSTALL_DIR/lt"
     fi
+
+    # The icon that some terminals show for lt goes in share, next to the bin
+    # folder. lt works without it, so a failure here does not stop the install.
+    if [ "$(basename "$INSTALL_DIR")" = "bin" ]; then
+        ICON_DIR="share/icons/hicolor/128x128/apps"
+        ICON_DEST="$(dirname "$INSTALL_DIR")/$ICON_DIR"
+        if mkdir -p "$ICON_DEST" 2>/dev/null && [ -w "$ICON_DEST" ]; then
+            cp "$ICON_DIR/lt.png" "$ICON_DEST/lt.png" || true
+        elif [ ! -w "$INSTALL_DIR" ]; then
+            { sudo mkdir -p "$ICON_DEST" && sudo cp "$ICON_DIR/lt.png" "$ICON_DEST/lt.png"; } || true
+        fi
+    fi
     
     # Cleanup
     cd /

@@ -826,7 +826,7 @@ func runChatTUI(resume bool) error {
 		model.loadingConversations = true
 	}
 
-	final, err := tea.NewProgram(model).Run()
+	final, err := runChatProgram(model)
 	if fm, ok := final.(chatModel); ok {
 		model = fm // what is saved is the conversation as it ended
 	}

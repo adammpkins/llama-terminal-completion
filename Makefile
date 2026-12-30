@@ -6,6 +6,9 @@ BINARY=lt
 # Build directory
 BUILD_DIR=bin
 
+# The icon that terminals show for lt
+ICON_DIR=share/icons/hicolor/128x128/apps
+
 # Version (can be overridden)
 VERSION?=dev
 LDFLAGS=-ldflags "-X github.com/adammpkins/llama-terminal-completion/internal/cli.Version=$(VERSION)"
@@ -36,12 +39,20 @@ install: build
 		mkdir -p $(HOME)/go/bin; \
 		cp $(BUILD_DIR)/$(BINARY) $(HOME)/go/bin/$(BINARY); \
 	fi
+	@# Terminals with program icons look in share, next to the bin folder.
+	@dir="$(or $(GOBIN),$(if $(GOPATH),$(GOPATH)/bin,$(HOME)/go/bin))"; \
+	if [ "$$(basename "$$dir")" = bin ]; then \
+		mkdir -p "$$(dirname "$$dir")/$(ICON_DIR)" && \
+		cp $(ICON_DIR)/$(BINARY).png "$$(dirname "$$dir")/$(ICON_DIR)/$(BINARY).png"; \
+	fi
 	@echo "Installed to $$(which lt 2>/dev/null || echo '~/go/bin/lt')"
 
 ## install-local: Install to /usr/local/bin (requires sudo)
 install-local: build
 	@echo "Installing to /usr/local/bin..."
 	sudo cp $(BUILD_DIR)/$(BINARY) /usr/local/bin/$(BINARY)
+	sudo mkdir -p /usr/local/$(ICON_DIR)
+	sudo cp $(ICON_DIR)/$(BINARY).png /usr/local/$(ICON_DIR)/$(BINARY).png
 
 ## clean: Clean build artifacts
 clean:

@@ -57,6 +57,9 @@ type agentTurnDoneMsg struct {
 // stand-in for the terminal; the model it returns is the one whose state is
 // saved, so a quit mid-turn saves the messages from before that turn.
 var runTUIProgramFunc = func(m tea.Model) (tea.Model, error) {
+	if s, ok := m.(statusModel); ok {
+		return runChatProgram(s)
+	}
 	return tea.NewProgram(m).Run()
 }
 

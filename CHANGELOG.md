@@ -16,9 +16,11 @@ The full-screen chats have a new look, in the colours of the brand.
 - A meter in the top line says how full the model's context window is.
 - A `ui` section in the config: `theme` (auto, dark, light), `motion` (auto, on, off), `images` (auto, off) and `notify`. Each has an `LT_UI_` variable.
 - The terminal can tell you when an answer is ready or an approval waits while you look at another window (`ui.notify`, in terminals that pass notifications on).
+- `lt` has an icon for terminals that show one per program: the llama badge, in `share/icons/hicolor` next to the `bin` folder. Over SSH the chats send the name `lt` and whether they are working, waiting for you or idle, with the Program Status Protocol (OSC 7501).
 
 ### Changed
 
+- Release archives now hold `bin/lt` and `share/`, not `lt` at the top. A script that unpacks a release needs the new path.
 - One theme for `lt chat` and `lt chat --agent`, for dark and light terminals, from true colour down to 16 colours. `NO_COLOR` is respected: structure is then carried by weight alone.
 - Tool calls show their state: running, done, failed or declined. A run of calls reads as one group.
 - An approval has a pane of its own with the whole command, wrapped and never cut. A dangerous command is red and says so in words. The keys did not change: `y` approves, `r` reviews each change, any other key declines.
