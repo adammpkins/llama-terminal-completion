@@ -13,7 +13,7 @@ import (
 // answers is a model that gives fixed answers and remembers what it was asked.
 func answers(asked *[]string, list ...string) Builder {
 	return Builder{Ask: func(_ context.Context, m []client.ChatMessage) (string, error) {
-		if strings.Contains(m[0].Content, "FILES or PRINT") && (len(list) == 0 || list[0] != "FILES") {
+		if strings.Contains(m[0].Content, "PRINT or OUTSIDE") && (len(list) == 0 || list[0] != "FILES" && list[0] != "OUTSIDE") {
 			return "PRINT", nil // the usual case, which most tests are not about
 		}
 		*asked = append(*asked, m[len(m)-1].Content)
@@ -41,6 +41,9 @@ func TestPlan(t *testing.T) {
 	}
 	if _, err := answers(&asked, "x", "y").Plan(context.Background(), "up", "x"); err == nil || !strings.Contains(err.Error(), "no usable plan") {
 		t.Errorf("two bad answers: %v", err)
+	}
+	if p, err := answers(&asked, "OUTSIDE").Plan(context.Background(), "up", "x"); err != nil || p.Cannot == "" {
+		t.Errorf("outside: %+v %v", p, err) // and no plan was asked for
 	}
 	if p, err := answers(&asked, `{"cannot":"It needs the network."}`).Plan(context.Background(), "up", "x"); err != nil || p.Cannot == "" {
 		t.Errorf("%+v %v", p, err)

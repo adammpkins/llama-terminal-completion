@@ -59,7 +59,7 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	}
 	var mu sync.Mutex
 	conjureAsk = func(_ context.Context, m []client.ChatMessage) (string, error) {
-		if strings.Contains(m[0].Content, "FILES or PRINT") {
+		if strings.Contains(m[0].Content, "PRINT or OUTSIDE") {
 			return "PRINT", nil
 		}
 		mu.Lock()

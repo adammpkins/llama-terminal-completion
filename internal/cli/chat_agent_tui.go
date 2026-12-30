@@ -689,16 +689,18 @@ func (m *agentChatModel) startTurn() {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.stop = cancel
 
+	// The worker gets its own values: the screen goes on changing m.
+	rt, ag, events := m.rt, m.ag, m.events
 	go func() {
 		defer cancel()
 		if needMap {
 			// Building the map can take up to 3 seconds; do it here, in the
 			// worker, so the screen never freezes.
-			history = m.rt.withProjectContext(ctx, history)
+			history = rt.withProjectContext(ctx, history)
 		}
-		updated, final, err := m.ag.RunTurn(ctx, history)
+		updated, final, err := ag.RunTurn(ctx, history)
 		tr.finish()
-		m.events <- agentTurnDoneMsg{messages: updated, final: final, err: err}
+		events <- agentTurnDoneMsg{messages: updated, final: final, err: err}
 	}()
 }
 

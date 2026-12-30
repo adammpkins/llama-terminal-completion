@@ -515,9 +515,9 @@ func TestPlanWrites(t *testing.T) {
 		writes  bool
 		asked   int
 	}{
-		{"overlooked", []string{no, "FILES", yes}, true, 3},
+		{"overlooked", []string{"FILES", no, yes}, true, 3},
 		{"seen at once", []string{yes}, true, 1},
-		{"the model insists", []string{no, "FILES", no}, false, 3},
+		{"the model insists", []string{"FILES", no, no}, false, 3},
 		{"prints", []string{no}, false, 1},
 		{"a fence without its line", []string{"```json\n" + yes + "```"}, true, 1},
 	} {

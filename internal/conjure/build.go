@@ -67,6 +67,13 @@ Answer with one JSON code block, an object with:
 - "existing": at most three well-known programs made for exactly this job, by the name one types, such as "jq". Usually empty. No programming languages or general text tools.
 - "uses": %d short, realistic uses that succeed: the ordinary one first, then ones a careless version would get wrong. Each is an object with "args" (array of strings), "stdin" (string) and "files" (object: name to text, for every file in args that must exist; not for a folder or for a file that the command makes). No results, and no wrong uses.
 - "cannot": "". Only when the main job itself is impossible without the network, starting programs, or deleting or renaming files, say so in one sentence. Limits and special cases are no reason.`, name, wish, name, maxUses)
+	needs, err := b.needs(ctx, wish)
+	if err != nil {
+		return Plan{}, err
+	}
+	if needs == needsOutside {
+		return Plan{Cannot: "it needs more than text, such as other programs, the network, the list of files in a folder, or deleting and renaming files. A conjured command works with its arguments, the text you pipe in and the files you name"}, nil
+	}
 	messages := []client.ChatMessage{{Role: "user", Content: prompt}}
 	var last error
 	for try := range 2 {
@@ -75,14 +82,8 @@ Answer with one JSON code block, an object with:
 			return Plan{}, err
 		}
 		p, err := readPlan(name, answer)
-		if err == nil && try == 0 && p.Cannot == "" && !p.Writes {
-			writes, askErr := b.wantsFiles(ctx, wish)
-			if askErr != nil {
-				return Plan{}, askErr
-			}
-			if writes {
-				err = errors.New(`they want files changed or made; if that is so, "writes" is true and nothing is printed`)
-			}
+		if err == nil && try == 0 && p.Cannot == "" && !p.Writes && needs == needsFiles {
+			err = errors.New(`they want files changed or made; if that is so, "writes" is true and nothing is printed`)
 		}
 		if err == nil {
 			p.About = strings.TrimSpace(strings.TrimSpace(wish) + "\n" + p.Details)

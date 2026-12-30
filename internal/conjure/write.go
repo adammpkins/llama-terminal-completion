@@ -588,15 +588,27 @@ func (e Example) outcome(writes bool, cut func(string) string) string {
 	return s
 }
 
-// wantsFiles asks whether a wish needs a command that writes. Among the other
-// questions of a plan, models overlook "delete the comment lines from the file".
-func (b Builder) wantsFiles(ctx context.Context, wish string) (bool, error) {
+// The kinds of wishes.
+const (
+	needsFiles   = "FILES"
+	needsOutside = "OUTSIDE"
+)
+
+// needs asks what a wish takes, before anything else. Among the other questions
+// of a plan, models overlook "delete the comment lines from the file", and plan
+// commands that only pretend: one that prints a made-up number for "end the
+// process that uses the most memory".
+func (b Builder) needs(ctx context.Context, wish string) (string, error) {
 	answer, err := b.Ask(ctx, []client.ChatMessage{{Role: "user", Content: `A user wants a small terminal command. In their words:
 ` + wish + `
 
-When it runs, should it change or make files on disk, or only print a result and leave every file as it is? Text from standard input can only be printed. If their words fit both, it prints.
-Answer with one word: FILES or PRINT.`}})
-	return strings.Trim(strings.TrimSpace(answer), ".*`\"") == "FILES", err
+The command can only work with its arguments, the text of standard input, the text of files that the user names, today's date and time, and random numbers. It can calculate, print text, and change or make text files.
+What does their wish need?
+- FILES: when it runs, it should change or make text files on disk.
+- PRINT: it prints a result and leaves every file as it is. Text from standard input can only be printed. If their words fit both, it prints.
+- OUTSIDE: its main job needs something the command does not have: to start, stop or watch programs, the network, the state of the computer or of its devices, a look at which files are in a folder, or to delete, move or rename files. If the user pipes in or names the text it works on, that is not OUTSIDE.
+Answer with one word: FILES, PRINT or OUTSIDE.`}})
+	return strings.Trim(strings.TrimSpace(answer), ".*`\""), err
 }
 
 // likeReal makes sample number i more like what users have. Models leave out the
