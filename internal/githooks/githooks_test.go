@@ -36,6 +36,8 @@ func wantBlock(hook, command string, blocking bool) string {
 		b.WriteString("    if [ \"$status\" -ne 0 ]; then\n")
 		b.WriteString("        exit \"$status\"\n")
 		b.WriteString("    fi\n")
+		b.WriteString("elif [ -z \"${LT_HOOK:-}\" ]; then\n")
+		b.WriteString("    echo \"lt is not on the PATH: the " + hook + " check did not run\" >&2\n")
 	} else {
 		b.WriteString(run + " || :\n")
 	}

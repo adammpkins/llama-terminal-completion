@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a turn of the agent failed after it had done work (no network, too many steps), the chat forgot that work, and it was not saved. Now both keep it, so "go on" works. The same goes for `lt agent --session`.
 - A long chat could stop for good with "exceeds model's maximum context length", because `lt` knew this refusal only in the words of some servers. Now it shortens the history and goes on.
 - `lt bg merge` works next to untracked files, such as the `__pycache__` that a check leaves behind; git still refuses to write over one. A job that changes `calc.py` is no longer said to have changed the test `test_calc.py`.
+- A blocking hook of `lt git-hook` says that its check did not run when git does not find `lt`, instead of letting the commit through without a word. Install the hook again to get this.
+- `lt ask` says after 3 seconds that it waits for the end of its piped input.
 - A question that got no answer returns to the input of the full-screen chats, to be sent again. Before, it was lost.
 - `lt chat` cut pasted text after 4,000 characters without a word.
 - Long answers were ended after 5 minutes although text was still arriving.
