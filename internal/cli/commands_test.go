@@ -2118,7 +2118,7 @@ func TestIsDangerousMorePatterns(t *testing.T) {
 	}{
 		{"rm file.txt", false},
 		{"rm -r dir", false},
-		{"rm -rf ~", false}, // ~ not detected by current patterns
+		{"rm -rf ~", true},
 		{"rm -rf /*", true},
 		{"> /dev/sda", true},
 		{"mkfs.ext4 /dev/sda", true},
