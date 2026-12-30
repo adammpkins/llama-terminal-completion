@@ -498,3 +498,25 @@ func TestUseFile(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadUISection(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if cfg.UI.Theme != "auto" || cfg.UI.Motion != "auto" || cfg.UI.Images != "auto" || !cfg.UI.Notify {
+		t.Errorf("defaults of ui = %+v, want auto, auto, auto and notify", cfg.UI)
+	}
+
+	t.Setenv("LT_UI_THEME", "light")
+	t.Setenv("LT_UI_MOTION", "off")
+	t.Setenv("LT_UI_IMAGES", "off")
+	t.Setenv("LT_UI_NOTIFY", "false")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if cfg.UI.Theme != "light" || cfg.UI.Motion != "off" || cfg.UI.Images != "off" || cfg.UI.Notify {
+		t.Errorf("ui from the environment = %+v", cfg.UI)
+	}
+}
