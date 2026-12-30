@@ -81,4 +81,10 @@ type Event struct {
 	// around an EventCompacted.
 	TokensBefore int
 	TokensAfter  int
+
+	// ContextTokens and ContextWindow tell an EventDone how full the model's
+	// window is: the prompt and answer tokens of the last request the server
+	// counted, and the window's size. Either is 0 when it is not known.
+	ContextTokens int
+	ContextWindow int
 }
