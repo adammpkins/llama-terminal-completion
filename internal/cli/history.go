@@ -55,9 +55,9 @@ var historyListCmd = &cobra.Command{
 			}
 
 			// Truncate title if too long
-			title := conv.Title
-			if len(title) > 40 {
-				title = title[:37] + "..."
+			title := cleanLine(conv.Title)
+			if r := []rune(title); len(r) > 40 {
+				title = string(r[:37]) + "..."
 			}
 			if conv.Agent {
 				title += " (agent)"
@@ -65,7 +65,7 @@ var historyListCmd = &cobra.Command{
 
 			fmt.Printf("  %-18s │ %-10s │ %s\n",
 				conv.ID,
-				conv.Model,
+				cleanLine(conv.Model),
 				title)
 		}
 		fmt.Println()

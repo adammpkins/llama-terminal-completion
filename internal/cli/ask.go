@@ -122,7 +122,7 @@ func askModel(typed, piped string) error {
 	if cfg.Stream {
 		fmt.Println() // Start on new line
 		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
+			fmt.Print(answerText(content))
 			response.WriteString(content)
 		})
 		fmt.Println() // End with newline
@@ -134,7 +134,7 @@ func askModel(typed, piped string) error {
 		if len(resp.Choices) > 0 {
 			content := resp.Choices[0].Message.Content
 			fmt.Println()
-			fmt.Println(content)
+			fmt.Println(answerText(content))
 			response.WriteString(content)
 		}
 	}

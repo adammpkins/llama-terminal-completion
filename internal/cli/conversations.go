@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 )
@@ -78,7 +79,12 @@ func generateTitle(messages []client.ChatMessage) string {
 func sanitizeFilename(s string) string {
 	// Replace unsafe characters with underscore
 	unsafe := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
-	result := s
+	result := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) { // Windows refuses them in a name.
+			return '_'
+		}
+		return r
+	}, s)
 	for _, char := range unsafe {
 		result = strings.ReplaceAll(result, char, "_")
 	}

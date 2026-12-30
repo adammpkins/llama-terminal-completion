@@ -117,7 +117,7 @@ func runCopy(cmd *cobra.Command, args []string) error {
 
 	if cfg.Stream {
 		err := apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
+			fmt.Print(answerText(content))
 			response.WriteString(content)
 		})
 		if err != nil {
@@ -130,7 +130,7 @@ func runCopy(cmd *cobra.Command, args []string) error {
 		}
 		if len(resp.Choices) > 0 {
 			content := resp.Choices[0].Message.Content
-			fmt.Println(content)
+			fmt.Println(answerText(content))
 			response.WriteString(content)
 		}
 	}

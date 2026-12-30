@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
 
+### Fixed
+
+- Text from a model, a file or a web page can no longer steer your terminal. Control sequences in an answer, a saved chat or a session could set the clipboard, hide text or move the cursor; they now show as codes like `\x1b`. Output that you send to a file or another program stays as it was.
+- A chat whose first message holds a control character is saved on Windows too.
+- `lt history list` no longer cuts a title in the middle of a character.
+
 ## [2.4.0] - 2026-12-30
 
 The full-screen chats have a new look, in the colours of the brand.

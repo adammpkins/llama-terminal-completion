@@ -23,3 +23,23 @@ func Visible(s string) string {
 	}
 	return b.String()
 }
+
+// Display makes text from a model, a file or the web safe to print in a
+// terminal, and leaves ordinary writing alone: unlike Visible it keeps the
+// special spaces and joiners that languages and emoji need. What a terminal
+// would obey, and what reverses the direction of text, comes out as a code.
+func Display(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case r == '\r':
+			// Alone it would let later text overwrite earlier text.
+		case r == '\n', r == '\t', r == '\u200c', r == '\u200d', unicode.IsGraphic(r):
+			b.WriteRune(r)
+		default:
+			code := strconv.QuoteRune(r)
+			b.WriteString(code[1 : len(code)-1])
+		}
+	}
+	return b.String()
+}
