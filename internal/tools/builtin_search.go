@@ -49,12 +49,15 @@ func looksBinary(data []byte) bool {
 
 // walkSearchFiles visits every regular file under root (which must already be
 // workspace-resolved) and calls fn with the file's '/'-separated path relative
-// to root and its absolute path. Junk directories are skipped, symlinks are
-// not followed (so the walk cannot escape the workspace through them), and
-// unreadable entries are ignored except for the root itself. fn may return
+// to root and its absolute path. Junk directories are skipped, entries listed
+// in ignored (a folder stands for everything in it) are skipped too, symlinks
+// are not followed (so the walk cannot escape the workspace through them), and
+// unreadable entries are ignored except for the root itself. It reports
+// whether anything was skipped because of ignored. fn may return
 // errWalkStopped to halt the walk early.
-func walkSearchFiles(ctx context.Context, root string, fn func(rel, abs string) error) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+func walkSearchFiles(ctx context.Context, root string, ignored map[string]bool, fn func(rel, abs string) error) (bool, error) {
+	skipped := false
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if p == root {
 				return err
@@ -63,6 +66,21 @@ func walkSearchFiles(ctx context.Context, root string, fn func(rel, abs string) 
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		rel := ""
+		if p != root {
+			r, err := filepath.Rel(root, p)
+			if err != nil {
+				return nil
+			}
+			rel = filepath.ToSlash(r)
+			if ignored[rel] {
+				skipped = true
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
 		}
 		if d.IsDir() {
 			if p != root && junkDirs[d.Name()] {
@@ -73,12 +91,18 @@ func walkSearchFiles(ctx context.Context, root string, fn func(rel, abs string) 
 		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return nil
-		}
-		return fn(filepath.ToSlash(rel), p)
+		return fn(rel, p)
 	})
+	return skipped, err
+}
+
+// noMatches is the answer when nothing matched; if ignored files were left
+// out it says so, so the model can ask for them with include_ignored.
+func noMatches(skippedIgnored bool) string {
+	if skippedIgnored {
+		return "(no matches; files ignored by git were not searched, set include_ignored to true to search them)"
+	}
+	return "(no matches)"
 }
 
 // grepTool recursively searches file contents for a regular expression.
@@ -89,7 +113,7 @@ const defaultGrepMaxResults = 200
 
 func (t *grepTool) Name() string { return "grep" }
 func (t *grepTool) Description() string {
-	return "Recursively search file contents for a Go regular expression. Output: one 'path:line: text' line per match (paths relative to the search root, '/' separated), sorted by path then line number, capped at max_results with a truncation note. Skips binary files and junk directories (.git, node_modules, vendor, bin, dist, target)."
+	return "Recursively search file contents for a Go regular expression. Output: one 'path:line: text' line per match (paths relative to the search root, '/' separated), sorted by path then line number, capped at max_results with a truncation note. Skips binary files and junk directories (.git, node_modules, vendor, bin, dist, target). Files ignored by git are left out unless include_ignored is true."
 }
 func (t *grepTool) Risk() RiskLevel { return RiskRead }
 func (t *grepTool) Parameters() json.RawMessage {
@@ -100,7 +124,8 @@ func (t *grepTool) Parameters() json.RawMessage {
 			"path": {"type": "string", "description": "Directory or file to search, relative to the working directory. Defaults to the workspace root."},
 			"include": {"type": "string", "description": "Optional file-name glob filter, e.g. \"*.go\" (matched against the file name only)."},
 			"case_sensitive": {"type": "boolean", "description": "Match case-sensitively. Defaults to true."},
-			"max_results": {"type": "integer", "description": "Maximum number of matching lines to return. Defaults to 200."}
+			"max_results": {"type": "integer", "description": "Maximum number of matching lines to return. Defaults to 200."},
+			"include_ignored": {"type": "boolean", "description": "Also search files that .gitignore leaves out. Defaults to false."}
 		},
 		"required": ["pattern"]
 	}`)
@@ -115,11 +140,12 @@ type grepMatch struct {
 
 func (t *grepTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var a struct {
-		Pattern       string `json:"pattern"`
-		Path          string `json:"path"`
-		Include       string `json:"include"`
-		CaseSensitive *bool  `json:"case_sensitive"`
-		MaxResults    int    `json:"max_results"`
+		Pattern        string `json:"pattern"`
+		Path           string `json:"path"`
+		Include        string `json:"include"`
+		CaseSensitive  *bool  `json:"case_sensitive"`
+		MaxResults     int    `json:"max_results"`
+		IncludeIgnored bool   `json:"include_ignored"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -157,8 +183,13 @@ func (t *grepTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	}
 
 	var matches []grepMatch
+	var skippedIgnored bool
 	if st.IsDir() {
-		err = walkSearchFiles(ctx, root, func(rel, abs string) error {
+		var ignored map[string]bool
+		if !a.IncludeIgnored {
+			ignored = gitIgnored(ctx, root)
+		}
+		skippedIgnored, err = walkSearchFiles(ctx, root, ignored, func(rel, abs string) error {
 			return t.scanFile(re, a.Include, rel, abs, &matches, maxResults)
 		})
 	} else {
@@ -179,7 +210,7 @@ func (t *grepTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 		return matches[i].line < matches[j].line
 	})
 	if len(matches) == 0 {
-		return "(no matches)", nil
+		return noMatches(skippedIgnored), nil
 	}
 	var b strings.Builder
 	for _, m := range matches {
@@ -230,7 +261,7 @@ const maxGlobResults = 500
 
 func (t *globTool) Name() string { return "glob" }
 func (t *globTool) Description() string {
-	return "Find files by name pattern, e.g. \"*.go\" or \"src/**/*.go\". '**' spans any number of path segments; '*' and '?' match within one segment; matching is case-insensitive. A pattern with no '/' or wildcard matches files in the search root only. Output: sorted '/'-separated paths relative to the search root, one per line, capped at 500."
+	return "Find files by name pattern, e.g. \"*.go\" or \"src/**/*.go\". '**' spans any number of path segments; '*' and '?' match within one segment; matching is case-insensitive. A pattern with no '/' or wildcard matches files in the search root only. Files ignored by git are left out unless include_ignored is true. Output: sorted '/'-separated paths relative to the search root, one per line, capped at 500."
 }
 func (t *globTool) Risk() RiskLevel { return RiskRead }
 func (t *globTool) Parameters() json.RawMessage {
@@ -238,7 +269,8 @@ func (t *globTool) Parameters() json.RawMessage {
 		"type": "object",
 		"properties": {
 			"pattern": {"type": "string", "description": "Glob pattern using '/' separators, e.g. \"*.go\" or \"src/**/*.go\". '**' spans directories."},
-			"path": {"type": "string", "description": "Directory to search, relative to the working directory. Defaults to the workspace root."}
+			"path": {"type": "string", "description": "Directory to search, relative to the working directory. Defaults to the workspace root."},
+			"include_ignored": {"type": "boolean", "description": "Also search files that .gitignore leaves out. Defaults to false."}
 		},
 		"required": ["pattern"]
 	}`)
@@ -246,8 +278,9 @@ func (t *globTool) Parameters() json.RawMessage {
 
 func (t *globTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
 	var a struct {
-		Pattern string `json:"pattern"`
-		Path    string `json:"path"`
+		Pattern        string `json:"pattern"`
+		Path           string `json:"path"`
+		IncludeIgnored bool   `json:"include_ignored"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return "", err
@@ -272,8 +305,13 @@ func (t *globTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	}
 
 	var files []string
+	var skippedIgnored bool
 	if st.IsDir() {
-		err = walkSearchFiles(ctx, root, func(rel, _ string) error {
+		var ignored map[string]bool
+		if !a.IncludeIgnored {
+			ignored = gitIgnored(ctx, root)
+		}
+		skippedIgnored, err = walkSearchFiles(ctx, root, ignored, func(rel, _ string) error {
 			if globMatch(rel, pat) {
 				files = append(files, rel)
 				if len(files) > maxGlobResults {
@@ -295,7 +333,7 @@ func (t *globTool) Execute(ctx context.Context, args json.RawMessage) (string, e
 	}
 	sort.Strings(files)
 	if len(files) == 0 {
-		return "(no matches)", nil
+		return noMatches(skippedIgnored), nil
 	}
 	out := strings.Join(files, "\n")
 	if truncated {

@@ -328,7 +328,7 @@ lt agent --yes "list the Go files under internal and summarize them"
 lt do --tools read_file,run_command "find and explain the failing test"
 ```
 
-The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents, `rag_search` with `--rag`, and `remember` and `recall` for project notes. Long files are read in parts, long command output is shortened in the middle, and a command is stopped after 2 minutes unless the model asks for more (10 at most).
+The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents, `rag_search` with `--rag`, and `remember` and `recall` for project notes. `grep` and `glob` leave out files that git ignores unless the model asks for them. Long files are read in parts, long command output is shortened in the middle, and a command is stopped after 2 minutes unless the model asks for more (10 at most).
 
 Writing files and running commands ask first, and a dangerous-looking command gets a warning. `--yes`, or `confirm_commands: false`, skips both. File tools stay inside the working directory unless you pass `--allow-outside`; shell commands are not confined. Every tool call is recorded in `agent-audit.jsonl` in the config folder.
 
