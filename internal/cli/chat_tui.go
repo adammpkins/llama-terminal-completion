@@ -204,7 +204,9 @@ func (m *chatModel) save() {
 	if len(m.apiMessages) > 1 {
 		m.currentConversation.Messages = m.apiMessages
 		m.currentConversation.Model = m.model
-		_ = saveConversation(m.currentConversation)
+		if err := saveConversation(m.currentConversation); err != nil && m.err == nil {
+			m.err = fmt.Errorf("this chat is not saved: %w", err)
+		}
 	}
 }
 
@@ -219,8 +221,10 @@ func (m *chatModel) submit(input string) (tea.Cmd, bool) {
 	case "exit", "quit", "q":
 		return nil, true
 	case "/clear":
+		m.save() // the old one stays saved
+		m.currentConversation = newConversation(m.model)
+		m.apiMessages = m.currentConversation.Messages
 		m.messages = []chatMessage{}
-		m.apiMessages = m.apiMessages[:1]
 		m.updateViewport()
 		m.textarea.Reset()
 		return nil, false

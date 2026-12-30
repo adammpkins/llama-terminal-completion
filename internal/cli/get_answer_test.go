@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -107,5 +108,36 @@ func TestTheModelListOpensWithoutTheLastFilter(t *testing.T) {
 	next, _ = m.Update(open)
 	if m = next.(chatModel); len(m.modelList.VisibleItems()) != 2 {
 		t.Errorf("%d models to choose from", len(m.modelList.VisibleItems()))
+	}
+}
+
+func TestClearKeepsTheSavedChat(t *testing.T) {
+	freshChats(t)
+	m := newTestChatModel(t)
+	say := func(q, a string) {
+		m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: q}, client.ChatMessage{Role: "assistant", Content: a})
+		m.save()
+	}
+	say("the long talk", "yes")
+	m.submit("/clear")
+	if len(m.apiMessages) != 1 {
+		t.Errorf("%d messages left after /clear", len(m.apiMessages))
+	}
+	say("something else", "sure")
+	if all := savedChats(t); len(all) != 2 {
+		t.Errorf("%d chats saved, want 2", len(all))
+	}
+}
+
+func TestAChatThatCannotBeSavedSaysSo(t *testing.T) {
+	freshChats(t)
+	m := newTestChatModel(t)
+	dir := t.TempDir()
+	put(t, filepath.Join(dir, "lt"), "a file where the folder should be")
+	conversationsConfigDirFunc = func() (string, error) { return dir, nil }
+	m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: "hi"})
+	m.save()
+	if m.err == nil || !strings.Contains(m.err.Error(), "not saved") {
+		t.Errorf("err = %v", m.err)
 	}
 }
