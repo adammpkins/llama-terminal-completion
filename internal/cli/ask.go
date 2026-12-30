@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -200,15 +199,4 @@ func getQuestion(args []string) (string, error) {
 }
 
 // readFromStdin reads all content from a reader
-func readFromStdin(r io.Reader) (string, error) {
-	reader := bufio.NewReader(r)
-	var builder strings.Builder
-	for {
-		line, err := reader.ReadString('\n')
-		builder.WriteString(line)
-		if err != nil {
-			break
-		}
-	}
-	return strings.TrimSpace(builder.String()), nil
-}
+func readFromStdin(r io.Reader) (string, error) { return readFromReader(r) }

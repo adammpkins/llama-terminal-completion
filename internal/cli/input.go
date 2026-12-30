@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -11,20 +10,16 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/fetch"
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // readFromReader reads all content from a reader
 func readFromReader(r io.Reader) (string, error) {
-	reader := bufio.NewReader(r)
-	var builder strings.Builder
-	for {
-		line, err := reader.ReadString('\n')
-		builder.WriteString(line)
-		if err != nil {
-			break
-		}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return "", fmt.Errorf("could not read the input: %w", err)
 	}
-	return strings.TrimSpace(builder.String()), nil
+	return strings.TrimSpace(textenc.Text(data)), nil
 }
 
 // Reference-expansion limits.
@@ -37,9 +32,10 @@ const (
 var referenceFetchFunc = fetch.Fetch
 
 // refPattern matches an @reference at a word boundary: start-of-string or
-// whitespace, then @, then a run of non-whitespace. An email like a@b.com is
+// whitespace, then @, then a run of non-whitespace, or anything in quotes: a
+// path can have spaces. An email like a@b.com is
 // not matched because the @ is preceded by a non-space character.
-var refPattern = regexp.MustCompile(`(^|\s)@(\S+)`)
+var refPattern = regexp.MustCompile(`(^|\s)@("[^"]+"|'[^']+'|\S+)`)
 
 // expandReferences scans input for @file, @glob, and @http(s) references,
 // appending the resolved content as labeled blocks after the original text. A
@@ -47,9 +43,20 @@ var refPattern = regexp.MustCompile(`(^|\s)@(\S+)`)
 // unreadable references are left untouched (and noted), so this is safe to run
 // on any input.
 func expandReferences(input string) (string, error) {
+	out, notices := expandNoted(input)
+	for _, n := range notices {
+		_, _ = fmt.Fprintln(os.Stderr, "Note: "+cleanLine(n))
+	}
+	return out, nil
+}
+
+// expandNoted is expandReferences for a frontend that shows the notices
+// itself: what was asked for and the model does not get, or not all of it.
+func expandNoted(input string) (string, []string) {
 	if !strings.Contains(input, "@") {
 		return input, nil
 	}
+	var notices []string
 
 	var blocks []string
 	total := 0
@@ -63,7 +70,11 @@ func expandReferences(input string) (string, error) {
 		if strings.HasSuffix(lead, "\\") {
 			continue
 		}
-		token = strings.TrimRight(token, ".,;:)]}\"'")
+		if quoted := len(token) > 2 && strings.ContainsRune(`"'`, rune(token[0])) && token[len(token)-1] == token[0]; quoted {
+			token = token[1 : len(token)-1]
+		} else {
+			token = strings.TrimRight(token, ".,;:)]}\"'")
+		}
 		if token == "" || seen[token] {
 			continue
 		}
@@ -72,13 +83,18 @@ func expandReferences(input string) (string, error) {
 		content, label, err := resolveReference(token)
 		if err != nil {
 			blocks = append(blocks, fmt.Sprintf("[@%s]\n(could not load: %v)", token, err))
+			if strings.ContainsAny(token, `./\*`) { // else it is rather a name than a file
+				notices = append(notices, fmt.Sprintf("@%s was not attached: %v", token, err))
+			}
 			continue
 		}
 		if len(content) > maxRefBytes {
-			content = content[:maxRefBytes] + "\n... [truncated]"
+			notices = append(notices, fmt.Sprintf("only the first %d KB of @%s were attached, of %d KB", maxRefBytes/1024, token, len(content)/1024))
+			content = strings.ToValidUTF8(content[:maxRefBytes], "") + "\n... [truncated]"
 		}
 		if total+len(content) > maxTotalBytes {
 			blocks = append(blocks, fmt.Sprintf("[@%s]\n(skipped: total reference size limit reached)", token))
+			notices = append(notices, fmt.Sprintf("@%s was not attached: the files together are larger than %d KB", token, maxTotalBytes/1024))
 			continue
 		}
 		total += len(content)
@@ -90,7 +106,7 @@ func expandReferences(input string) (string, error) {
 	if len(blocks) == 0 {
 		return out, nil
 	}
-	return out + referencedContentMark + strings.Join(blocks, "\n\n"), nil
+	return out + referencedContentMark + strings.Join(blocks, "\n\n"), notices
 }
 
 // referencedContentMark stands between what the user typed and the content
@@ -124,7 +140,7 @@ func resolveReference(token string) (content string, label string, err error) {
 			if err != nil {
 				return "", token, err
 			}
-			return string(data), matches[0], nil
+			return textenc.Text(data), matches[0], nil
 		}
 		// Multiple files: concatenate with per-file headers.
 		var b strings.Builder
@@ -133,7 +149,7 @@ func resolveReference(token string) (content string, label string, err error) {
 			if err != nil {
 				continue
 			}
-			fmt.Fprintf(&b, "// %s\n%s\n", p, string(data))
+			fmt.Fprintf(&b, "// %s\n%s\n", p, textenc.Text(data))
 		}
 		return b.String(), token + " (" + fmt.Sprint(len(matches)) + " files)", nil
 	}
@@ -142,5 +158,5 @@ func resolveReference(token string) (content string, label string, err error) {
 	if err != nil {
 		return "", token, err
 	}
-	return string(data), token, nil
+	return textenc.Text(data), token, nil
 }

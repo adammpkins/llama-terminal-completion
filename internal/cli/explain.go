@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 	"github.com/spf13/cobra"
 )
 
@@ -39,10 +40,11 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	}
 
 	// Read the file
-	content, err := os.ReadFile(filePath)
+	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
 	}
+	content := textenc.Text(data)
 
 	// Detect file type for context
 	ext := filepath.Ext(filePath)
@@ -52,10 +54,10 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	var userPrompt string
 	if question != "" {
 		userPrompt = fmt.Sprintf("Here is a %s file named `%s`:\n\n```%s\n%s\n```\n\nQuestion: %s",
-			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), string(content), question)
+			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), content, question)
 	} else {
 		userPrompt = fmt.Sprintf("Here is a %s file named `%s`:\n\n```%s\n%s\n```\n\nPlease explain what this file does, its key components, and any notable patterns or issues.",
-			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), string(content))
+			fileType, filepath.Base(filePath), strings.TrimPrefix(ext, "."), content)
 	}
 
 	// Create API client

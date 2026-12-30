@@ -421,13 +421,14 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 		input = next // /plan run: carry the plan out
 	}
 	typed := input
-	if expanded, err := expandReferences(input); err == nil {
-		input = expanded
-	}
+	input, notices := expandNoted(input)
 	m.err = nil // a new turn clears the previous error
 	m.entries = append(m.entries, &entry{kind: entryUser, text: typed})
 	if n := len(input) - len(typed); n > 0 {
 		m.note(fmt.Sprintf("  with %s characters of referenced content", formatThousands(int64(n))))
+	}
+	for _, n := range notices {
+		m.note("  " + n)
 	}
 	var cmds []tea.Cmd
 	m.turnShown = nil

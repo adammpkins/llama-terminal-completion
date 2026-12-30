@@ -580,7 +580,7 @@ Reference files and URLs directly in a prompt; they're fetched and inlined:
 lt ask "summarize @README.md and compare to @https://example.com/spec"
 ```
 
-This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Each is cut at 32 KB, all together at 128 KB. Use `\@` to write a literal `@`.
+This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Put a path with spaces in quotes: `@"my notes.txt"`. Each is cut at 32 KB, all together at 128 KB; `lt` tells you when something was cut or could not be read. Use `\@` to write a literal `@`.
 
 Only what you type is searched for references. Piped text and spoken text are sent as they are, so an `@word` in a log cannot pull in a local file.
 
