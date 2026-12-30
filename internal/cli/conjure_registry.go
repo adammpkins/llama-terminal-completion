@@ -146,7 +146,7 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) (bool, error) {
 	r.Usage = conjureUsage(r.Name, r.Usage)
 	code, _, err := conjure.Builder{Ask: conjureAsk}.Build(ctx, r, nil, "", "")
 	if err != nil {
-		return false, err
+		return false, conjureFailed(err)
 	}
 	if err := store.Save(r, code); err != nil {
 		return false, err

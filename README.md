@@ -494,6 +494,8 @@ There is also a public shelf of recipes, one file per command in the [lt-command
 
 Check the results with care: a command can be right on every example and still wrong on something nobody tried.
 
+Small models do worse at this. When yours seems to struggle (a use fails, or the two versions differ on four or more inputs, or it cannot make your corrections fit) lt says so and tells you how to try another one, with `lt -m <model> conjure ...`. It cannot tell you that one result is wrong: a model can be sure and mistaken.
+
 ### Without a network
 
 `lt` itself needs no network with a local model. To set up a computer that has none, fill a USB stick on one that does:

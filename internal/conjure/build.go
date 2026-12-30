@@ -17,6 +17,9 @@ import (
 type Builder struct {
 	// Ask sends a conversation to the model and returns its answer.
 	Ask func(ctx context.Context, messages []client.ChatMessage) (string, error)
+	// Unsure, if set, is called by Draft when the model seems to struggle
+	// with the command.
+	Unsure func()
 }
 
 // Plan is what the model makes of a wish, before any code.
@@ -166,6 +169,11 @@ func (b Builder) Draft(ctx context.Context, r Recipe, uses []Example) (code stri
 	if v.err != nil {
 		return "", nil, v.err
 	}
+	// A sign of a model that is too weak for this, not of a wrong result: a
+	// strong one rarely has a use that fails, or two versions far apart.
+	if b.Unsure != nil && w.err == nil && (failures(v.results)+failures(w.results) > 0 || differences(v.results, w.results) >= maxShown) {
+		b.Unsure()
+	}
 	var close, rest []Result
 	for i, res := range v.results {
 		if w.err == nil && w.results[i].Err == nil && (res.Err != nil || !res.agrees(w.results[i].Example)) {
@@ -179,6 +187,16 @@ func (b Builder) Draft(ctx context.Context, r Recipe, uses []Example) (code stri
 	}
 	results = append(close, rest...)
 	return v.code, results[:min(len(results), maxShown)], nil
+}
+
+// differences counts the uses that both ran and gave different results for.
+func differences(a, b []Result) (n int) {
+	for i := range a {
+		if a[i].Err == nil && b[i].Err == nil && !a[i].agrees(b[i].Example) {
+			n++
+		}
+	}
+	return n
 }
 
 func failures(results []Result) (n int) {

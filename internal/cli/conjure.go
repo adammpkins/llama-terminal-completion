@@ -387,6 +387,8 @@ func conjureInstead(ctx context.Context, name string, installed []string) (bool,
 // until it is right. before has the approved results of an earlier version: the
 // ones that are still the same are not shown again.
 func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r conjure.Recipe, uses, before []conjure.Example, code, change string) (bool, error) {
+	unsure := false
+	b.Unsure = func() { unsure = true }
 	for {
 		conjureSay("Writing and testing it ...\n")
 		var next string
@@ -402,7 +404,7 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 			next, results, err = b.Build(ctx, r, uses, code, change)
 		}
 		if err != nil {
-			return false, err
+			return false, conjureFailed(err)
 		}
 		code, change = next, ""
 		conjureSay("\n%s\n  %s\n", cleanLine(r.Usage), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
@@ -423,6 +425,10 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 		}
 		if len(kept) > 0 {
 			conjureSay("\nExamples that give the same as before: %d\n", len(kept))
+		}
+		if unsure {
+			conjureSay("\nThis model seems unsure here. %s\n", conjureOtherModel())
+			unsure = false
 		}
 		again := false
 		for !again {
