@@ -2,12 +2,15 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -24,8 +27,10 @@ var historyCmd = &cobra.Command{
 	Long: `View and manage your chat conversation history.
 
 Examples:
-  lt history list     List recent conversations
-  lt history clear    Clear all history`,
+  lt history list        List recent conversations
+  lt history show <id>   Show a saved conversation
+  lt history delete <id> Delete a saved conversation
+  lt history clear       Clear all history`,
 }
 
 var historyListCmd = &cobra.Command{
@@ -70,6 +75,7 @@ var historyListCmd = &cobra.Command{
 		}
 		fmt.Println()
 		fmt.Println("Resume with: lt chat --resume (agent chats: lt chat --agent --resume)")
+		fmt.Println("Show with:   lt history show <id>")
 		fmt.Println("Delete with: lt history delete <id>")
 		return nil
 	},
@@ -98,6 +104,75 @@ var historyClearCmd = &cobra.Command{
 	},
 }
 
+var historyShowCmd = &cobra.Command{
+	Use:   "show <id>",
+	Short: "Show a saved conversation",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		id := strings.TrimSpace(args[0])
+		if id == "" {
+			return fmt.Errorf("conversation ID cannot be empty")
+		}
+		conv, err := loadConversation(id)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("conversation not found: %s", cleanLine(id))
+			}
+			return err
+		}
+
+		out := cmd.OutOrStdout()
+		if conv.Title != "" {
+			_, _ = fmt.Fprintf(out, "Title: %s\n", cleanLine(conv.Title))
+		}
+		date := conv.UpdatedAt
+		if date.IsZero() {
+			date = conv.CreatedAt
+		}
+		if !date.IsZero() {
+			_, _ = fmt.Fprintf(out, "Date:  %s\n", date.Local().Format("2006-01-02 15:04"))
+		}
+		if conv.Model != "" {
+			_, _ = fmt.Fprintf(out, "Model: %s\n", cleanLine(conv.Model))
+		}
+		for _, m := range conv.Messages {
+			if m.Role == "system" {
+				continue
+			}
+			_, _ = fmt.Fprintf(out, "\n[%s]\n%s\n", cleanLine(m.Role), formatMessageBody(m))
+		}
+		return nil
+	},
+}
+
+func formatMessageBody(m client.ChatMessage) string {
+	var parts []string
+	if text := shellrun.Display(visibleText(m.Content)); text != "" {
+		parts = append(parts, text)
+	}
+	for _, p := range m.Parts {
+		if p.Type == "image_url" {
+			parts = append(parts, "[image]")
+		}
+	}
+	if len(m.ToolCalls) > 0 {
+		names := make([]string, 0, len(m.ToolCalls))
+		for _, tc := range m.ToolCalls {
+			if name := cleanLine(tc.Function.Name); name != "" {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			label := "tool call"
+			if len(names) > 1 {
+				label = "tool calls"
+			}
+			parts = append(parts, fmt.Sprintf("[%s: %s]", label, strings.Join(names, ", ")))
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 var historyDeleteCmd = &cobra.Command{
 	Use:   "delete <id>",
 	Short: "Delete a saved conversation",
@@ -115,6 +190,7 @@ var historyDeleteCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(historyCmd)
 	historyCmd.AddCommand(historyListCmd)
+	historyCmd.AddCommand(historyShowCmd)
 	historyCmd.AddCommand(historyClearCmd)
 	historyCmd.AddCommand(historyDeleteCmd)
 }
