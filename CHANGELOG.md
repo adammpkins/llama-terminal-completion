@@ -24,7 +24,7 @@ The full-screen chats have a new look, in the colours of the brand.
 - Release archives now hold `bin/lt` and `share/`, not `lt` at the top. A script that unpacks a release needs the new path.
 - One theme for `lt chat` and `lt chat --agent`, for dark and light terminals, from true colour down to 16 colours. `NO_COLOR` is respected: structure is then carried by weight alone.
 - Tool calls show their state: running, done, failed or declined. A run of calls reads as one group.
-- An approval has a pane of its own with the whole command, wrapped and never cut. A dangerous command is red and says so in words. The keys did not change: `y` approves, `r` reviews each change, any other key declines.
+- An approval has a pane of its own with the whole command, wrapped and never cut. A dangerous command is red and says so in words. `y` approves, `r` reviews each change, `n` or Esc declines. Any other key now does nothing; before, a stray Enter declined.
 - Changes under review are shown as green and red bands across the window.
 - `lt chat` shows the answer while it arrives, and the message box grows with what you type (Ctrl+J starts a new line).
 - Motion is small and stops by itself: a light on the edge of the pane while the agent works, an even flow of streamed text, a first light on the welcome screen. An idle chat uses no timer. `ui.motion: off` turns it off, and so does a system that asks for reduced motion.

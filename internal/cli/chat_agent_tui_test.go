@@ -214,7 +214,6 @@ func TestTUIConfirmDeclineSendsFalse(t *testing.T) {
 	m := newTestTUIModel()
 	m2, _ := m.Update(agentConfirmMsg{action: "write_file", detail: "x"})
 	m = m2.(agentChatModel)
-	// Any non-'y' key declines.
 	m2, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: string('n')})
 	m = m2.(agentChatModel)
 	select {

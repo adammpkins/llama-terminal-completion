@@ -181,7 +181,7 @@ func TestApprovalShowsTheWholeCommand(t *testing.T) {
 		next, _ = m.Update(agentConfirmMsg{action: "run_command", detail: cmd})
 		m = next.(agentChatModel)
 		flat := strings.Join(strings.Fields(strings.NewReplacer("│", " ", "\n", " ").Replace(screenText(m))), " ")
-		for _, want := range []string{cmd, "Dangerous command", "this command can destroy data", "y = approve", "any other key = decline"} {
+		for _, want := range []string{cmd, "Dangerous command", "this command can destroy data", "y = approve", "n = decline"} {
 			if !strings.Contains(flat, want) {
 				t.Errorf("width %d: %q is missing in\n%s", width, want, screenText(m))
 			}
@@ -388,8 +388,8 @@ func TestTUIPaletteOpensRunsAndCloses(t *testing.T) {
 	}
 }
 
-// While an approval waits, every key keeps its meaning: ctrl+k is "any other
-// key" and declines; it never opens something over the question.
+// While an approval waits, ctrl+k does nothing: it neither answers nor opens
+// something over the question.
 func TestTUIPaletteStaysOutOfApprovals(t *testing.T) {
 	m := newTestTUIModel()
 	next, _ := m.Update(agentConfirmMsg{action: "run_command", detail: "go test"})
@@ -399,13 +399,8 @@ func TestTUIPaletteStaysOutOfApprovals(t *testing.T) {
 	if m.ui.palette != nil {
 		t.Fatal("the palette opened over an approval")
 	}
-	select {
-	case ok := <-m.decision:
-		if ok {
-			t.Error("ctrl+k approved a command")
-		}
-	default:
-		t.Error("ctrl+k should decline like any other key")
+	if len(m.decision) != 0 || !m.awaitConfirm {
+		t.Error("ctrl+k answered the question")
 	}
 
 	running := newTestTUIModel()
@@ -413,6 +408,35 @@ func TestTUIPaletteStaysOutOfApprovals(t *testing.T) {
 	next, _ = running.Update(keyPress('k', tea.ModCtrl))
 	if next.(agentChatModel).ui.palette != nil {
 		t.Error("the palette opened during a turn")
+	}
+}
+
+// Only y approves and only n and Esc decline; the question outlasts any other
+// key.
+func TestTUIApprovalIgnoresStrayKeys(t *testing.T) {
+	for _, last := range []struct {
+		key  tea.KeyPressMsg
+		want bool
+	}{
+		{keyPress('y', 0), true},
+		{keyPress('n', 0), false},
+		{keyPress(tea.KeyEscape, 0), false},
+	} {
+		m := newTestTUIModel()
+		next, _ := m.Update(agentConfirmMsg{action: "run_command", detail: "go test"})
+		for _, stray := range []tea.KeyPressMsg{keyPress(tea.KeyEnter, 0), keyPress(tea.KeySpace, 0), keyPress('x', 0), keyPress('r', 0), keyPress(tea.KeyTab, 0)} {
+			next, _ = next.Update(stray)
+			if m = next.(agentChatModel); len(m.decision) != 0 || !m.awaitConfirm {
+				t.Fatalf("%q answered the question", stray.String())
+			}
+		}
+		next, _ = next.Update(last.key)
+		if m = next.(agentChatModel); m.awaitConfirm || len(m.decision) != 1 {
+			t.Fatalf("%q did not answer", last.key.String())
+		}
+		if got := <-m.decision; got != last.want {
+			t.Errorf("%q = %v, want %v", last.key.String(), got, last.want)
+		}
 	}
 }
 

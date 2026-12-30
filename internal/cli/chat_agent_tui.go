@@ -485,9 +485,13 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case m.change != nil && (key == "r" || key == "R"):
 				m.reviewing = true
 				m.showHunk()
-			default:
-				m.decide(key == "y" || key == "Y")
+			case key == "y" || key == "Y":
+				m.decide(true)
+			case key == "n" || key == "N" || key == "esc":
+				m.decide(false)
 			}
+			// Any other key does nothing: a stray one, such as Enter, must
+			// not answer for the user.
 			m.refresh()
 			return m, nil
 		}
@@ -1020,7 +1024,7 @@ func (m agentChatModel) footer() (string, *tea.Cursor) {
 		if m.change != nil {
 			keys = append(keys, th.strong.Render("r = review each change"))
 		}
-		keys = append(keys, th.mutedS.Render("any other key = decline"))
+		keys = append(keys, th.strong.Render("n = decline"))
 		body.WriteString("\n\n" + flow(keys, th.faintS.Render(" · "), inner))
 		b.WriteString(th.pane(kind, title, body.String(), width, nil) + "\n")
 		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "quit"}))
