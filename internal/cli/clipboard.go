@@ -45,7 +45,9 @@ func getClipboardCommand() (*exec.Cmd, error) {
 			return nil, fmt.Errorf("no clipboard tool found (install xclip or xsel)")
 		}
 	case "windows":
-		return exec.Command("cmd", "/c", "clip"), nil
+		// clip.exe takes UTF-8 for the old code page: "ü" arrives as "├╝".
+		return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"$r = New-Object IO.StreamReader([Console]::OpenStandardInput(), [Text.Encoding]::UTF8); Set-Clipboard -Value $r.ReadToEnd()"), nil
 	default:
 		return nil, fmt.Errorf("unsupported platform: %s", getOS())
 	}

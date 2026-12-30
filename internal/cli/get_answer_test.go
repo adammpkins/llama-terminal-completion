@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,5 +141,44 @@ func TestAChatThatCannotBeSavedSaysSo(t *testing.T) {
 	m.save()
 	if m.err == nil || !strings.Contains(m.err.Error(), "not saved") {
 		t.Errorf("err = %v", m.err)
+	}
+}
+
+func TestChatAttachesFiles(t *testing.T) {
+	m := newTestChatModel(t)
+	path := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(path, []byte("THE-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	typed := `what is in @"` + path + `" and @./missing.txt`
+	m.submit(typed)
+	if got := m.apiMessages[len(m.apiMessages)-1].Content; !strings.Contains(got, "THE-CONTENT") {
+		t.Errorf("the model gets %q", got)
+	}
+	if s := screenText(m); strings.Contains(s, "THE-CONTENT") || !strings.Contains(s, "characters of referenced content") || !strings.Contains(s, "was not attached") {
+		t.Errorf("screen:\n%s", s)
+	}
+	next, _ := m.Update(responseMsg{err: io.ErrUnexpectedEOF})
+	if m = next.(chatModel); m.textarea.Value() != typed || len(m.messages) != 0 || len(m.apiMessages) != 1 {
+		t.Errorf("after a failure: input %q, %+v", m.textarea.Value(), m.messages)
+	}
+}
+
+func TestPlainChatAttachesFiles(t *testing.T) {
+	agentSandbox(t)
+	if err := os.WriteFile("note.txt", []byte("THE-CONTENT"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = string(b)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	cfg.BaseURL = srv.URL
+	_ = runChatWithReader(bufio.NewReader(strings.NewReader("see @note.txt\nexit\n")), io.Discard)
+	if !strings.Contains(got, "THE-CONTENT") {
+		t.Errorf("the model gets %q", got)
 	}
 }

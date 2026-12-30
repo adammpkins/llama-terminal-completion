@@ -201,10 +201,14 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 			continue
 		}
 
-		// Add user message to history
+		// Add user message to history, with the files it names
+		sent, err := expandReferences(input)
+		if err != nil {
+			return err
+		}
 		messages = append(messages, client.ChatMessage{
 			Role:    "user",
-			Content: input,
+			Content: sent,
 		})
 
 		// Get response
@@ -241,6 +245,7 @@ func printChatHelpTo(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "  /clear  - Clear conversation history")
 	_, _ = fmt.Fprintln(w, "  /save   - Save conversation to history")
 	_, _ = fmt.Fprintln(w, "  /help   - Show this help")
+	_, _ = fmt.Fprintln(w, "  @file   - Attach a file or a web page")
 	_, _ = fmt.Fprintln(w, "  exit    - End the chat session")
 	_, _ = fmt.Fprintln(w)
 }

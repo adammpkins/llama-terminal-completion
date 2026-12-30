@@ -284,3 +284,32 @@ func TestConjureFixToWrite(t *testing.T) {
 		t.Errorf("%v %+v\n%s", err, r, text)
 	}
 }
+
+func TestConjureWhereNamesOnlyLinksInThePath(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(root, "real")
+	if err := os.MkdirAll(filepath.Join(root, "other"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	here := filepath.Join(root, "here")
+	if err := os.Symlink(real, here); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "other"), filepath.Join(real, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(here)
+	if got := conjureWhere(conjure.Change{Name: "f", Path: filepath.Join(real, "f")}); got != "f" {
+		t.Errorf("a linked current folder: %q", got)
+	}
+	other := filepath.Join(root, "other", "f")
+	if got := conjureWhere(conjure.Change{Name: "sub/f", Path: other}); got != "sub/f (really "+other+")" {
+		t.Errorf("a link in the path: %q", got)
+	}
+}

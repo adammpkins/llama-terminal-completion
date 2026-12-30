@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"encoding/base64"
 	"fmt"
+	"os"
 	"os/exec"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -177,5 +181,29 @@ func TestCopyToClipboardUnsupportedOS(t *testing.T) {
 	err := copyToClipboard("test")
 	if err == nil {
 		t.Fatal("Expected error for unsupported platform")
+	}
+}
+
+// Only on GitHub's own Windows machine: anywhere else it would replace what the
+// developer has copied.
+func TestClipboardKeepsUmlautsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("changes the real clipboard")
+	}
+	old := runClipboardCmd
+	t.Cleanup(func() { runClipboardCmd = old })
+	runClipboardCmd = func(cmd *exec.Cmd) error { return cmd.Run() }
+	const text = "Grüße – 日本 🦙 \"q\"\nzwei"
+	if err := copyToClipboard(text); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+		"[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Clipboard -Raw)))").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(out)))
+	if err != nil || string(got) != text {
+		t.Errorf("got %q, %v", got, err)
 	}
 }

@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The warning about dangerous commands also covers the home folder, the current folder, the one above and variables (`rm -rf ~`, `rm -rf .`, `Remove-Item * -Recurse`). `lt quick` ran those without asking.
 - The agent knows how to write `cmd //c` in Git Bash. `cmd /c` starts an empty prompt there.
 - The review of a change no longer says "only the line endings change" when a line moved.
+- `lt chat` attaches `@file` and `@url`, as `lt ask` and the agent do. Until now it sent only the name, without a word.
+- `lt copy` and `lt ask --copy` keep umlauts, accents and emoji on Windows.
 
 ## [2.4.0] - 2026-12-30
 

@@ -66,6 +66,7 @@ type chatModel struct {
 	conversationList     list.Model
 	messages             []chatMessage
 	apiMessages          []client.ChatMessage
+	typed                string // the last question, without the files it names
 	apiClient            *client.Client
 	loading              bool
 	loadingModels        bool
@@ -260,8 +261,16 @@ func (m *chatModel) submit(input string) (tea.Cmd, bool) {
 		return m.fetchModels(), false
 	}
 
+	m.typed = input
+	sent, notices := expandNoted(input)
+	if n := len(sent) - len(input); n > 0 {
+		notices = append([]string{fmt.Sprintf("with %s characters of referenced content", formatThousands(int64(n)))}, notices...)
+	}
 	m.messages = append(m.messages, chatMessage{Role: "user", Content: input})
-	m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: input})
+	if len(notices) > 0 {
+		m.messages = append(m.messages, chatMessage{Role: "system", Content: strings.Join(notices, "\n")})
+	}
+	m.apiMessages = append(m.apiMessages, client.ChatMessage{Role: "user", Content: sent})
 	m.stream, m.shown = "", 0
 	m.messages = append(m.messages, chatMessage{Role: "assistant", Content: ""})
 	m.textarea.Reset()
@@ -475,11 +484,15 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// No answer: the question goes back into the input, to send it again.
 			if n := len(m.apiMessages); n > 1 {
 				if m.textarea.Value() == "" {
-					m.textarea.SetValue(m.apiMessages[n-1].Content)
+					m.textarea.SetValue(m.typed)
 				}
 				m.apiMessages = m.apiMessages[:n-1]
 			}
-			m.messages = m.messages[:max(len(m.messages)-2, 0)]
+			m.messages = m.messages[:max(len(m.messages)-1, 0)]
+			for n := len(m.messages); n > 0 && m.messages[n-1].Role == "system"; n-- {
+				m.messages = m.messages[:n-1] // what was attached
+			}
+			m.messages = m.messages[:max(len(m.messages)-1, 0)]
 		} else {
 			if len(m.messages) > 0 {
 				m.messages[len(m.messages)-1].Content = msg.content
@@ -623,6 +636,7 @@ func (m *chatModel) draw(msg chatMessage, width int) string {
 		out = drawAnswer(th, msg.Content, width, false)
 	case "help":
 		out = helpText(th, [][2]string{
+			{"@file", "attach a file or a web page"},
 			{"/model", "choose a model"},
 			{"/history", "browse the saved conversations"},
 			{"/new", "start a new conversation"},

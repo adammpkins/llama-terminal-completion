@@ -173,10 +173,19 @@ func conjureName(name string) string {
 // the path leads somewhere else.
 func conjureWhere(c conjure.Change) string {
 	name := conjureName(c.Name)
-	if abs, err := filepath.Abs(c.Name); err == nil && c.Path != "" && !strings.EqualFold(abs, c.Path) {
-		name += " (really " + conjureName(c.Path) + ")"
+	abs, err := filepath.Abs(c.Name)
+	if err != nil || c.Path == "" || strings.EqualFold(abs, c.Path) {
+		return name
 	}
-	return name
+	if !filepath.IsAbs(c.Name) {
+		// That the current folder is reached through a link is no news.
+		if here, err := os.Getwd(); err == nil {
+			if here, err = filepath.EvalSymlinks(here); err == nil && strings.EqualFold(filepath.Join(here, c.Name), c.Path) {
+				return name
+			}
+		}
+	}
+	return name + " (really " + conjureName(c.Path) + ")"
 }
 
 func conjureDiff(changes []conjure.Change) string {
