@@ -7,12 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 // newTestTUIModel builds a model sized and ready, without a real terminal.
@@ -21,7 +20,6 @@ func newTestTUIModel() agentChatModel {
 		events:   make(chan tea.Msg, 16),
 		decision: make(chan bool, 1),
 		textarea: textarea.New(),
-		spinner:  spinner.New(),
 	}
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return updated.(agentChatModel)
@@ -53,7 +51,7 @@ func TestTUIHandlesTokenAndToolEvents(t *testing.T) {
 		t.Errorf("stream should be flushed on done, got %q", m.stream)
 	}
 
-	view := m.View()
+	view := screenText(m)
 	if view == "" {
 		t.Fatal("empty view")
 	}
@@ -67,7 +65,7 @@ func TestTUIEmptyTurnShowsNote(t *testing.T) {
 		mi, _ := m.Update(agentEventMsg{ev: ev})
 		m = mi.(agentChatModel)
 	}
-	joined := strings.Join(m.blocks, "\n")
+	joined := m.transcriptText()
 	if !strings.Contains(joined, "no response") {
 		t.Errorf("expected an empty-turn note, got blocks:\n%s", joined)
 	}
@@ -84,7 +82,7 @@ func TestTUIConfirmFlowUnblocksWorker(t *testing.T) {
 	}
 
 	// Pressing 'y' answers the worker (buffered decision chan) and exits mode.
-	m2, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	m2, _ = m.Update(tea.KeyPressMsg{Code: 'y', Text: string('y')})
 	m = m2.(agentChatModel)
 	if m.awaitConfirm {
 		t.Error("expected confirm mode to clear after answering")
@@ -136,14 +134,13 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 		events:   events,
 		decision: decision,
 		textarea: textarea.New(),
-		spinner:  spinner.New(),
 	}
 	mi, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = mi.(agentChatModel)
 
 	// Type a task and submit.
 	m.textarea.SetValue("list the dir")
-	mi, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mi, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = mi.(agentChatModel)
 	if !m.running {
 		t.Fatal("expected running after submit")
@@ -166,7 +163,7 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 	if m.toolCount != 1 {
 		t.Errorf("expected 1 tool call, got %d", m.toolCount)
 	}
-	transcript := strings.Join(m.blocks, "\n")
+	transcript := m.transcriptText()
 	if !strings.Contains(transcript, "list_dir") {
 		t.Errorf("transcript missing tool line; got:\n%s", transcript)
 	}
@@ -177,7 +174,7 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 
 func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
 	m := newTestTUIModel()
-	before := m.viewport.Height
+	before := m.viewport.Height()
 
 	args := `{"todos":[{"content":"Read the code","status":"completed"},{"content":"Write tests","status":"in_progress"},{"content":"Ship it","status":"pending"}]}`
 	mi, _ := m.Update(agentEventMsg{ev: agent.Event{
@@ -190,10 +187,10 @@ func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
 	if len(m.todos) != 3 {
 		t.Fatalf("todos = %d, want 3", len(m.todos))
 	}
-	if m.viewport.Height >= before {
-		t.Errorf("viewport height = %d, was %d: the task strip needs room", m.viewport.Height, before)
+	if m.viewport.Height() >= before {
+		t.Errorf("viewport height = %d, was %d: the task strip needs room", m.viewport.Height(), before)
 	}
-	view := m.View()
+	view := screenText(m)
 	for _, want := range []string{"Tasks 1/3", "Read the code", "Write tests", "Ship it"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)
@@ -217,8 +214,7 @@ func TestTUIConfirmDeclineSendsFalse(t *testing.T) {
 	m := newTestTUIModel()
 	m2, _ := m.Update(agentConfirmMsg{action: "write_file", detail: "x"})
 	m = m2.(agentChatModel)
-	// Any non-'y' key declines.
-	m2, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	m2, _ = m.Update(tea.KeyPressMsg{Code: 'n', Text: string('n')})
 	m = m2.(agentChatModel)
 	select {
 	case d := <-m.decision:

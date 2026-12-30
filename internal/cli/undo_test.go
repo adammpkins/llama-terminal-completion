@@ -238,3 +238,33 @@ func defaultToolRegistryForTest() *tools.Registry {
 	ws := &tools.Workspace{Root: "."}
 	return tools.DefaultRegistry(ws, nil)
 }
+
+// In a folder that is too big to copy the turn goes on, and the user hears
+// once that there is no undo.
+func TestCheckpointEmitterSaysUndoIsOff(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(n), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr := checkpoint.NewManager(dir, "default")
+	mgr.MaxFiles = 1
+	var notices []string
+	calls := 0
+	inner := func(e agent.Event) {
+		if e.Kind == agent.EventNotice {
+			notices = append(notices, e.Token)
+		} else {
+			calls++
+		}
+	}
+	for range 2 {
+		tr := newCheckpointEmitter(inner, defaultToolRegistryForTest(), mgr)
+		tr.emit(agentEvent(agent.EventToolRequested, "write_file", nil))
+		tr.finish()
+	}
+	if calls != 2 || len(notices) != 1 || !strings.Contains(notices[0], "too big") {
+		t.Errorf("%d calls, notices %q", calls, notices)
+	}
+}

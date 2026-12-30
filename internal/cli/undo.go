@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,18 +35,34 @@ func newCheckpointEmitter(inner func(agent.Event), registry *tools.Registry, mgr
 // with Risk >= RiskWrite and no capture was attempted in this turn yet, it
 // takes the snapshot first. The agent emits EventToolRequested synchronously
 // before it asks for confirmation and before it runs the tool, so the
-// snapshot always holds the state before the change. Capture failures are
-// ignored and never retried within the same turn.
+// snapshot always holds the state before the change. A failed capture does not
+// stop the turn and is not retried in it, but the user is told once that there
+// is no undo.
 func (e *checkpointEmitter) emit(ev agent.Event) {
 	if ev.Kind == agent.EventToolRequested && !e.captured && e.mgr != nil && e.registry != nil {
 		if tool, ok := e.registry.Get(ev.Tool); ok && tool.Risk() >= tools.RiskWrite {
 			e.captured = true
-			_, _ = e.mgr.Capture()
+			if _, err := e.mgr.Capture(); err != nil && !e.mgr.OffSaid && e.inner != nil {
+				e.mgr.OffSaid = true
+				e.inner(agent.Event{Kind: agent.EventNotice, Token: undoOffNotice(err)})
+			}
 		}
 	}
 	if e.inner != nil {
 		e.inner(ev)
 	}
+}
+
+// undoOffNotice says that a turn cannot be undone, and why.
+func undoOffNotice(err error) string {
+	why := fmt.Sprintf("the copy of the folder failed: %v", err)
+	switch {
+	case errors.Is(err, checkpoint.ErrHome):
+		why = checkpoint.ErrHome.Error()
+	case errors.Is(err, checkpoint.ErrTooBig):
+		why = checkpoint.ErrTooBig.Error()
+	}
+	return "Undo is off here: " + why + ". Start in a project folder, or run git init in this one, to have it."
 }
 
 // finish prunes old checkpoints if one was captured this turn. Safe with a
@@ -234,6 +251,7 @@ func runUndoRestore(cmd *cobra.Command, args []string) error {
 	}
 
 	// Save the current state first so this restore can be undone.
+	mgr.NoLimit = true // the user asked, and restoring without it could lose work
 	saved, err := mgr.Capture()
 	if err != nil {
 		return fmt.Errorf("save current state: %w", err)
@@ -246,12 +264,4 @@ func runUndoRestore(cmd *cobra.Command, args []string) error {
 	fmt.Println("✓ Working tree restored to checkpoint.")
 	fmt.Printf("To undo this restore: %s\n", undoCommand(strconv.Itoa(saved.Turn)))
 	return nil
-}
-
-// min returns the smaller of two ints (Go 1.21+ has builtin, but keep local for clarity).
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

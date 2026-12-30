@@ -17,6 +17,9 @@ const testProgram = "/no/such/lt"
 func TestMain(m *testing.M) {
 	ltProgram = func() (string, error) { return testProgram, nil }
 	client.DisableRetryBackoffForTest()
+	// Screens stand still in tests, whatever this machine's settings say;
+	// the tests of motion switch it on themselves.
+	systemReducedMotionFunc = func() bool { return true }
 	// Point every user folder at a temporary one: agent runs in tests append
 	// to the audit log, which must never be the developer's own.
 	dir, err := os.MkdirTemp("", "lt-cli-test")

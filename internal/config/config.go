@@ -43,7 +43,10 @@ type Config struct {
 	// Orchestration. Models are extra models subagents and swarms may use;
 	// GPUs tell the scheduler how much memory each card has.
 	Models []ModelEntry `mapstructure:"models"`
-	GPUs   []GPUEntry   `mapstructure:"gpus"`
+
+	// UI is the look of the full-screen chats.
+	UI   UIConfig   `mapstructure:"ui"`
+	GPUs []GPUEntry `mapstructure:"gpus"`
 }
 
 // ModelEntry declares one model the user can pin work to by Name.
@@ -59,6 +62,14 @@ type ModelEntry struct {
 	MaxParallel   int     `mapstructure:"max_parallel"` // requests at once; 0 = 1
 	ContextWindow int     `mapstructure:"context_window"`
 	GoodFor       string  `mapstructure:"good_for"` // a hint shown to the orchestrating model
+}
+
+// UIConfig is the look of the full-screen chats. An empty value means "auto".
+type UIConfig struct {
+	Theme  string `mapstructure:"theme"`  // auto, dark or light
+	Motion string `mapstructure:"motion"` // auto (follows the system's reduced-motion setting), on or off
+	Images string `mapstructure:"images"` // auto (pictures where the terminal can draw them) or off
+	Notify bool   `mapstructure:"notify"` // a desktop notification when the window is not focused
 }
 
 // GPUEntry declares one graphics card.
@@ -83,6 +94,7 @@ func DefaultConfig() *Config {
 		RepoMap:              true,
 		Subagents:            true,
 		Memory:               true,
+		UI:                   UIConfig{Theme: "auto", Motion: "auto", Images: "auto", Notify: true},
 	}
 }
 
@@ -152,6 +164,10 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
 	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
 	_ = viper.BindEnv("memory", "LT_MEMORY")
+	_ = viper.BindEnv("ui.theme", "LT_UI_THEME")
+	_ = viper.BindEnv("ui.motion", "LT_UI_MOTION")
+	_ = viper.BindEnv("ui.images", "LT_UI_IMAGES")
+	_ = viper.BindEnv("ui.notify", "LT_UI_NOTIFY")
 
 	// Read config file (ignore if not found)
 	if err := viper.ReadInConfig(); err != nil {

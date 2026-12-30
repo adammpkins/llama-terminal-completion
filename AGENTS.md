@@ -53,15 +53,23 @@ The client handles model-specific quirks:
 
 See `buildRequest()` for this logic. It matches on the model name.
 
-### Chat TUI (`internal/cli/chat_tui.go`)
+### Chat TUI (`internal/cli/chat_tui.go`, `chat_agent_tui.go`)
 
-Uses Charm.sh's Bubble Tea framework. Key concepts:
-- `chatModel` struct holds all state
-- `Update()` handles messages, returns new model
-- `View()` renders the UI string
-- Commands return `tea.Cmd` for async operations
+Bubble Tea 2 (`charm.land/bubbletea/v2`, with Lip Gloss, Bubbles and Glamour 2). Key concepts:
+- `chatModel` / `agentChatModel` hold all state; `Update()` returns the new model, `View()` a `tea.View` (text, cursor, pictures, window title).
+- Commands return `tea.Cmd` for async operations.
 
 The TUI only runs in TTY mode. Non-TTY falls back to simple chat mode.
+
+Both chats share these files; put new look there, not in a chat:
+- **`theme.go`**: the only place with colours. `newTheme(dark, profile)` builds the styles for a dark or light terminal and for true colour, 256, 16 or no colours (`tone` holds the four values of a colour). Panes (`pane`), the top hairline (`horizon`), key hints, the meter and the Glamour style sheet come from it. Never write a colour elsewhere; ask the theme.
+- **`tui_transcript.go`**: the conversation is a list of `entry` values (user, answer, tool call with a `toolState`, note, failure, hunk, picture), drawn by `drawTranscript` for a width and cached per entry. Change an entry and call `refresh`; do not append rendered strings.
+- **`tui_chrome.go`**: `tuiShared` is what both chats know about the terminal (theme, colour profile, pictures, focus, frames). `terminalSaid` takes the terminal's answers; `headerLine` and `welcomeScreen` draw the top line and the empty chat.
+- **`tui_images.go`**: pictures are `tea.Image` placements in `View().Images`; Bubble Tea picks the protocol (kitty graphics, iTerm2, Sixel, half blocks), asks the terminal with a timeout and removes them on exit. We only decide what to show and where (`placeImages` cuts them to the transcript). Limits: 16 MB a file, 40 megapixels, 4 pictures a turn. Nothing is fetched to be shown.
+- **`tui_motion.go`**: `motionEnabled` (config, then the system's reduced-motion setting through `systemReducedMotionFunc`). Frames (`frameMsg`) run only while a turn or the welcome moment needs them: `tuiShared.frame` returns nil to stop. Anything that moves must go through them, and must end.
+- **`tui_palette.go`**: the Ctrl+K list. It never opens while an approval waits or a turn runs.
+
+**Untrusted text**: everything a model, a tool, a server or a file wrote goes through `clean` or `cleanLine` (on top of `shellrun.Visible`) before it is styled. `TestTUIShowsNoEscapeSequencesOfTheModel` feeds escape sequences through every path; add yours to it.
 
 ### System Prompts
 
@@ -98,7 +106,8 @@ All three get their agent from `newAgentRuntime()` + `newAgent()` (`agent_runtim
 - **Plan mode** swaps the agent to `Registry.ReadOnly()`. The checkpoint emitter always gets the full registry, so it also sees writes by subagents.
 - **Failures** are `agent.FailureError` with a code; `cmd/lt/main.go` maps them to exit codes 3-6.
 - **Shell**: `shellrun.ResolveShell` picks one that exists; use `shellrun.Describe` in any prompt that asks a model for a command.
-- **TUI layout**: `viewportHeight` is derived from the rendered header and footer. Put new UI in `headerView`/`footerView`, pass long text through `wrap`, and `TestTUIFitsTheWindow` will tell you if it does not fit.
+- **TUI layout**: `viewportHeight` is derived from the rendered header and footer. Put new UI in `headerView`/`footerView`, wrap long text (`ansi.Wrap`, or `flow` for parts that must not break), and `TestTUIFitsTheWindow` will tell you if it does not fit.
+- **Context meter**: `EventDone` carries `ContextTokens` and `ContextWindow`; the TUI header shows them.
 
 ### Reliability & sessions
 
@@ -161,12 +170,16 @@ Change `buildRequest()` in `client.go`: it decides which token parameter and whe
 3. **Model List**: `/models` endpoint not available on all providers.
 4. **Temperature**: Some models (o1, gpt-5) don't accept temperature.
 5. **Token Params**: Newer models reject `max_tokens`, need `max_completion_tokens`.
+6. **TUI tests and motion**: `TestMain` of the cli package answers "reduced motion" for the system, so screens are still. A test that wants motion sets `m.ui.motion` itself.
+7. **Code blocks in 16 colours**: the highlighter only reads `#rrggbb`; `theme.markdown` brings its output down to the terminal's colours afterwards.
 
 ## Dependencies
 
 Key external packages:
 - `github.com/spf13/cobra` - CLI framework
 - `github.com/spf13/viper` - Configuration
-- `github.com/charmbracelet/bubbletea` - TUI framework
-- `github.com/charmbracelet/glamour` - Markdown rendering
-- `github.com/charmbracelet/lipgloss` - Terminal styling
+- `charm.land/bubbletea/v2` - TUI framework (also draws the pictures)
+- `charm.land/bubbles/v2` - text area, viewport, lists
+- `charm.land/glamour/v2` - Markdown rendering
+- `charm.land/lipgloss/v2` - Terminal styling
+- `golang.org/x/image` - WebP decoding and scaling of pictures

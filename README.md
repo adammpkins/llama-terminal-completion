@@ -37,7 +37,7 @@ lt cmd "compress all images in this folder"
 
 ### Install
 
-Download a ready-made binary for Windows, macOS or Linux from the [releases page](https://github.com/adammpkins/llama-terminal-completion/releases), unpack it and put `lt` on your `PATH`. Or build it:
+Download a ready-made binary for Windows, macOS or Linux from the [releases page](https://github.com/adammpkins/llama-terminal-completion/releases), unpack it and put its `bin` folder on your `PATH` (in 2.3.0 and earlier, `lt` is at the top instead). Keep the `share` folder next to `bin`: it holds the icon that some terminals show for `lt`. Or build it:
 
 ```bash
 # Quick install: needs git, make and Go 1.25 or later
@@ -49,7 +49,7 @@ cd llama-terminal-completion
 make install
 ```
 
-The quick install builds the `main` branch and installs to `/usr/local/bin` (set `INSTALL_DIR` to change it), so `lt version` shows `dev`. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Release files and `checksums.txt` are on the releases page.
+The quick install builds the `main` branch and installs to `/usr/local/bin` (set `INSTALL_DIR` to change it), so `lt version` shows `dev`. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Both put the icon in the `share` folder next to that `bin` folder. Release files and `checksums.txt` are on the releases page.
 
 ### First run
 
@@ -229,7 +229,7 @@ lt agent:
 
 lt chat:
   --agent           Enable tools in chat
-  -R, --resume      Resume a previous conversation (chat without --agent)
+  -R, --resume      Resume a previous conversation
   --session         Reuse and extend a named session for context
   -y, --yes, --max-iterations, --allow-outside, --mcp, --rag
                     As for lt agent; they need --agent
@@ -273,15 +273,30 @@ lt listen: --seconds (default 15) --file --language --model-file --device --ask 
 
 ### Chat
 
-`lt chat` is a full-screen chat in a terminal. Conversations are saved when you leave.
+`lt chat` is a full-screen chat in a terminal. The answer appears while it is written. Conversations are saved when you leave.
 
 | Input | Effect |
 |-------|--------|
+| Ctrl+K | Open the list of commands; type to filter it |
+| Ctrl+J | Start a new line in your message |
 | `/new`, `/clear` | Start a new conversation, or clear this one |
 | `/history`, Ctrl+H | Open a saved conversation |
 | `/model`, Ctrl+O | Switch model |
-| `/help` | List the commands |
+| `/llama` | Show the llama |
+| `/help` | List the commands and keys |
 | `exit`, `quit`, `q`, Esc, Ctrl+C | Leave |
+
+**Look.** The chats follow your terminal: a dark or a light theme, and as many colours as it has, down to 16 or none (`NO_COLOR`). On terminals that show pictures (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal) the llama mark greets you; elsewhere it is the llama in text. Little moves, and nothing when the chat is idle. The `ui` section of the config changes this:
+
+```yaml
+ui:
+  theme: auto    # auto | dark | light
+  motion: auto   # auto | on | off; auto follows the system's "reduce motion" setting
+  images: auto   # auto | off
+  notify: true   # tell the terminal when an answer is ready while you look elsewhere
+```
+
+The variables are `LT_UI_THEME`, `LT_UI_MOTION`, `LT_UI_IMAGES` and `LT_UI_NOTIFY`.
 
 When the output is not a terminal, `lt chat` is a plain line-by-line chat with `/clear`, `/save`, `/help` and `exit`.
 
@@ -480,13 +495,18 @@ The call arrives as JSON on stdin. A `pre_tool` hook that exits with 2 blocks th
 
 ```bash
 lt chat --agent              # read/write files, run commands, fetch URLs
+lt chat --agent --resume     # go on with a saved chat
 lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
+
+The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 
 ### Sessions
+
+Every chat is saved by itself: go on with one through `lt chat --resume` or `lt chat --agent --resume`, see them with `lt history list`, and delete them with `lt history delete <id>` or `lt history clear`. An agent chat includes what its tools read.
 
 Sessions keep context across separate runs. Pass `--session <name>` to `ask`, `agent` or `chat`:
 

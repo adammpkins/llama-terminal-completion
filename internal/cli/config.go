@@ -121,6 +121,14 @@ agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the w
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 
+# Look of the full-screen chats (lt chat, lt chat --agent)
+ui:
+  theme: auto         # auto (ask the terminal) | dark | light
+  motion: auto        # auto (follow the system's "reduce motion") | on | off
+  images: auto        # auto (pictures where the terminal shows them) | off
+  notify: true        # tell the terminal when an answer is ready or an approval
+                      # waits while you look at another window
+
 # ─────────────────────────────────────────────────────
 # Provider Examples:
 # ─────────────────────────────────────────────────────

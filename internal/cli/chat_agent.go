@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
@@ -101,6 +104,49 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 
 	planMode, havePlan := false, false
 
+	// Without --session the chat is saved by itself, after every turn.
+	saved, saveFailed := newAgentConversation(), false
+	persist := func() {
+		if serr := saveAgentChat(saved, messages); serr != nil && !saveFailed {
+			saveFailed = true
+			_, _ = fmt.Fprintf(output, "Could not save this chat: %v\n", serr)
+		}
+	}
+	listed := []Conversation(nil) // what the numbers of /resume stand for
+	resume := func(which string) {
+		if which == "" {
+			dir, _ := os.Getwd()
+			listed, err = agentConversations(dir)
+			if err != nil {
+				_, _ = fmt.Fprintf(output, "Error: %v\n", err)
+			} else if len(listed) == 0 {
+				_, _ = fmt.Fprintln(output, "No saved agent chats yet.")
+			}
+			listed = listed[:min(len(listed), 20)]
+			for i, c := range listed {
+				_, _ = fmt.Fprintf(output, "  %2d  %s  (%s)\n", i+1, cleanLine(c.Title), resumeHint(c, dir))
+			}
+			if len(listed) > 0 {
+				_, _ = fmt.Fprintln(output, "Go on with one: /resume <number>")
+			}
+			return
+		}
+		if n, nerr := strconv.Atoi(which); nerr == nil && n >= 1 && n <= len(listed) {
+			which = listed[n-1].ID
+		}
+		conv, notices, rerr := loadAgentConversation(which, base)
+		if rerr != nil {
+			_, _ = fmt.Fprintf(output, "Error: %v\n", rerr)
+			return
+		}
+		saved, messages = conv, slices.Clone(conv.Messages)
+		havePlan, mapReady = false, false
+		_, _ = fmt.Fprintf(output, "Continuing: %s\n", cleanLine(conv.Title))
+		for _, n := range notices {
+			_, _ = fmt.Fprintln(output, clean(n))
+		}
+	}
+
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintln(output, "╭────────────────────────────────────────────────────╮")
 	_, _ = fmt.Fprintln(output, "│           LlamaTerm Agentic Chat (tools)           │")
@@ -112,6 +158,9 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(output)
 	_, _ = fmt.Fprintln(output)
+	if resumeFlag {
+		resume("")
+	}
 
 	for {
 		prompt := "You: "
@@ -136,6 +185,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			messages = []client.ChatMessage{{Role: "system", Content: base}}
 			havePlan = false
 			mapReady = false
+			saved = newAgentConversation() // the old one stays saved
 			_, _ = fmt.Fprintln(output, "Chat history cleared.")
 			send = false
 		case input == "/tools":
@@ -143,11 +193,14 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 				_, _ = fmt.Fprintf(output, "  %-16s %s\n", t.Name(), t.Description())
 			}
 			send = false
+		case input == "/resume" || strings.HasPrefix(input, "/resume "):
+			resume(strings.TrimSpace(strings.TrimPrefix(input, "/resume")))
+			send = false
 		case input == "/undo":
 			printUndoList(output, cpMgr)
 			send = false
 		case input == "/help":
-			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /tools · /undo · /plan · /help")
+			_, _ = fmt.Fprintln(output, "Commands: exit · /clear · /resume · /tools · /undo · /plan · /help")
 			send = false
 		case input == "/plan" || strings.HasPrefix(input, "/plan "):
 			rest := strings.TrimSpace(strings.TrimPrefix(input, "/plan"))
@@ -221,6 +274,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 			if fe != nil && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(out) != "" {
 				messages = updated
 				mapReady = true
+				persist()
 				_, _ = fmt.Fprintln(output)
 				continue
 			}
@@ -231,6 +285,7 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 		}
 		messages = updated
 		mapReady = true
+		persist()
 		if planMode {
 			var notice string
 			notice, havePlan = planTurnNotice(rawInput, out)
@@ -260,6 +315,8 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			_, _ = fmt.Fprint(w, e.Token)
 		case agent.EventCompacted:
 			_, _ = fmt.Fprintf(w, "\033[2m↻ context compacted: about %s → %s tokens\033[0m\n", formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))
+		case agent.EventNotice:
+			_, _ = fmt.Fprintf(w, "\n\033[2m%s\033[0m\n", e.Token)
 		case agent.EventToolRequested:
 			produced = true
 			if e.Agent != "" {

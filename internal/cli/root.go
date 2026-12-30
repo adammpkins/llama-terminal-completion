@@ -84,9 +84,6 @@ Examples:
 			return err
 		}
 
-		// Initialize markdown renderer for terminal output
-		initMarkdownRenderer()
-
 		return nil
 	},
 }

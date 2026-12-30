@@ -63,6 +63,15 @@ func defaultExecGitEnv(dir string, env []string, args ...string) (string, error)
 type Manager struct {
 	Root      string // working directory (cwd at capture time)
 	SessionID string // session name (sanitized)
+
+	// Limits for copies outside git; 0 means the default.
+	MaxFiles      int
+	MaxBytes      int64 // of one checkpoint
+	MaxTotalBytes int64 // of all checkpoints of the session
+	// NoLimit copies any folder, for when the user asked for it.
+	NoLimit bool
+	// OffSaid is for the caller: the user knows that there is no undo here.
+	OffSaid bool
 }
 
 // NewManager creates a Manager for the given working directory and session.
@@ -179,7 +188,7 @@ func (m *Manager) List() ([]Checkpoint, error) {
 }
 
 // Prune keeps only the maxCount most recent checkpoints for the session,
-// deleting the rest.
+// deleting the rest. Copies outside git are also kept within a total size.
 func (m *Manager) Prune(maxCount int) error {
 	if maxCount <= 0 {
 		maxCount = MaxRetention
@@ -188,11 +197,10 @@ func (m *Manager) Prune(maxCount int) error {
 	if err != nil {
 		return err
 	}
-	if len(cps) <= maxCount {
-		return nil
-	}
 	// checkpoints are sorted newest-first; prune everything beyond maxCount
-	for _, c := range cps[maxCount:] {
+	keep := cps[:min(len(cps), maxCount)]
+	m.pruneSize(keep)
+	for _, c := range cps[len(keep):] {
 		if c.Backend == BackendGit {
 			_, _ = execGitFunc(m.Root, "update-ref", "-d", gitRef(m.SessionID, c.Turn))
 		} else if store, err := sidecarRoot(m.Root, m.SessionID); err == nil {

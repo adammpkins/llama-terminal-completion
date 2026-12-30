@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,10 @@ type Conversation struct {
 	UpdatedAt time.Time            `json:"updated_at"`
 	Model     string               `json:"model"`
 	Messages  []client.ChatMessage `json:"messages"`
+	// Agent marks a chat that was held with tools, Dir the folder it was
+	// held in.
+	Agent bool   `json:"agent,omitempty"`
+	Dir   string `json:"dir,omitempty"`
 }
 
 // Injectable functions for testing
@@ -55,8 +60,8 @@ func generateTitle(messages []client.ChatMessage) string {
 		if msg.Role == "user" {
 			title := msg.Content
 			// Truncate to 50 chars max
-			if len(title) > 50 {
-				title = title[:47] + "..."
+			if r := []rune(title); len(r) > 50 {
+				title = string(r[:47]) + "..."
 			}
 			// Remove newlines
 			title = strings.ReplaceAll(title, "\n", " ")
@@ -116,19 +121,28 @@ func listConversations() ([]Conversation, error) {
 func loadConversation(id string) (*Conversation, error) {
 	dir := getConversationsDir()
 
-	// Find file matching this ID
 	entries, err := conversationsReadDirFunc(dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read conversations directory: %w", err)
 	}
-
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), id) && strings.HasSuffix(entry.Name(), ".json") {
-			return loadConversationFromFile(filepath.Join(dir, entry.Name()))
-		}
+	if name := conversationFile(entries, id); name != "" {
+		return loadConversationFromFile(filepath.Join(dir, name))
 	}
 
 	return nil, fmt.Errorf("conversation not found: %s", id)
+}
+
+// conversationFile finds the file of an ID, or of the start of one that a user
+// typed, in the entries of the folder. It returns "" when there is none.
+func conversationFile(entries []os.DirEntry, id string) string {
+	for _, prefix := range []string{id + "_", id} { // "X" is not "X-2"
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), ".json") {
+				return entry.Name()
+			}
+		}
+	}
+	return ""
 }
 
 // loadConversationFromFile loads a conversation from a specific file path
@@ -150,13 +164,22 @@ func loadConversationFromFile(path string) (*Conversation, error) {
 func saveConversation(conv *Conversation) error {
 	// Ensure directory exists
 	dir := getConversationsDir()
-	if err := conversationsMkdirAllFunc(dir, 0755); err != nil {
+	if err := conversationsMkdirAllFunc(dir, 0o700); err != nil {
 		return fmt.Errorf("failed to create conversations directory: %w", err)
 	}
 
 	// Generate ID if new conversation
 	if conv.ID == "" {
 		conv.ID = generateConversationID()
+		// Two chats can start in the same second.
+		if entries, err := conversationsReadDirFunc(dir); err == nil {
+			taken := func(id string) bool {
+				return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.HasPrefix(e.Name(), id+"_") })
+			}
+			for base, n := conv.ID, 2; taken(conv.ID); n++ {
+				conv.ID = fmt.Sprintf("%s-%d", base, n)
+			}
+		}
 		conv.CreatedAt = time.Now()
 	}
 
@@ -170,8 +193,8 @@ func saveConversation(conv *Conversation) error {
 
 	// Create filename: ID_sanitized-title.json
 	safeTitle := sanitizeFilename(conv.Title)
-	if len(safeTitle) > 30 {
-		safeTitle = safeTitle[:30]
+	if r := []rune(safeTitle); len(r) > 30 {
+		safeTitle = string(r[:30])
 	}
 	filename := fmt.Sprintf("%s_%s.json", conv.ID, safeTitle)
 	path := filepath.Join(dir, filename)
@@ -185,7 +208,8 @@ func saveConversation(conv *Conversation) error {
 		return fmt.Errorf("failed to marshal conversation: %w", err)
 	}
 
-	return conversationsWriteFileFunc(path, data, 0644)
+	// It can hold what the tools read, so it is the user's alone.
+	return conversationsWriteFileFunc(path, data, 0o600)
 }
 
 // deleteConversationFiles removes any existing files for this ID except the current one
@@ -197,7 +221,7 @@ func deleteConversationFiles(id string, exceptPath string) error {
 	}
 
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), id) && strings.HasSuffix(entry.Name(), ".json") {
+		if strings.HasPrefix(entry.Name(), id+"_") && strings.HasSuffix(entry.Name(), ".json") {
 			fullPath := filepath.Join(dir, entry.Name())
 			if fullPath != exceptPath {
 				_ = conversationsRemoveFunc(fullPath)
@@ -215,14 +239,11 @@ func deleteConversation(id string) error {
 		return fmt.Errorf("failed to read conversations directory: %w", err)
 	}
 
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), id) && strings.HasSuffix(entry.Name(), ".json") {
-			path := filepath.Join(dir, entry.Name())
-			if err := conversationsRemoveFunc(path); err != nil {
-				return fmt.Errorf("failed to delete conversation: %w", err)
-			}
-			return nil
+	if name := conversationFile(entries, id); name != "" {
+		if err := conversationsRemoveFunc(filepath.Join(dir, name)); err != nil {
+			return fmt.Errorf("failed to delete conversation: %w", err)
 		}
+		return nil
 	}
 
 	return fmt.Errorf("conversation not found: %s", id)

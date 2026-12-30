@@ -205,6 +205,7 @@ type Agent struct {
 	pinned      TaskMetrics // the part of Metrics that pinned subagents used
 	windowAsked bool
 	tokenScale  float64 // real tokens per estimated token; 0 = not known yet
+	lastContext int     // prompt and answer tokens of the last counted request
 }
 
 // continueNudge is sent once when the model stops with an empty answer.
@@ -228,6 +229,9 @@ func (a *Agent) addUsage(u client.Usage) {
 	a.Metrics.PromptTokens += u.PromptTokens
 	a.Metrics.CompletionTokens += u.CompletionTokens
 	a.Metrics.TotalTokens += u.TotalTokens
+	if u.PromptTokens > 0 {
+		a.lastContext = u.PromptTokens + u.CompletionTokens
+	}
 }
 
 // auditTask writes the task_metrics row that closes a task, failed ones
@@ -245,6 +249,9 @@ func (a *Agent) auditTask(err error) {
 
 // emit delivers an event to the configured handler, if any.
 func (a *Agent) emit(e Event) {
+	if e.Kind == EventDone {
+		e.ContextTokens, e.ContextWindow = a.lastContext, a.ContextWindow
+	}
 	if a.Emit != nil {
 		a.Emit(e)
 	}
@@ -293,7 +300,8 @@ func (a *Agent) RunTurn(ctx context.Context, history []client.ChatMessage) ([]cl
 	return dropReasoning(messages, len(messages)), out, err
 }
 
-// withInstructions adds the AGENTS.md that applies to the agent's folder.
+// withInstructions tells the model which folder it works in, and adds the
+// AGENTS.md that applies there.
 func (a *Agent) withInstructions(system string) string {
 	dir := a.Dir
 	if dir == "" {
@@ -302,7 +310,7 @@ func (a *Agent) withInstructions(system string) string {
 			return system
 		}
 	}
-	return instructions.AppendToSystemPrompt(system, dir)
+	return instructions.AppendToSystemPrompt(instructions.WithFolder(system, dir), dir)
 }
 
 // answerOpenCalls gives every tool call of the last assistant message that has

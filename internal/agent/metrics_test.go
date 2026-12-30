@@ -76,3 +76,22 @@ func TestMetricsCostAndDuration(t *testing.T) {
 		t.Fatalf("recorded duration %d less than actual elapsed %d", a.Metrics.DurationMs, elapsed)
 	}
 }
+
+// The last event of a run says how full the model's window is, so a frontend
+// can show it without asking the agent.
+func TestDoneEventCarriesTheContextFill(t *testing.T) {
+	mc := newMockClient(t, client.Usage{PromptTokens: 900, CompletionTokens: 100, TotalTokens: 1000})
+	var done []Event
+	a := &Agent{Client: mc, Registry: tools.NewRegistry(), MaxIterations: 1, ContextWindow: 8000,
+		Emit: func(e Event) {
+			if e.Kind == EventDone {
+				done = append(done, e)
+			}
+		}}
+	if _, err := a.Run(context.Background(), "test"); err != nil {
+		t.Fatalf("run error: %v", err)
+	}
+	if len(done) != 1 || done[0].ContextTokens != 1000 || done[0].ContextWindow != 8000 {
+		t.Fatalf("done events = %+v, want one with 1000 of 8000 tokens", done)
+	}
+}

@@ -66,3 +66,33 @@ func AppendToSystemPrompt(base string, startDir string) string {
 	}
 	return base + "\n\n" + Header + "\n\n" + content
 }
+
+// folderLine starts the line that names the folder.
+const folderLine = "Your working directory is "
+
+// WithFolder says in a system prompt which folder the agent works in, so it
+// need not run a command to find out. A conversation that goes on in another
+// folder gets the new one; otherwise the prompt stays the same, byte for byte,
+// which keeps the server's prompt cache.
+func WithFolder(base, dir string) string {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	// A folder's name can hold a line break; it must not add lines here.
+	dir = strings.NewReplacer("\r", " ", "\n", " ").Replace(dir)
+	line := folderLine + dir
+
+	// Only the part before the project's own instructions is ours.
+	own, rest := base, ""
+	if i := strings.Index(base, "\n\n"+Header); i >= 0 {
+		own, rest = base[:i], base[i:]
+	}
+	if i := strings.LastIndex("\n"+own, "\n"+folderLine); i >= 0 {
+		end := len(own)
+		if n := strings.IndexByte(own[i:], '\n'); n >= 0 {
+			end = i + n
+		}
+		return own[:i] + line + own[end:] + rest
+	}
+	return own + "\n\n" + line + rest
+}

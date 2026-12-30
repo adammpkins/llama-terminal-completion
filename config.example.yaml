@@ -36,6 +36,14 @@ repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 memory: true          # keep notes about a project between sessions (see lt memory)
 
+# Look of the full-screen chats (lt chat, lt chat --agent)
+ui:
+  theme: auto         # auto (ask the terminal) | dark | light
+  motion: auto        # auto (follow the system's "reduce motion") | on | off
+  images: auto        # auto (pictures where the terminal shows them) | off
+  notify: true        # tell the terminal when an answer is ready or an approval
+                      # waits while you look at another window
+
 # More models, for lt swarm and for subagents (see "Several models" in the README)
 # gpus:
 #   - id: "0"

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/plans"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
 // say types text, sends it and pumps the event loop until the turn is over.
@@ -16,7 +16,7 @@ import (
 func say(t *testing.T, m agentChatModel, text string) agentChatModel {
 	t.Helper()
 	m.textarea.SetValue(text)
-	mi, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	mi, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = mi.(agentChatModel)
 	for i := 0; m.running && i < 200; i++ {
 		mi, _ = m.Update(waitForAgentMsg(m.events)())
@@ -71,15 +71,15 @@ func TestTUIPlanMode(t *testing.T) {
 	bodies, _ := agentSandbox(t, answer("the plan"), answer("built"))
 	driveTUI(t, func(m agentChatModel) agentChatModel {
 		m = say(t, m, "/plan")
-		if !strings.Contains(strings.ToLower(m.View()), "plan mode") {
-			t.Errorf("the screen must show plan mode:\n%s", m.View())
+		if !strings.Contains(strings.ToLower(screenText(m)), "plan mode") {
+			t.Errorf("the screen must show plan mode:\n%s", screenText(m))
 		}
 		if m.textarea.Value() != "" {
 			t.Error("/plan must leave an empty input box")
 		}
 		m = say(t, m, "add a flag")
 		m = say(t, m, "/plan run")
-		if strings.Contains(strings.ToLower(m.View()), "plan mode") {
+		if strings.Contains(strings.ToLower(screenText(m)), "plan mode") {
 			t.Error("plan mode must end when the plan runs")
 		}
 		return m
@@ -99,7 +99,7 @@ func TestTUIFailedTurnLeavesNoTrace(t *testing.T) {
 	bodies, _ := agentSandbox(t, toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), answer("fine"))
 	driveTUI(t, func(m agentChatModel) agentChatModel {
 		m = say(t, m, "BAD-TURN")
-		if m.err == nil || !strings.Contains(m.View(), "no_such_tool") {
+		if m.err == nil || !strings.Contains(screenText(m), "no_such_tool") {
 			t.Errorf("the failure must be visible, err = %v", m.err)
 		}
 		m = say(t, m, "again")
@@ -124,22 +124,23 @@ func TestTUIShowsNewEvents(t *testing.T) {
 		mi, _ := m.Update(agentEventMsg{ev: e})
 		m = mi.(agentChatModel)
 	}
-	if len(m.blocks) != 4 {
-		t.Fatalf("%d blocks, want 4: %q", len(m.blocks), m.blocks)
+	if len(m.entries) != 4 {
+		t.Fatalf("%d entries, want 4:\n%s", len(m.entries), m.transcriptText())
 	}
+	drawn := func(i int) string { return stripped(m.entries[i].draw(defaultTheme, 80)) }
 	for i, want := range []string{"12,000", "↳", "blocked by hook guard: no", "read_file"} {
-		if !strings.Contains(m.blocks[i], want) {
-			t.Errorf("block %d = %q, want %q in it", i, m.blocks[i], want)
+		if !strings.Contains(drawn(i), want) {
+			t.Errorf("entry %d = %q, want %q in it", i, drawn(i), want)
 		}
 	}
-	if strings.Contains(m.blocks[3], "↳") {
+	if strings.Contains(drawn(3), "↳") {
 		t.Error("only subagent calls are marked")
 	}
 }
 
 func TestTUIFooterCountsTokens(t *testing.T) {
 	m := newTestTUIModel()
-	if strings.Contains(m.View(), "tokens") {
+	if strings.Contains(screenText(m), "tokens") {
 		t.Error("no token count before a server reported one")
 	}
 	for range 2 {
@@ -148,8 +149,8 @@ func TestTUIFooterCountsTokens(t *testing.T) {
 		mi, _ := m.Update(agentEventMsg{ev: e})
 		m = mi.(agentChatModel)
 	}
-	if !strings.Contains(m.View(), "13,000 tokens") {
-		t.Errorf("the status line must show the session's 13,000 tokens:\n%s", m.View())
+	if !strings.Contains(screenText(m), "13,000 tokens used") {
+		t.Errorf("the status line must show the session's 13,000 tokens:\n%s", screenText(m))
 	}
 }
 
@@ -160,7 +161,7 @@ func TestTUIQuitMidTurnSavesOnlyAnsweredQuestions(t *testing.T) {
 	driveTUI(t, func(m agentChatModel) agentChatModel {
 		m = say(t, m, "one")
 		m.textarea.SetValue("two")
-		mi, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		mi, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		m = mi.(agentChatModel)
 		for { // let the worker finish, but quit before the screen hears of it
 			if _, done := waitForAgentMsg(m.events)().(agentTurnDoneMsg); done {
@@ -188,7 +189,7 @@ func TestTUIFitsTheWindow(t *testing.T) {
 		m = mi.(agentChatModel)
 		check := func(state string, wants ...string) {
 			t.Helper()
-			v := m.View()
+			v := screenText(m)
 			if w, h := lipgloss.Width(v), lipgloss.Height(v); w > size[0] || h > size[1] {
 				t.Errorf("%v %s: the screen is %dx%d", size, state, w, h)
 			}
@@ -211,9 +212,9 @@ func TestTUIFitsTheWindow(t *testing.T) {
 		m = mi.(agentChatModel)
 		check("tall approval", "LAST-LINE", "y = approve")
 		for range 30 {
-			mi, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgUp})
+			mi, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 			m = mi.(agentChatModel)
-			if strings.Contains(m.View(), "FIRST-LINE") {
+			if strings.Contains(screenText(m), "FIRST-LINE") {
 				break
 			}
 		}
@@ -228,7 +229,7 @@ func TestTUITypingDoesNotScroll(t *testing.T) {
 	}
 	m.refresh()
 	for _, r := range "bukd f" {
-		mi, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		mi, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = mi.(agentChatModel)
 	}
 	if !m.viewport.AtBottom() {

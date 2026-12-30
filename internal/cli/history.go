@@ -59,6 +59,9 @@ var historyListCmd = &cobra.Command{
 			if len(title) > 40 {
 				title = title[:37] + "..."
 			}
+			if conv.Agent {
+				title += " (agent)"
+			}
 
 			fmt.Printf("  %-18s │ %-10s │ %s\n",
 				conv.ID,
@@ -66,7 +69,7 @@ var historyListCmd = &cobra.Command{
 				title)
 		}
 		fmt.Println()
-		fmt.Println("Resume with: lt chat --resume")
+		fmt.Println("Resume with: lt chat --resume (agent chats: lt chat --agent --resume)")
 		fmt.Println("Delete with: lt history delete <id>")
 		return nil
 	},

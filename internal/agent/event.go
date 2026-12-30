@@ -27,6 +27,9 @@ const (
 	// conversation (shortening old tool output and/or summarizing) before a
 	// request; TokensBefore/TokensAfter carry the estimated prompt size.
 	EventCompacted
+	// EventNotice carries a remark for the user in Token, from what surrounds
+	// the agent: the model does not see it.
+	EventNotice
 )
 
 // Event is a structured signal emitted by the agent core. Frontends (the plain
@@ -81,4 +84,10 @@ type Event struct {
 	// around an EventCompacted.
 	TokensBefore int
 	TokensAfter  int
+
+	// ContextTokens and ContextWindow tell an EventDone how full the model's
+	// window is: the prompt and answer tokens of the last request the server
+	// counted, and the window's size. Either is 0 when it is not known.
+	ContextTokens int
+	ContextWindow int
 }

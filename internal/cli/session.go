@@ -78,7 +78,7 @@ func loadSession(name string) ([]client.ChatMessage, error) {
 // saveSession persists a session's messages.
 func saveSession(name, model string, messages []client.ChatMessage) error {
 	dir := getSessionsDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create sessions dir: %w", err)
 	}
 	s := Session{Name: name, Model: model, UpdatedAt: sessionsNowFunc(), Messages: messages}
@@ -86,7 +86,7 @@ func saveSession(name, model string, messages []client.ChatMessage) error {
 	if err != nil {
 		return fmt.Errorf("marshal session: %w", err)
 	}
-	if err := os.WriteFile(sessionPath(name), data, 0o644); err != nil {
+	if err := os.WriteFile(sessionPath(name), data, 0o600); err != nil {
 		return fmt.Errorf("write session: %w", err)
 	}
 	return nil
