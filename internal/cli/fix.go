@@ -72,7 +72,7 @@ IMPORTANT: Do NOT use any markdown formatting. No **bold**, no ### headers, no b
 
 	if cfg.Stream {
 		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
+			fmt.Print(answerText(content))
 		})
 		fmt.Println()
 	} else {
@@ -81,7 +81,7 @@ IMPORTANT: Do NOT use any markdown formatting. No **bold**, no ### headers, no b
 			return err
 		}
 		if len(resp.Choices) > 0 {
-			fmt.Println(resp.Choices[0].Message.Content)
+			fmt.Println(answerText(resp.Choices[0].Message.Content))
 		}
 	}
 

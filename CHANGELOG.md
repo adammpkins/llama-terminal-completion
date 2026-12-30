@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
 - `lt conjure search`, `lt conjure add <name>` and `lt conjure share` work with a public shelf of recipes, the [lt-commands](https://github.com/adammpkins/lt-commands) repository: search it, build a recipe by its name (shown and asked before anything is built), and print one of yours with a link where to paste it — it sends nothing. When the name you conjure is already on the shelf, lt offers that recipe first; a shelf that cannot be reached changes nothing. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
 
+### Fixed
+
+- Text from a model, a file or a web page can no longer steer your terminal. Control sequences in an answer, a saved chat or a session could set the clipboard, hide text or move the cursor; they now show as codes like `\x1b`. Output that you send to a file or another program stays as it was.
+- A chat whose first message holds a control character is saved on Windows too.
+- `lt history list` no longer cuts a title in the middle of a character.
+
 ## [2.4.0] - 2026-12-30
 
 The full-screen chats have a new look, in the colours of the brand.

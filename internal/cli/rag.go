@@ -122,7 +122,7 @@ var ragSearchCmd = &cobra.Command{
 		}
 		for _, r := range results {
 			printInfo(fmt.Sprintf("[%.3f] %s\n", r.Score, r.Record.Source))
-			fmt.Println(truncateForDisplay(r.Record.Text, 300))
+			fmt.Println(answerText(truncateForDisplay(r.Record.Text, 300)))
 			fmt.Println()
 		}
 		return nil

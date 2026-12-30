@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -17,6 +18,8 @@ const testProgram = "/no/such/lt"
 func TestMain(m *testing.M) {
 	ltProgram = func() (string, error) { return testProgram, nil }
 	client.DisableRetryBackoffForTest()
+	// Tests must not replace what the developer has on the clipboard.
+	runClipboardCmd = func(*exec.Cmd) error { return nil }
 	// Screens stand still in tests, whatever this machine's settings say;
 	// the tests of motion switch it on themselves.
 	systemReducedMotionFunc = func() bool { return true }

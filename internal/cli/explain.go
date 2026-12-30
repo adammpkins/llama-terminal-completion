@@ -78,7 +78,7 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	if cfg.Stream {
 		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
 			receivedContent = true
-			fmt.Print(content)
+			fmt.Print(answerText(content))
 		})
 		fmt.Println()
 		if err != nil {
@@ -97,7 +97,7 @@ func runExplain(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		if len(resp.Choices) > 0 {
-			fmt.Println(resp.Choices[0].Message.Content)
+			fmt.Println(answerText(resp.Choices[0].Message.Content))
 		} else {
 			printError("No response received. The file may be too large for the model's context window.\n")
 		}

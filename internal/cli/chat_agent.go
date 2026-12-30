@@ -14,6 +14,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 )
 
 // buildAgentRuntime assembles the workspace + tool registry shared by every
@@ -312,18 +313,18 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			if strings.TrimSpace(e.Token) != "" {
 				produced = true
 			}
-			_, _ = fmt.Fprint(w, e.Token)
+			_, _ = fmt.Fprint(w, shellrun.Display(e.Token))
 		case agent.EventCompacted:
 			_, _ = fmt.Fprintf(w, "\033[2m↻ context compacted: about %s → %s tokens\033[0m\n", formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))
 		case agent.EventNotice:
-			_, _ = fmt.Fprintf(w, "\n\033[2m%s\033[0m\n", e.Token)
+			_, _ = fmt.Fprintf(w, "\n\033[2m%s\033[0m\n", shellrun.Display(e.Token))
 		case agent.EventToolRequested:
 			produced = true
 			if e.Agent != "" {
 				// Subagent calls are indented under the main agent's line.
-				_, _ = fmt.Fprintf(w, "\033[96m  ↳ %s %s\033[0m\n", e.Tool, e.Args)
+				_, _ = fmt.Fprintf(w, "\033[96m  ↳ %s %s\033[0m\n", cleanLine(e.Tool), cleanLine(e.Args))
 			} else {
-				_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", e.Tool, e.Args)
+				_, _ = fmt.Fprintf(w, "\033[96m→ %s %s\033[0m\n", cleanLine(e.Tool), cleanLine(e.Args))
 			}
 		case agent.EventToolResult:
 			if e.Declined {
@@ -331,14 +332,14 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			} else if e.Err != nil {
 				// A hook blocked the call; show its reason next to the line.
 				if msg := e.Err.Error(); isHookBlock(msg) {
-					_, _ = fmt.Fprintf(w, "  (%s)\n", msg)
+					_, _ = fmt.Fprintf(w, "  (%s)\n", shellrun.Display(msg))
 				}
 			}
 		case agent.EventError:
 			if e.Code != "" {
-				_, _ = fmt.Fprintf(w, "\nError [%s]: %v\n", e.Code, e.Err)
+				_, _ = fmt.Fprintf(w, "\nError [%s]: %s\n", e.Code, shellrun.Display(fmt.Sprint(e.Err)))
 			} else {
-				_, _ = fmt.Fprintf(w, "\nError: %v\n", e.Err)
+				_, _ = fmt.Fprintf(w, "\nError: %s\n", shellrun.Display(fmt.Sprint(e.Err)))
 			}
 		case agent.EventDone:
 			if e.Code != "" {

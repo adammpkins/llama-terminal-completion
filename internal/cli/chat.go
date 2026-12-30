@@ -9,6 +9,7 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -213,14 +214,14 @@ func runChatWithReader(reader *bufio.Reader, output io.Writer) error {
 
 		if cfg.Stream {
 			err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-				_, _ = fmt.Fprint(output, content)
+				_, _ = fmt.Fprint(output, shellrun.Display(content))
 				responseBuilder.WriteString(content)
 			})
 		} else {
 			resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
 			if err == nil && len(resp.Choices) > 0 {
 				content := resp.Choices[0].Message.Content
-				_, _ = fmt.Fprint(output, content)
+				_, _ = fmt.Fprint(output, shellrun.Display(content))
 				responseBuilder.WriteString(content)
 			}
 		}
