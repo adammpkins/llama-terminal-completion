@@ -88,7 +88,7 @@ func TestConjureRunSaysWhenItGotNothing(t *testing.T) {
 	}{{true, nil, true}, {false, nil, false}, {true, []string{"a.txt"}, false}, {true, []string{"empty.txt"}, false}} {
 		conjureTerminal = func() bool { return tt.terminal }
 		_, text, err := conjureOutput(t, func() error { return conjureRun("shout", tt.args, false) })
-		if err != nil || strings.Contains(text, "| lt conjure run shout") != tt.hint || !tt.hint && text != "" {
+		if err != nil || strings.Contains(text, "| lt conjure run shout") != tt.hint || !tt.hint && text != "" && text != "(shout printed nothing)\n" {
 			t.Errorf("terminal %v, args %v: %q %v", tt.terminal, tt.args, text, err)
 		}
 	}

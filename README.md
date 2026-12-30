@@ -453,6 +453,15 @@ echo "Hello World" | lt conjure run slug
 
 Your model writes the command twice, `lt` tries both versions on several inputs, and shows you what comes out. Where the two disagree you are asked to look closely, and `lt` asks which one is right before it saves. Answer `y` to keep the command, type a number to correct one result, or `t` to say what is wrong. The results you approve stay with the command as its examples: `lt conjure fix slug "keep dots"` shows you every one of them that a change affects.
 
+Show it the real thing if you can. The command is then made for the text you have, and the first result you check is the one for that text:
+
+```bash
+lt conjure errors "count the errors per component" < app.log   # a pipe works too
+lt conjure artists "listening time per artist" --sample music.json
+```
+
+In PowerShell, use `--sample` or a pipe (`Get-Content app.log | lt conjure ...`). When your wish is about a file in the current folder, `lt` offers it as a sample and asks first. The first lines of a sample (at most 2,000 bytes) go to the model you use, and for a table also the names of the columns and the shapes of their values, such as `9.9` for a number. Results for your own text can go there too when a version has to be corrected. The sample is not saved with the command. Without one, `lt` tells you what it takes for granted about your text, and you can correct it.
+
 From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot start programs or reach the network.
 
 A command can also write files, if that is what you ask for:

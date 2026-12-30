@@ -70,9 +70,14 @@ var conjureCmd = &cobra.Command{
 
 Your model writes the command, lt tries it on a few inputs, and you say whether
 the results are right. From then on it runs at once, without a model and without
-the network. A command gets text and the files you name, and answers with text.
-It cannot start programs or use the network. It writes files only if you asked
-for a command that does, and then shows you every change and asks first.
+the network. Show lt the text that it is for, with a pipe or --sample: then the
+model knows what it looks like, and the first result you check is a real one.
+lt offers a file of the folder you are in when what you ask for is about one. A
+sample's first lines go to your model; the sample is not saved.
+
+A command gets text and the files you name, and answers with text. It cannot
+start programs or use the network. It writes files only if you asked for a
+command that does, and then shows you every change and asks first.
 
 lt looks for an existing program first and tells you how to install it instead.
 After it saved a new command, it asks whether you want to submit the recipe to
@@ -81,6 +86,7 @@ the public shelf. Nothing is sent without your yes.
 Examples:
   lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
   echo "Hello World" | lt conjure run slug
+  cat films.csv | lt conjure biggest "the Path of the row with the largest GB"
   lt conjure fix slug "keep dots"
   lt conjure search csv      # find a shared recipe instead of making one
   lt conjure sortfile "sort the lines of the file in place"
@@ -156,6 +162,12 @@ For cmd.exe, scripts and editors, see lt conjure link.`,
 			RunE: runConjureHook,
 		},
 	)
+	for _, c := range conjureCmd.Commands() {
+		if c.Name() == "fix" {
+			c.Flags().StringVar(&conjureSamplePath, "sample", "", "File with real text to try it on")
+		}
+	}
+	conjureCmd.Flags().StringVar(&conjureSamplePath, "sample", "", "File with real text to try it on")
 	rootCmd.AddCommand(conjureCmd)
 }
 
@@ -267,8 +279,9 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 	if err := conjure.ValidName(name); err != nil {
 		return false, err
 	}
-	if !conjureTerminal() {
-		return false, fmt.Errorf("lt conjure asks you to check the results, so it needs the keyboard: run it in a terminal, without a pipe.\nOnce it is made, pipe text to it:  <a command> | lt conjure run %s", name)
+	given, err := conjureGiven("lt conjure")
+	if err != nil {
+		return false, err
 	}
 	store := conjureStore()
 	if store.Has(name) {
@@ -292,7 +305,6 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 			return false, err
 		}
 	}
-	var err error
 	if wish == "" {
 		if wish, err = conjureLine("What should " + name + " do? "); err != nil {
 			return false, err
@@ -304,7 +316,7 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 
-	if ok, err := conjureInstead(ctx, name, nil); err != nil || !ok {
+	if ok, err := conjureInstead(ctx, name, nil, nil); err != nil || !ok {
 		return false, err
 	}
 	if e, ok := registryOffer(ctx, name); ok {
@@ -322,21 +334,40 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 			return conjureAddRecipe(ctx, r)
 		}
 	}
-	conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
 	b := conjure.Builder{Ask: conjureAsk}
-	plan, err := b.Plan(ctx, name, wish)
-	if err != nil {
+	if b.Sample, err = conjureSample(given, wish); err != nil {
 		return false, err
 	}
-	if plan.Cannot != "" {
-		return false, fmt.Errorf("lt cannot make this: %s.\nThe agent can run programs and look around, and asks first. Try: %s",
-			strings.TrimRight(cleanLine(plan.Cannot), "."), conjureAgentLine(wish))
+	var plan conjure.Plan
+	for {
+		conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
+		if plan, err = b.Plan(ctx, name, wish); err != nil {
+			return false, err
+		}
+		if plan.Cannot != "" {
+			return false, fmt.Errorf("lt cannot make this: %s.\nThe agent can run programs and look around, and asks first. Try: %s",
+				strings.TrimRight(cleanLine(plan.Cannot), "."), conjureAgentLine(wish))
+		}
+		if plan.Expects == "" {
+			break
+		}
+		really, err := conjureExpects(plan.Expects)
+		if err != nil {
+			return false, err
+		}
+		if really == "" {
+			plan.About += "\n" + plan.Expects
+			break
+		}
+		wish += "\n" + really
 	}
 	for _, other := range plan.Existing {
 		if other == name || conjure.ValidName(other) != nil {
 			continue
 		}
-		if ok, err := conjureInstead(ctx, other, programs); err != nil || !ok {
+		if ok, err := conjureInstead(ctx, other, programs, func(p *conjure.Package) bool {
+			return p.About != "" && b.Fits(ctx, wish, other, cleanLine(p.Name+", from "+p.Publisher+": "+p.About))
+		}); err != nil || !ok {
 			return false, err
 		}
 	}
@@ -372,8 +403,9 @@ func conjureUsage(name, usage string) string {
 }
 
 // conjureInstead looks for a program that does the job already. It reports
-// whether to go on with a new command.
-func conjureInstead(ctx context.Context, name string, installed []string) (bool, error) {
+// whether to go on with a new command. A program that fits says no to is not
+// shown: it only has the same name as the one that the model meant.
+func conjureInstead(ctx context.Context, name string, installed []string, fits func(*conjure.Package) bool) (bool, error) {
 	if slices.Contains(installed, name) {
 		return conjureYes(fmt.Sprintf("You already have %s, which may do this. Make your own anyway?", name))
 	}
@@ -382,7 +414,7 @@ func conjureInstead(ctx context.Context, name string, installed []string) (bool,
 		conjureSay("Could not check whether %s is an existing program: %s\n", name, cleanLine(err.Error()))
 		return true, nil
 	}
-	if p == nil {
+	if p == nil || fits != nil && !fits(p) {
 		return true, nil
 	}
 	if p.Guess {
@@ -445,6 +477,9 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 		})
 		for n, res := range results {
 			conjureSay("\n%d  %s\n%s", n+1, conjureUse(r.Name, res.Example), conjureGives(res, r.Writes))
+			if res.Real && res.Err == nil && !r.Writes && strings.TrimSpace(res.Gives) == "" {
+				conjureSay("   Look closely: it gives nothing for your own text.\n")
+			}
 			if i := conjureFind(before, res.Example); i >= 0 {
 				conjureSay("%s", conjureResult("before", before[i], r.Writes))
 			}
@@ -473,7 +508,7 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 			}
 			switch n, nerr := strconv.Atoi(answer); {
 			case strings.EqualFold(answer, "y"):
-				right, rebuild, err := conjureSettle(results)
+				right, rebuild, wrong, err := conjureSettle(results)
 				if err != nil {
 					return false, err
 				}
@@ -487,8 +522,9 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 				}
 				// The code does not give all of that yet. Once it does, there is
 				// nothing left to ask.
+				change = wrong
 				uses = slices.DeleteFunc(slices.Clone(uses), func(e conjure.Example) bool {
-					return slices.ContainsFunc(results, func(res conjure.Result) bool { return sameUse(e, res.Example) })
+					return !e.Real && slices.ContainsFunc(results, func(res conjure.Result) bool { return sameUse(e, res.Example) })
 				})
 				approved, again = true, true
 			case strings.EqualFold(answer, "n"):
@@ -505,6 +541,10 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 				}
 			case nerr == nil && n >= 1 && n <= len(results):
 				other := results[n-1].Other
+				if r.Writes && results[n-1].Real {
+					conjureSay("That is your own text, which is not kept in the recipe: type t and say what is wrong.\n")
+					continue
+				}
 				if r.Writes {
 					var second *conjure.Example
 					if other != nil {
@@ -537,9 +577,12 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 				if want == "" && other != nil {
 					fixed.Gives = *other
 				}
+				if again = true; fixed.Real {
+					change = conjureOwnTextWrong(results[n-1].Gives, fixed.Gives)
+					continue
+				}
 				r.Examples = append(r.Examples, fixed)
 				uses = slices.DeleteFunc(slices.Clone(uses), func(e conjure.Example) bool { return sameUse(e, fixed) })
-				again = true
 			}
 		}
 	}
@@ -547,32 +590,38 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 
 // conjureSettle gives the examples that the user approves with y. Where two
 // versions disagree at least one is wrong, and y alone does not say which. It
-// also reports whether one of them is not what the code gives now.
-func conjureSettle(results []conjure.Result) (right []conjure.Example, rebuild bool, err error) {
+// also reports whether one of them is not what the code gives now, and what is
+// wrong about the result for the user's own text, which is no example to keep.
+func conjureSettle(results []conjure.Result) (right []conjure.Example, rebuild bool, wrong string, err error) {
 	for i, res := range results {
 		answer := "1"
 		if res.Other != nil {
 			for answer = ""; !slices.Contains([]string{"1", "2", "s"}, answer); {
 				answer, err = conjureLine(fmt.Sprintf(`Number %d: which is right? [1 = "gives", 2 = "or", s = leave this one out, n = stop] `, i+1))
 				if err != nil {
-					return nil, false, err
+					return nil, false, "", err
 				}
 				if answer = strings.ToLower(answer); answer == "n" {
-					return nil, false, errConjureStopped
+					return nil, false, "", errConjureStopped
 				}
 			}
 		}
 		e := res.Example
 		switch {
 		case answer == "2":
+			if e.Real {
+				wrong = conjureOwnTextWrong(e.Gives, *res.Other)
+			}
 			e.Gives, e.Changes = *res.Other, res.OtherChanges
 			rebuild = true
 		case answer == "s", res.Err != nil: // a failure is no example of what to do
 			continue
 		}
-		right = append(right, e)
+		if !e.Real {
+			right = append(right, e)
+		}
 	}
-	return right, rebuild, nil
+	return right, rebuild, wrong, nil
 }
 
 func sameUse(a, b conjure.Example) bool {
@@ -594,6 +643,20 @@ func conjureUse(name string, e conjure.Example) string {
 	}
 	var b strings.Builder
 	b.WriteString(cleanLine(line) + "\n")
+	if e.Real {
+		text, from := e.Stdin, "the text you gave"
+		for _, a := range e.Args {
+			if t, ok := e.Files[a]; ok { // the first file is the real one, others are made up
+				text, from = t, "your file "+cleanLine(a)
+				break
+			}
+		}
+		size := "1 line"
+		if n := strings.Count(strings.TrimRight(text, "\n"), "\n") + 1; n > 1 {
+			size = fmt.Sprintf("%d lines", n)
+		}
+		return b.String() + fmt.Sprintf("   input  | %s (%s)", from, size)
+	}
 	if e.Stdin != "" {
 		b.WriteString(conjureText("input", e.Stdin))
 	}
@@ -666,6 +729,9 @@ func conjureRun(name string, args []string, yes bool) error {
 	}
 	if out == "" && len(args) == 0 && conjureTerminal() && slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return e.Stdin != "" }) {
 		conjureSay("%s got no text. Pipe some in:  <a command> | lt conjure run %s\n", r.Name, r.Name)
+	}
+	if out == "" && (stdin != "" || len(args) > 0) && conjureShown() {
+		conjureSay("(%s printed nothing)\n", r.Name)
 	}
 	return conjurePrint(out)
 }
@@ -790,8 +856,9 @@ func conjureFix(ctx context.Context, name, wrong string) error {
 	if err != nil {
 		return err
 	}
-	if !conjureTerminal() {
-		return errors.New("lt conjure fix asks you to check the results: run it in a terminal")
+	given, err := conjureGiven("lt conjure fix")
+	if err != nil {
+		return err
 	}
 	if wrong == "" {
 		if wrong, err = conjureLine("What is wrong with " + name + "? "); err != nil {
@@ -803,8 +870,11 @@ func conjureFix(ctx context.Context, name, wrong string) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
-	conjureSay("Planning the change with %s ...\n", cleanLine(cfg.Model))
 	b := conjure.Builder{Ask: conjureAsk}
+	if b.Sample, err = conjureSample(given, wrong+"\n"+r.About); err != nil {
+		return err
+	}
+	conjureSay("Planning the change with %s ...\n", cleanLine(cfg.Model))
 	plan, err := b.Plan(ctx, name, r.About+"\nThe command exists already. Change it so that: "+wrong+"\nKeep the rest, and use the change in every one of the uses.")
 	if err != nil {
 		return err

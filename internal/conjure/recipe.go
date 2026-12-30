@@ -20,4 +20,6 @@ type Example struct {
 	Gives string            `yaml:"gives" json:"-"`
 	// Changes holds the whole new text of every file that the command changes or makes.
 	Changes map[string]string `yaml:"changes,omitempty" json:"-"`
+	// Real marks a use with the user's own text. It is never saved.
+	Real bool `yaml:"-" json:"-"`
 }

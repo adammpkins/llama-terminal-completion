@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.2] - 2026-12-30
+
+### Added
+
+- `lt conjure` can look at your real text while it makes a command, so that it does not have to guess what a column or a field is called. Pipe the text in, name a file with `--sample`, or say yes when lt offers a file of the current folder that your wish is about. It works with any text: tables, logs, JSON, settings, notes. The first result you check is the one for your own text. `lt conjure fix` takes a sample in the same way.
+- Without a sample, lt tells you what the new command takes for granted about your text, and you can correct it before anything is written.
+
+The first lines of a sample (at most 2,000 bytes) go to the model you use. For a table, so do the names of all columns and the shapes of their values, such as `9.9` for a number. Results for your own text can go there too when a version has to be corrected. The sample is not saved with the command, and made-up examples that repeat its longer values are left out. Read the examples before you share a recipe all the same.
+
+### Fixed
+
+- A conjured command that misses something it needs, such as a column, is now written to end with an error that names what is missing and what is there. Before, it could print nothing and look as if it had worked.
+- `lt conjure run` says so when a command got text and printed nothing. The note goes to the terminal only, never into a pipe.
+- An existing program is no longer suggested only because its name matches: your model has to agree that it does what you asked for.
+- When lt cannot make a command because it would need more than text, it says why: a conjured command is code that later runs without anyone checking it, so it only gets its arguments, the text you pipe in and the files you name.
+
 ## [2.5.1] - 2026-12-30
 
 ### Added

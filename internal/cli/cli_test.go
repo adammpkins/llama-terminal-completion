@@ -34,6 +34,14 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	// Nor may a test see the developer's settings, or print the API key.
+	for _, v := range os.Environ() {
+		if key, _, _ := strings.Cut(v, "="); strings.HasPrefix(key, "LT_") || strings.HasPrefix(key, "OPENAI_") {
+			if err := os.Unsetenv(key); err != nil {
+				panic(err)
+			}
+		}
+	}
 	// A git hook or wrapper may export these; the scratch repositories of the
 	// tests must not resolve to the repository around them.
 	for _, key := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"} {
