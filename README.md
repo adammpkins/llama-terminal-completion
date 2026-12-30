@@ -697,7 +697,7 @@ make test
 
 ## Contributing
 
-Small pull requests are welcome, first ones too. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test, and [good first issues](https://github.com/adammpkins/llama-terminal-completion/labels/good%20first%20issue) are a place to start.
+You can help without writing code: [try `lt` on your setup, measure your model or share a command](CONTRIBUTING.md#the-best-way-to-help). Small pull requests are welcome, first ones too. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to build and test, and [good first issues](https://github.com/adammpkins/llama-terminal-completion/labels/good%20first%20issue) are a place to start.
 
 ## License
 

@@ -1,12 +1,22 @@
 # Contributing to LlamaTerm
 
-Thanks for looking. Small pull requests are welcome, and so are first ones.
+Thanks for looking. You don't have to write code to help. Small pull requests are welcome, and so are first ones.
 
-## Find something to do
+## The best way to help
 
-- [Good first issues](https://github.com/adammpkins/llama-terminal-completion/labels/good%20first%20issue) name the files to change and say when the work is done.
+The most useful thing you can bring is something we don't have: your computer, your work, your experience. None of this needs code or a go-ahead.
+
+- **Share a command you use.** Make it with `lt conjure`, use it for a while, then run `lt conjure share <name>` and add the recipe to [lt-commands](https://github.com/adammpkins/lt-commands). A recipe is one small file with examples and no code.
+- **[Try LlamaTerm on your setup](https://github.com/adammpkins/llama-terminal-completion/issues/39)** and tell us what happened. Some parts have never run on a Mac, in Ghostty or with a screen reader.
+- **[Measure your model on your graphics card](https://github.com/adammpkins/llama-terminal-completion/issues/40)**. It is one command.
+- **[Write a role for your job](https://github.com/adammpkins/llama-terminal-completion/issues/24)**. Ours are all for programmers.
+
+## If you'd like to write code
+
+- [Good first issues](https://github.com/adammpkins/llama-terminal-completion/labels/good%20first%20issue) name the files to change and say when the work is done. They are things we'd be glad to have and don't plan to do ourselves soon. What `lt` needs now, we do ourselves, so nobody has to wait for you and you don't have to hurry.
 - [Help wanted](https://github.com/adammpkins/llama-terminal-completion/labels/help%20wanted) issues are bigger.
 - Leave a comment on the issue and wait for a go-ahead before you start. It keeps two people from doing the same work.
+- A go-ahead holds the issue for you for 14 days. After that it is open to others again. If you need longer, just say so. If we suddenly need the change sooner, we'll tell you before we take it over.
 - For a larger idea of your own, open an issue first. It saves you from building something that doesn't fit.
 
 ## AI and agents
@@ -29,7 +39,7 @@ We care that there is a person with every contribution: someone who chose this i
 
 **How it works**
 
-1. **Comment on the issue and wait for a go-ahead**, so you don't spend time on something we can't merge. Say what you plan to do. Small fixes to text need no go-ahead.
+1. **For code, comment on the issue and wait for a go-ahead**, so you don't spend time on something we can't merge. Say what you plan to do. Small fixes to text need no go-ahead.
 2. **Say how you used AI**, in a sentence or two. It never counts against you.
 3. **Try your change by hand** and show us what you ran and what you saw. A screenshot is great.
 4. **One open pull request at a time**, until your first one is merged.
