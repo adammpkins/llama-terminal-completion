@@ -40,6 +40,7 @@ go test ./... -cover # Coverage report
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
+- **`internal/conjure/`** - Small commands written by a model (`lt conjure`): JavaScript in `goja`, with no access to files, programs or the network except the files named in the arguments. `prelude.js` holds the ready functions the prompt offers. A saved command is `recipe.yaml` (what it does, approved examples) plus `code.js`, in `commands/` in the user's config folder. A recipe never carries code.
 - **`internal/fetch/`** - URL fetch + HTML→text, shared by `web_fetch` and `@url` expansion.
 
 ## Key Patterns

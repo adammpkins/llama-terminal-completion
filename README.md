@@ -173,6 +173,7 @@ Every setting, with its default, is in [config.example.yaml](config.example.yaml
 | `lt git-hook install\|list\|remove` | Run lt from a repository's git hooks |
 | `lt memory` | Notes lt keeps about a project |
 | `lt pack make\|install` | Take lt and a model to a computer without a network |
+| `lt conjure <name>` | Make a small command that does not exist yet (experimental) |
 | `lt listen` | Speak instead of typing, transcribed on this computer (experimental) |
 | `lt acp` | Serve the agent to an editor that speaks the Agent Client Protocol (experimental) |
 | `lt plan list\|show <name\|last>` | Saved plans from `lt agent --plan` |
@@ -437,6 +438,34 @@ lt bg merge <id>
 ```
 
 `--allow-exec` lets the agent run shell commands, and those are not confined to the worktree or the folder. `lt bg log <id>` shows what a job did, `lt bg stop <id>` stops it, `lt bg drop <id>` throws its changes away, and `lt bg start --wait` stays until the job is done. If a job changed the tests that its own `--check` runs, `lt bg` says so: read those first, because a check can also be passed by weakening the tests.
+
+### Commands that do not exist yet
+
+`lt conjure` (experimental) makes the small command you wish you had:
+
+```bash
+lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
+echo "Hello World" | lt conjure run slug
+```
+
+Your model writes the command twice, lt tries both versions on several inputs, and shows you what comes out. Where the two disagree you are asked to look closely. Answer `y` to keep the command, type a number to correct one result, or `t` to say what is wrong. The results you approve stay with the command as its examples: `lt conjure fix slug "keep dots"` shows you every one of them that a change affects.
+
+From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot change files, start programs or reach the network.
+
+You do not need a new command for what a good program already does. So lt first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you.
+
+To type just `slug`, and to be asked "Make it with lt?" when a command does not exist, add one line to your shell's start file:
+
+```bash
+eval "$(lt conjure hook bash)"                               # ~/.bashrc
+eval "$(lt conjure hook zsh)"                                # ~/.zshrc
+lt conjure hook fish | source                                # config.fish
+lt conjure hook powershell | Out-String | Invoke-Expression  # PowerShell $PROFILE
+```
+
+`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`.
+
+Check the results with care: a command can be right on every example and still wrong on something nobody tried.
 
 ### Without a network
 

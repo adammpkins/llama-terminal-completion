@@ -11,6 +11,7 @@ The full-screen chats have a new look, in the colours of the brand.
 
 ### Added
 
+- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
 - Pictures in the chat, on terminals that can show them (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal). The llama mark greets you, and a picture you name with `@` or that the agent reads is shown in the conversation. Everywhere else you see the 2023 llama in text, which `/llama` shows at any time.
 - `lt chat --agent` saves every chat by itself, after each turn. `lt chat --agent --resume`, or `/resume` in a chat, goes on with one; those held in the current folder come first. `--session` still names a chat that you want to keep apart.
 - Ctrl+K opens a list of the commands that you can filter by typing.

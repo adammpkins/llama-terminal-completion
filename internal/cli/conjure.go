@@ -1,0 +1,697 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
+	"github.com/mattn/go-isatty"
+	"github.com/spf13/cobra"
+)
+
+// lt conjure: small commands that do not exist until someone needs them. The
+// questions go to standard error, so that a command's output can be piped.
+
+// Package-level so tests can replace them.
+var (
+	conjureIn       = bufio.NewReader(os.Stdin)
+	conjureTerminal = func() bool {
+		// Not every character device is a terminal: /dev/null is one too.
+		fd := os.Stdin.Fd()
+		return isatty.IsTerminal(fd) || isatty.IsCygwinTerminal(fd)
+	}
+	conjurePrograms = conjure.Programs
+	conjureFinder   = conjure.Finder{
+		Look: func(p string) bool { _, err := exec.LookPath(p); return err == nil },
+		Exec: func(ctx context.Context, name string, args ...string) (string, error) {
+			ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, name, args...).Output()
+			return string(out), err
+		},
+	}
+	conjureAsk  = askConjureModel
+	conjureExit = os.Exit
+)
+
+const (
+	// conjureMaxInput is the most that a command reads from one place.
+	conjureMaxInput = 64 << 20
+	exitNotFound    = 127 // what shells use for a command they cannot find
+)
+
+var conjureCmd = &cobra.Command{
+	Use:   "conjure <name> [what it should do]",
+	Short: "Make a small command that does not exist yet (experimental)",
+	Long: `Make a small command that does not exist yet (experimental).
+
+Your model writes the command, lt tries it on a few inputs, and you say whether
+the results are right. From then on it runs at once, without a model and without
+the network. A command gets text and the files you name, and answers with text.
+It cannot change files, start programs or use the network.
+
+lt looks for an existing program first and tells you how to install it instead.
+
+Examples:
+  lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
+  echo "Hello World" | lt conjure run slug
+  lt conjure fix slug "keep dots"
+  lt conjure hook bash       # offer to make any command your shell does not know`,
+	Args: cobra.MinimumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		saved, err := conjureNew(cmd.Context(), args[0], strings.Join(args[1:], " "))
+		if saved {
+			conjureSay("Use it:  lt conjure run %s\nTo type just %s, set up your shell once: lt conjure hook --help\n", args[0], args[0])
+		}
+		return err
+	},
+}
+
+func init() {
+	run := &cobra.Command{
+		Use: "run <name> [arguments]", Short: "Run a conjured command", DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+				return cmd.Help()
+			}
+			return conjureRun(args[0], args[1:])
+		},
+	}
+	missing := &cobra.Command{
+		Use: "missing <name> [arguments]", Short: "What the shell hook calls for a command it does not know", Hidden: true, DisableFlagParsing: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return errors.New("no command name")
+			}
+			return conjureMissing(cmd.Context(), args[0], args[1:])
+		},
+	}
+	conjureCmd.AddCommand(run, missing,
+		&cobra.Command{Use: "list", Short: "List the conjured commands", Args: cobra.NoArgs, RunE: runConjureList},
+		&cobra.Command{Use: "show <name>", Short: "Print the recipe of a command, to read or to share", Args: cobra.ExactArgs(1), RunE: runConjureShow},
+		&cobra.Command{Use: "remove <name>", Short: "Delete a conjured command", Args: cobra.ExactArgs(1), RunE: runConjureRemove},
+		&cobra.Command{
+			Use: "fix <name> [what is wrong]", Short: "Correct a command; everything that was right must stay right", Args: cobra.MinimumNArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return conjureFix(cmd.Context(), args[0], strings.Join(args[1:], " "))
+			},
+		},
+		&cobra.Command{
+			Use: "add <recipe.yaml>", Short: "Build a command from a recipe that someone shared", Args: cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error { return conjureAdd(cmd.Context(), args[0]) },
+		},
+		&cobra.Command{
+			Use: "hook {bash|zsh|fish|powershell}", Short: "Print the shell setup that runs and offers conjured commands", Args: cobra.ExactArgs(1),
+			Long: `Print the shell setup that runs conjured commands by their name and offers to
+make the ones that do not exist. Add one line to your shell's start file:
+
+  bash        eval "$(lt conjure hook bash)"                              # ~/.bashrc
+  zsh         eval "$(lt conjure hook zsh)"                               # ~/.zshrc
+  fish        lt conjure hook fish | source                               # config.fish
+  PowerShell  lt conjure hook powershell | Out-String | Invoke-Expression # $PROFILE
+
+It replaces a "command not found" handler that you already have.`,
+			RunE: runConjureHook,
+		},
+	)
+	rootCmd.AddCommand(conjureCmd)
+}
+
+func conjureStore() conjure.Store {
+	return conjure.Store{Dir: filepath.Join(filepath.Dir(getConversationsDir()), "commands")}
+}
+
+func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string, error) {
+	resp, err := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model).ChatCompletionWithOptions(messages,
+		client.CompletionOptions{MaxTokens: max(cfg.MaxTokens, 8000), Temperature: 0.2, Context: ctx})
+	if err != nil {
+		return "", err
+	}
+	if len(resp.Choices) == 0 || strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
+		return "", errors.New("the model gave an empty answer; it may have run out of tokens while thinking")
+	}
+	return resp.Choices[0].Message.Content, nil
+}
+
+func conjureSay(format string, args ...any) { _, _ = fmt.Fprintf(os.Stderr, format, args...) }
+
+// conjureLine asks for one line. The end of the input is an error, so that
+// nothing is approved by accident.
+func conjureLine(prompt string) (string, error) {
+	conjureSay("%s", prompt)
+	line, err := conjureIn.ReadString('\n')
+	if err != nil && line == "" {
+		return "", errors.New("stopped: no answer")
+	}
+	return strings.TrimSpace(line), nil
+}
+
+func conjureYes(prompt string) (bool, error) {
+	a, err := conjureLine(prompt + " [y/N] ")
+	a = strings.ToLower(a)
+	return a == "y" || a == "yes", err
+}
+
+// errConjureStopped ends a flow that the user declined.
+var errConjureStopped = errors.New("nothing was saved")
+
+// conjureNew makes a command. It reports whether one was saved: when the user
+// is better served by an existing program there is no error and no command.
+func conjureNew(ctx context.Context, name, wish string) (bool, error) {
+	if err := conjure.ValidName(name); err != nil {
+		return false, err
+	}
+	if !conjureTerminal() {
+		return false, errors.New("lt conjure asks you to check the results: run it in a terminal")
+	}
+	store := conjureStore()
+	if store.Has(name) {
+		return false, fmt.Errorf("you already have %s: change it with lt conjure fix %s, or delete it with lt conjure remove %s", name, name, name)
+	}
+	programs := append(conjurePrograms(), shellBuiltins...)
+	if slices.Contains(programs, name) {
+		return false, fmt.Errorf("%s is already a command on this computer; choose another name", name)
+	}
+	if known := conjure.Typo(name, programs); known != "" {
+		if ok, err := conjureYes(fmt.Sprintf("Did you mean %s? Make a new command %s anyway?", known, name)); err != nil || !ok {
+			return false, err
+		}
+	}
+	var err error
+	if wish == "" {
+		if wish, err = conjureLine("What should " + name + " do? "); err != nil {
+			return false, err
+		}
+		if wish == "" {
+			return false, errConjureStopped
+		}
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+
+	if ok, err := conjureInstead(ctx, name, nil); err != nil || !ok {
+		return false, err
+	}
+	conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
+	b := conjure.Builder{Ask: conjureAsk}
+	plan, err := b.Plan(ctx, name, wish)
+	if err != nil {
+		return false, err
+	}
+	if plan.Cannot != "" {
+		return false, fmt.Errorf("lt cannot make this: %s", cleanLine(plan.Cannot))
+	}
+	for _, other := range plan.Existing {
+		if other == name || conjure.ValidName(other) != nil {
+			continue
+		}
+		if ok, err := conjureInstead(ctx, other, programs); err != nil || !ok {
+			return false, err
+		}
+	}
+	r := conjure.Recipe{Name: name, Usage: conjureUsage(name, plan.Usage), About: plan.About}
+	return conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
+}
+
+// conjureUsage makes sure that a usage line starts with the name.
+func conjureUsage(name, usage string) string {
+	usage = cleanLine(usage)
+	if first, _, _ := strings.Cut(usage, " "); first != name {
+		return name
+	}
+	return usage
+}
+
+// conjureInstead looks for a program that does the job already. It reports
+// whether to go on with a new command.
+func conjureInstead(ctx context.Context, name string, installed []string) (bool, error) {
+	if slices.Contains(installed, name) {
+		return conjureYes(fmt.Sprintf("You already have %s, which may do this. Make your own anyway?", name))
+	}
+	p, err := conjureFinder.Package(ctx, name)
+	if err != nil {
+		conjureSay("Could not check whether %s is an existing program: %s\n", name, cleanLine(err.Error()))
+		return true, nil
+	}
+	if p == nil {
+		return true, nil
+	}
+	conjureSay("There is a program for the command %s: %s, from %s.\n", name, cleanLine(p.Name), cleanLine(p.Publisher))
+	if p.About != "" {
+		conjureSay("  %s\n", cleanLine(p.About))
+	}
+	conjureSay("  Install it with:  %s\n", p.Install)
+	return conjureYes("Make your own anyway?")
+}
+
+// conjureShape builds r, shows what it gives, and lets the user correct it
+// until it is right. before has the approved results of an earlier version: the
+// ones that are still the same are not shown again.
+func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r conjure.Recipe, uses, before []conjure.Example, code, change string) (bool, error) {
+	for {
+		conjureSay("Writing and testing it ...\n")
+		var next string
+		var results []conjure.Result
+		var err error
+		if code == "" && len(r.Examples) == 0 {
+			next, results, err = b.Draft(ctx, r, uses)
+			uses = nil
+			for _, res := range results {
+				uses = append(uses, res.Example)
+			}
+		} else {
+			next, results, err = b.Build(ctx, r, uses, code, change)
+		}
+		if err != nil {
+			return false, err
+		}
+		code, change = next, ""
+		conjureSay("\n%s\n  %s\n", cleanLine(r.Usage), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
+		var kept []conjure.Example
+		results = slices.DeleteFunc(results, func(res conjure.Result) bool {
+			i := conjureFind(before, res.Example)
+			if i < 0 || res.Err != nil || !conjure.Same(res.Gives, before[i].Gives) {
+				return false
+			}
+			kept = append(kept, before[i])
+			return true
+		})
+		for n, res := range results {
+			conjureSay("\n%d  %s\n%s", n+1, conjureUse(r.Name, res.Example), conjureGives(res))
+			if i := conjureFind(before, res.Example); i >= 0 {
+				conjureSay("%s", conjureText("before", before[i].Gives))
+			}
+		}
+		if len(kept) > 0 {
+			conjureSay("\nExamples that give the same as before: %d\n", len(kept))
+		}
+		again := false
+		for !again {
+			prompt := "\nIs this right? [y = keep it, t = tell what is wrong, n = stop] "
+			if len(results) > 0 {
+				prompt = "\nAre these right? [y = keep it, a number = correct that result, t = tell what is wrong, n = stop] "
+			}
+			answer, err := conjureLine(prompt)
+			if err != nil {
+				return false, err
+			}
+			switch n, nerr := strconv.Atoi(answer); {
+			case strings.EqualFold(answer, "y"):
+				r.Examples = append(r.Examples, kept...)
+				for _, res := range results {
+					if res.Err == nil { // a failure is no example of what to do
+						r.Examples = append(r.Examples, res.Example)
+					}
+				}
+				if len(r.Examples) == 0 {
+					conjureSay("Every one of them failed, so there is nothing to keep.\n")
+					continue
+				}
+				if err := store.Save(r, code); err != nil {
+					return false, err
+				}
+				conjureSay("Saved.\n")
+				return true, nil
+			case strings.EqualFold(answer, "n"):
+				return false, errConjureStopped
+			case strings.EqualFold(answer, "t"):
+				wrong, err := conjureLine("What is wrong? ")
+				if err != nil {
+					return false, err
+				}
+				if wrong != "" {
+					r.About += "\n" + wrong
+					change = wrong
+					again = true
+				}
+			case nerr == nil && n >= 1 && n <= len(results):
+				other := results[n-1].Other
+				prompt := `What should it give? (\n for a new line) `
+				if other != nil {
+					prompt = `What should it give? (\n for a new line, just Enter for the other result) `
+				}
+				want, err := conjureLine(prompt)
+				if err != nil {
+					return false, err
+				}
+				fixed := results[n-1].Example
+				fixed.Gives = strings.ReplaceAll(want, `\n`, "\n")
+				if want == "" && other != nil {
+					fixed.Gives = *other
+				}
+				r.Examples = append(r.Examples, fixed)
+				uses = slices.DeleteFunc(slices.Clone(uses), func(e conjure.Example) bool { return sameUse(e, fixed) })
+				again = true
+			}
+		}
+	}
+}
+
+func sameUse(a, b conjure.Example) bool {
+	return slices.Equal(a.Args, b.Args) && a.Stdin == b.Stdin && maps.Equal(a.Files, b.Files)
+}
+
+func conjureFind(list []conjure.Example, use conjure.Example) int {
+	return slices.IndexFunc(list, func(e conjure.Example) bool { return sameUse(e, use) })
+}
+
+// conjureUse shows one use of a command the way one would type it.
+func conjureUse(name string, e conjure.Example) string {
+	line := name
+	for _, a := range e.Args {
+		if a == "" || strings.ContainsAny(a, " \t\n\"'|&;<>()$`*?") {
+			a = strconv.Quote(a)
+		}
+		line += " " + a
+	}
+	var b strings.Builder
+	b.WriteString(cleanLine(line) + "\n")
+	if e.Stdin != "" {
+		b.WriteString(conjureText("input", e.Stdin))
+	}
+	for _, f := range slices.Sorted(maps.Keys(e.Files)) {
+		b.WriteString(conjureText(cleanLine(f), e.Files[f]))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func conjureGives(r conjure.Result) string {
+	show := func(label, text string) string {
+		if strings.TrimSpace(text) == "" {
+			text = "(nothing)"
+		}
+		return conjureText(label, text)
+	}
+	out := show("gives", r.Gives)
+	if r.Err != nil {
+		out = conjureText("fails", r.Err.Error())
+	}
+	if r.Other != nil {
+		out += show("or", *r.Other) + "   Look closely: two versions of it do not agree here.\n"
+	}
+	return out
+}
+
+// conjureText shows text next to its label, with the special characters that
+// could fool the reader made visible.
+func conjureText(label, text string) string {
+	lines := strings.Split(strings.TrimRight(clean(strings.ReplaceAll(text, "\r\n", "\n")), "\n"), "\n")
+	if len(lines) > 12 {
+		lines = append(lines[:12], fmt.Sprintf("... %d more lines", len(lines)-12))
+	}
+	var b strings.Builder
+	for i, l := range lines {
+		if i > 0 {
+			label = ""
+		}
+		_, _ = fmt.Fprintf(&b, "   %-6s | %s\n", label, l)
+	}
+	return b.String()
+}
+
+// conjureRun runs a saved command as a program of its own would: output on
+// standard output, errors on standard error, exit code 1.
+func conjureRun(name string, args []string) error {
+	r, code, err := conjureStore().Load(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("there is no conjured command %s; make it with: lt conjure %s", cleanLine(name), cleanLine(name))
+	}
+	if err != nil {
+		return err
+	}
+	stdin := ""
+	if !conjureTerminal() && conjureTakesInput(r, args) {
+		b, err := readCapped(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("standard input: %w", err)
+		}
+		stdin = string(b)
+	}
+	out, err := conjure.Run(context.Background(), code, conjure.Call{Args: args, Stdin: stdin, Read: conjureRead(args)})
+	if err != nil {
+		conjureSay("%s: %s\nusage: %s\n", r.Name, cleanLine(err.Error()), cleanLine(r.Usage))
+		conjureExit(1)
+		return nil
+	}
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	if isTerminalOutput() {
+		// Escape sequences in the data must not reach the terminal.
+		out = shellrun.Visible(out)
+	}
+	_, err = io.WriteString(os.Stdout, out)
+	return err
+}
+
+// conjureTakesInput reports whether to wait for standard input. A script or an
+// editor may leave it open without ever writing to it, so a command that got its
+// file, or that never reads any text, must not wait for it.
+func conjureTakesInput(r conjure.Recipe, args []string) bool {
+	if len(args) == 0 || slices.Contains(args, "-") {
+		return true
+	}
+	file := slices.ContainsFunc(args, func(a string) bool {
+		info, err := os.Stat(a)
+		return err == nil && info.Mode().IsRegular()
+	})
+	return slices.ContainsFunc(r.Examples, func(e conjure.Example) bool {
+		return e.Stdin != "" && len(e.Args) > 0 && (len(e.Files) > 0) == file
+	})
+}
+
+// conjureRead allows exactly the files that the user named: a command cannot
+// reach any other, whatever its code tries.
+func conjureRead(args []string) func(string) (string, error) {
+	return func(name string) (string, error) {
+		named := slices.ContainsFunc(args, func(a string) bool {
+			_, value, _ := strings.Cut(a, "=")
+			return name != "" && (a == name || value == name)
+		})
+		if !named {
+			return "", fmt.Errorf("it may only read files that you name, and %q is not one", name)
+		}
+		info, err := os.Stat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("there is no file %s", name)
+		}
+		if err != nil {
+			return "", err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("%s is not a file", name)
+		}
+		f, err := os.Open(name)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = f.Close() }()
+		b, err := readCapped(f)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", name, err)
+		}
+		return string(b), nil
+	}
+}
+
+func readCapped(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, conjureMaxInput+1))
+	if err == nil && len(b) > conjureMaxInput {
+		err = fmt.Errorf("more than %d MB", conjureMaxInput>>20)
+	}
+	return b, err
+}
+
+// conjureMissing handles a command that the shell does not know.
+func conjureMissing(ctx context.Context, name string, args []string) error {
+	store := conjureStore()
+	if store.Has(name) {
+		return conjureRun(name, args)
+	}
+	notFound := func(more string) error {
+		conjureSay("%s: command not found%s\n", cleanLine(name), more)
+		conjureExit(exitNotFound)
+		return nil
+	}
+	if conjure.ValidName(name) != nil {
+		return notFound("")
+	}
+	known := append(conjurePrograms(), shellBuiltins...)
+	if recipes, err := store.List(); err == nil {
+		for _, r := range recipes {
+			known = append(known, r.Name)
+		}
+	}
+	if k := conjure.Typo(name, known); k != "" {
+		return notFound(". Did you mean " + k + "?")
+	}
+	if !conjureTerminal() {
+		return notFound(". lt can make it: lt conjure " + name)
+	}
+	conjureSay("%s: command not found.\n", name)
+	if ok, err := conjureYes("Make it with lt?"); err != nil || !ok {
+		conjureExit(exitNotFound)
+		return nil
+	}
+	saved, err := conjureNew(ctx, name, "")
+	if err != nil {
+		return err
+	}
+	if !saved {
+		conjureExit(exitNotFound)
+		return nil
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	conjureSay("\n")
+	return conjureRun(name, args)
+}
+
+func conjureFix(ctx context.Context, name, wrong string) error {
+	store := conjureStore()
+	r, code, err := store.Load(name)
+	if err != nil {
+		return err
+	}
+	if !conjureTerminal() {
+		return errors.New("lt conjure fix asks you to check the results: run it in a terminal")
+	}
+	if wrong == "" {
+		if wrong, err = conjureLine("What is wrong with " + name + "? "); err != nil {
+			return err
+		}
+		if wrong == "" {
+			return errConjureStopped
+		}
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	conjureSay("Planning the change with %s ...\n", cleanLine(cfg.Model))
+	b := conjure.Builder{Ask: conjureAsk}
+	plan, err := b.Plan(ctx, name, r.About+"\nThe command exists already. Change it so that: "+wrong+"\nKeep the rest, and use the change in every one of the uses.")
+	if err != nil {
+		return err
+	}
+	if plan.Cannot != "" {
+		return fmt.Errorf("lt cannot make this change: %s", cleanLine(plan.Cannot))
+	}
+	r.About = strings.TrimSpace(r.About + "\n" + wrong + "\n" + plan.Details)
+	r.Usage = conjureUsage(name, plan.Usage)
+	// An old example may be what is wrong. Show it with its new result instead
+	// of insisting on the old one.
+	before := r.Examples
+	r.Examples = nil
+	uses := slices.Clone(plan.Uses[:min(len(plan.Uses), 3)])
+	for _, e := range before {
+		if conjureFind(uses, e) < 0 {
+			uses = append(uses, e)
+		}
+	}
+	_, err = conjureShape(ctx, b, store, r, uses, before, code, wrong)
+	return err
+}
+
+func conjureAdd(ctx context.Context, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	text, err := readCapped(f)
+	if err != nil {
+		return err
+	}
+	r, err := conjure.ParseRecipe(text)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	store := conjureStore()
+	if store.Has(r.Name) {
+		return fmt.Errorf("you already have a command %s", r.Name)
+	}
+	if slices.Contains(append(conjurePrograms(), shellBuiltins...), r.Name) {
+		return fmt.Errorf("%s is already a command on this computer", r.Name)
+	}
+	if !conjureTerminal() {
+		return errors.New("lt conjure add asks before it builds: run it in a terminal")
+	}
+	conjureSay("%s\n  %s\n", cleanLine(conjureUsage(r.Name, r.Usage)), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
+	for i, e := range r.Examples {
+		conjureSay("\n%d  %s\n%s", i+1, conjureUse(r.Name, e), conjureGives(conjure.Result{Example: e}))
+	}
+	if ok, err := conjureYes("\nBuild this command with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	r.Usage = conjureUsage(r.Name, r.Usage)
+	code, _, err := conjure.Builder{Ask: conjureAsk}.Build(ctx, r, nil, "", "")
+	if err != nil {
+		return err
+	}
+	if err := store.Save(r, code); err != nil {
+		return err
+	}
+	conjureSay("Built, and all %d examples pass. Use it:  lt conjure run %s\n", len(r.Examples), r.Usage)
+	return nil
+}
+
+func runConjureList(*cobra.Command, []string) error {
+	recipes, err := conjureStore().List()
+	if err != nil {
+		return err
+	}
+	if len(recipes) == 0 {
+		fmt.Println(`No conjured commands yet. Make one: lt conjure <name> "what it should do"`)
+		return nil
+	}
+	width := 0
+	for _, r := range recipes {
+		width = max(width, len(r.Name))
+	}
+	for _, r := range recipes {
+		first, _, _ := strings.Cut(r.About, "\n")
+		about := []rune(cleanLine(first))
+		if len(about) > 70 {
+			about = append(about[:69], '…')
+		}
+		fmt.Printf("%-*s  %s\n", width, r.Name, string(about))
+	}
+	return nil
+}
+
+func runConjureShow(_ *cobra.Command, args []string) error {
+	r, _, err := conjureStore().Load(args[0])
+	if err != nil {
+		return err
+	}
+	b, err := r.YAML()
+	if err != nil {
+		return err
+	}
+	_, err = os.Stdout.Write(b)
+	return err
+}
+
+func runConjureRemove(_ *cobra.Command, args []string) error {
+	if err := conjureStore().Remove(args[0]); err != nil {
+		return err
+	}
+	fmt.Println("Removed " + args[0] + ".")
+	return nil
+}
