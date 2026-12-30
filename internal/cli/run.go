@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -68,16 +69,15 @@ The command runs in ` + shellrun.Describe(cfg.Shell) + `: use its syntax and com
 		{Role: "user", Content: description},
 	}
 
-	resp, err := apiClient.ChatCompletion(messages, 256, 0.3)
+	resp, err := apiClient.ChatCompletion(messages, commandTokens, 0.3)
 	if err != nil {
 		return fmt.Errorf("failed to generate command: %w", err)
 	}
 
-	if len(resp.Choices) == 0 {
-		return fmt.Errorf("no command generated")
+	command, err := commandFrom(resp)
+	if err != nil {
+		return err
 	}
-
-	command := cleanCommand(resp.Choices[0].Message.Content)
 
 	// Show the command
 	fmt.Println()
@@ -113,33 +113,15 @@ func runCopy(cmd *cobra.Command, args []string) error {
 
 	fmt.Println()
 
-	var response strings.Builder
-
-	if cfg.Stream {
-		err := apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
-			response.WriteString(content)
-		})
-		if err != nil {
-			return err
-		}
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			content := resp.Choices[0].Message.Content
-			fmt.Println(content)
-			response.WriteString(content)
-		}
+	response, err := getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(s) })
+	fmt.Println()
+	fmt.Println()
+	if err != nil {
+		return err
 	}
 
-	fmt.Println()
-	fmt.Println()
-
 	// Copy to clipboard
-	if err := copyToClipboard(response.String()); err != nil {
+	if err := copyToClipboard(response); err != nil {
 		printWarning("Could not copy to clipboard: %v", err)
 	} else {
 		printSuccess("✓ Copied to clipboard")

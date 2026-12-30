@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -70,21 +71,8 @@ IMPORTANT: Do NOT use any markdown formatting. No **bold**, no ### headers, no b
 	fmt.Println()
 	printInfo("🔧 Analyzing error...\n\n")
 
-	if cfg.Stream {
-		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
-		})
-		fmt.Println()
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			fmt.Println(resp.Choices[0].Message.Content)
-		}
-	}
-
+	_, err = getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(s) })
+	fmt.Println()
 	return err
 }
 

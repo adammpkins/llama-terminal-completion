@@ -69,20 +69,14 @@ Rules:
 	}
 
 	// Get the command (non-streaming for commands)
-	resp, err := apiClient.ChatCompletion(messages, 256, 0.3)
+	resp, err := apiClient.ChatCompletion(messages, commandTokens, 0.3)
 	if err != nil {
 		return fmt.Errorf("failed to generate command: %w", err)
 	}
 
-	if len(resp.Choices) == 0 {
-		return fmt.Errorf("no command generated")
-	}
-
-	// Clean up the command
-	command := cleanCommand(resp.Choices[0].Message.Content)
-
-	if command == "" {
-		return fmt.Errorf("failed to extract command from response")
+	command, err := commandFrom(resp)
+	if err != nil {
+		return err
 	}
 
 	// Display the command

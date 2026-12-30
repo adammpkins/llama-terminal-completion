@@ -12,7 +12,7 @@ model: llama3.2
 api_key: ""
 
 # Behavior settings
-max_tokens: 1024        # limit for one answer
+max_tokens: 8192        # limit for one answer, what the model thinks first included
 temperature: 0.7
 stream: true
 confirm_commands: true  # false: cmd and the agent run commands without asking
@@ -31,7 +31,7 @@ embedding_model: nomic-embed-text
 # Agent (lt agent, lt chat --agent)
 context_window: 0     # tokens the server accepts; 0 = ask the server
 agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the window
-                      # (4096 if unknown, else window/4 up to 8192, never below max_tokens)
+                      # (4096 if unknown, else window/4 up to 8192, never below a max_tokens you set)
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 memory: true          # keep notes about a project between sessions (see lt memory)

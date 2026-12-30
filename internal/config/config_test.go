@@ -20,8 +20,8 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Model != "llama3.2" {
 		t.Errorf("Expected default Model llama3.2, got %s", cfg.Model)
 	}
-	if cfg.MaxTokens != 1024 {
-		t.Errorf("Expected default MaxTokens 1024, got %d", cfg.MaxTokens)
+	if cfg.MaxTokens != DefaultMaxTokens {
+		t.Errorf("Expected default MaxTokens %d, got %d", DefaultMaxTokens, cfg.MaxTokens)
 	}
 	if cfg.Temperature != 0.7 {
 		t.Errorf("Expected default Temperature 0.7, got %f", cfg.Temperature)
@@ -295,8 +295,8 @@ func TestConfigDefaultValues(t *testing.T) {
 	cfg := DefaultConfig()
 
 	// Verify all default values
-	if cfg.MaxTokens != 1024 {
-		t.Errorf("Default MaxTokens should be 1024, got %d", cfg.MaxTokens)
+	if cfg.MaxTokens != DefaultMaxTokens {
+		t.Errorf("Default MaxTokens should be %d, got %d", DefaultMaxTokens, cfg.MaxTokens)
 	}
 	if cfg.Temperature != 0.7 {
 		t.Errorf("Default Temperature should be 0.7, got %f", cfg.Temperature)

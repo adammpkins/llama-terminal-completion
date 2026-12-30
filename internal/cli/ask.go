@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -51,7 +52,6 @@ func askModel(typed, piped string) error {
 	if question == "" {
 		return fmt.Errorf("no question provided")
 	}
-	var err error
 
 	// Augment with retrieved context if --rag was given.
 	var ragSources []string
@@ -116,28 +116,9 @@ func askModel(typed, piped string) error {
 		}
 	}
 
-	var response strings.Builder
-
-	// Stream or non-stream response
-	if cfg.Stream {
-		fmt.Println() // Start on new line
-		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			fmt.Print(content)
-			response.WriteString(content)
-		})
-		fmt.Println() // End with newline
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			content := resp.Choices[0].Message.Content
-			fmt.Println()
-			fmt.Println(content)
-			response.WriteString(content)
-		}
-	}
+	fmt.Println() // Start on new line
+	response, err := getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(s) })
+	fmt.Println() // End with newline
 
 	// Cite the RAG sources that were retrieved for this answer.
 	if len(ragSources) > 0 {
@@ -146,17 +127,17 @@ func askModel(typed, piped string) error {
 	}
 
 	// Persist the exchange to the session.
-	if sessionName != "" && response.Len() > 0 {
-		messages = append(messages, client.ChatMessage{Role: "assistant", Content: response.String()})
+	if sessionName != "" && response != "" {
+		messages = append(messages, client.ChatMessage{Role: "assistant", Content: response})
 		if serr := saveSession(sessionName, cfg.Model, messages); serr != nil {
 			printWarning("Could not save session: %v", serr)
 		}
 	}
 
 	// Handle --copy flag
-	if copyOutput && response.Len() > 0 {
+	if copyOutput && response != "" {
 		fmt.Println()
-		if err := copyToClipboard(response.String()); err != nil {
+		if err := copyToClipboard(response); err != nil {
 			printWarning("Could not copy to clipboard: %v", err)
 		} else {
 			printSuccess("✓ Copied to clipboard")

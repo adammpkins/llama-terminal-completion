@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,36 +76,12 @@ func runExplain(cmd *cobra.Command, args []string) error {
 	fmt.Println()
 	printInfo("📄 Analyzing %s...\n\n", filepath.Base(filePath))
 
-	var receivedContent bool
-	if cfg.Stream {
-		err = apiClient.ChatCompletionStream(messages, cfg.MaxTokens, cfg.Temperature, func(content string) {
-			receivedContent = true
-			fmt.Print(content)
-		})
-		fmt.Println()
-		if err != nil {
-			return err
-		}
-		if !receivedContent {
-			// File might be too large for context window
-			fileSize := len(content)
-			printError("No response received. The file may be too large for the model's context window.\n")
-			fmt.Printf("  File size: %d bytes (~%d tokens estimated)\n", fileSize, fileSize/4)
-			fmt.Println("  Try a smaller file or a model with larger context.")
-		}
-	} else {
-		resp, err := apiClient.ChatCompletion(messages, cfg.MaxTokens, cfg.Temperature)
-		if err != nil {
-			return err
-		}
-		if len(resp.Choices) > 0 {
-			fmt.Println(resp.Choices[0].Message.Content)
-		} else {
-			printError("No response received. The file may be too large for the model's context window.\n")
-		}
+	_, err = getAnswer(context.Background(), apiClient, messages, func(s string) { fmt.Print(s) })
+	fmt.Println()
+	if errors.Is(err, errEmptyAnswer) {
+		return fmt.Errorf("the model said nothing. The file may be too large for its context window: %d bytes, about %d tokens", len(content), len(content)/4)
 	}
-
-	return nil
+	return err
 }
 
 func detectFileType(ext string) string {

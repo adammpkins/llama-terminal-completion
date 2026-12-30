@@ -50,24 +50,15 @@ Rules:
 - Keep the user's intent; if they typed a partial command, complete it sensibly.
 - The command runs in ` + shellrun.Describe(cfg.Shell) + `: use its syntax and common commands.`
 
-	// Use the configured token budget (with a floor) so reasoning models have
-	// room to finish their thinking and still emit the command in content.
-	maxTokens := cfg.MaxTokens
-	if maxTokens < 512 {
-		maxTokens = 512
-	}
 	resp, err := apiClient.ChatCompletion([]client.ChatMessage{
 		{Role: "system", Content: systemPrompt},
 		{Role: "user", Content: buffer},
-	}, maxTokens, 0.2)
+	}, commandTokens, 0.2)
 	if err != nil {
 		return nil // silent: the widget keeps the original buffer
 	}
-	if len(resp.Choices) == 0 {
-		return nil
-	}
-	command := cleanCommand(resp.Choices[0].Message.Content)
-	if command == "" {
+	command, err := commandFrom(resp)
+	if err != nil {
 		return nil
 	}
 	fmt.Print(command)
