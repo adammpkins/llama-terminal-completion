@@ -152,7 +152,7 @@ func TestRegistrySearch(t *testing.T) {
 		t.Errorf("an empty query keeps all, by name: %+v", got)
 	}
 	got = Search(entries, "add sum")
-	if len(got) != 2 || got[0].Name != "addsum" || got[1].Name != "other" {
+	if len(got) != 3 || got[0].Name != "addsum" || got[1].Name != "csvsum" || got[2].Name != "other" {
 		t.Errorf("every word, any case, a name match first: %+v", got)
 	}
 	got = Search(entries, "address")
