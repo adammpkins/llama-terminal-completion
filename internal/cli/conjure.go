@@ -70,6 +70,7 @@ Examples:
   lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
   echo "Hello World" | lt conjure run slug
   lt conjure fix slug "keep dots"
+  lt conjure search csv      # find a shared recipe instead of making one
   lt conjure hook bash       # offer to make any command your shell does not know`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -111,9 +112,11 @@ func init() {
 			},
 		},
 		&cobra.Command{
-			Use: "add <recipe.yaml>", Short: "Build a command from a recipe that someone shared", Args: cobra.ExactArgs(1),
+			Use: "add <name|recipe.yaml>", Short: "Build a command from a shared recipe, by name or from a file", Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error { return conjureAdd(cmd.Context(), args[0]) },
 		},
+		&cobra.Command{Use: "search [words]", Short: "Search the shared recipes", RunE: runConjureSearch},
+		&cobra.Command{Use: "share <name>", Short: "Print a recipe for the shared repository; it sends nothing", Args: cobra.ExactArgs(1), RunE: runConjureShare},
 		&cobra.Command{
 			Use: "hook {bash|zsh|fish|powershell}", Short: "Print the shell setup that runs and offers conjured commands", Args: cobra.ExactArgs(1),
 			Long: `Print the shell setup that runs conjured commands by their name and offers to
@@ -205,6 +208,24 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 
 	if ok, err := conjureInstead(ctx, name, nil); err != nil || !ok {
 		return false, err
+	}
+	if e, ok := registryOffer(ctx, name); ok {
+		conjureSay("There is a shared recipe %s: %s\n", name, cleanLine(e.About))
+		use, err := conjureYes("Use that one?")
+		if err != nil {
+			return false, err
+		}
+		if use {
+			reg, _ := conjureRegistry()
+			r, err := reg.Recipe(ctx, name)
+			if err != nil {
+				return false, err
+			}
+			if err := conjureAddRecipe(ctx, r); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 	}
 	conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
 	b := conjure.Builder{Ask: conjureAsk}
@@ -606,49 +627,34 @@ func conjureFix(ctx context.Context, name, wrong string) error {
 	return err
 }
 
-func conjureAdd(ctx context.Context, path string) error {
-	f, err := os.Open(path)
+// conjureAdd builds a command from a recipe file, or from a recipe in the
+// registry by its name.
+func conjureAdd(ctx context.Context, arg string) error {
+	if isRecipeFile(arg) {
+		f, err := os.Open(arg)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		text, err := readCapped(f)
+		if err != nil {
+			return err
+		}
+		r, err := conjure.ParseRecipe(text)
+		if err != nil {
+			return fmt.Errorf("%s: %w", arg, err)
+		}
+		return conjureAddRecipe(ctx, r)
+	}
+	reg, ok := conjureRegistry()
+	if !ok {
+		return errors.New("the registry is off: set conjure_registry in your config to fetch shared recipes")
+	}
+	r, err := reg.Recipe(ctx, arg)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = f.Close() }()
-	text, err := readCapped(f)
-	if err != nil {
-		return err
-	}
-	r, err := conjure.ParseRecipe(text)
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	store := conjureStore()
-	if store.Has(r.Name) {
-		return fmt.Errorf("you already have a command %s", r.Name)
-	}
-	if slices.Contains(append(conjurePrograms(), shellBuiltins...), r.Name) {
-		return fmt.Errorf("%s is already a command on this computer", r.Name)
-	}
-	if !conjureTerminal() {
-		return errors.New("lt conjure add asks before it builds: run it in a terminal")
-	}
-	conjureSay("%s\n  %s\n", cleanLine(conjureUsage(r.Name, r.Usage)), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
-	for i, e := range r.Examples {
-		conjureSay("\n%d  %s\n%s", i+1, conjureUse(r.Name, e), conjureGives(conjure.Result{Example: e}))
-	}
-	if ok, err := conjureYes("\nBuild this command with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
-		return err
-	}
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
-	defer stop()
-	r.Usage = conjureUsage(r.Name, r.Usage)
-	code, _, err := conjure.Builder{Ask: conjureAsk}.Build(ctx, r, nil, "", "")
-	if err != nil {
-		return err
-	}
-	if err := store.Save(r, code); err != nil {
-		return err
-	}
-	conjureSay("Built, and all %d examples pass. Use it:  lt conjure run %s\n", len(r.Examples), r.Usage)
-	return nil
+	return conjureAddRecipe(ctx, r)
 }
 
 func runConjureList(*cobra.Command, []string) error {
