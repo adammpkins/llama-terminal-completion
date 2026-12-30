@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"github.com/adammpkins/llama-terminal-completion/internal/roles"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
@@ -61,6 +62,11 @@ Examples:
 			return err
 		}
 		cfg = c
+		if cfg.APIKeyEnv != "" {
+			client.KeyVariable = cfg.APIKeyEnv
+		} else {
+			client.KeyVariable = "LT_API_KEY"
+		}
 
 		// Override with flags if provided
 		if baseURL != "" {
