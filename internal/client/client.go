@@ -17,6 +17,10 @@ import (
 	"time"
 )
 
+// KeyVariable is the variable that error messages name; the program sets it
+// from api_key_env.
+var KeyVariable = "LT_API_KEY"
+
 // Client is an OpenAI-compatible API client
 type Client struct {
 	BaseURL    string
@@ -712,10 +716,10 @@ func (c *Client) handleResponseError(resp *http.Response, body []byte) error {
 func (c *Client) keyHint(resp *http.Response) string {
 	switch {
 	case c.APIKey == "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden):
-		return "\nNo API key is set. Set the variable LT_API_KEY, or api_key in the config file (see: lt config path)." +
+		return "\nNo API key is set. Set the variable " + KeyVariable + ", or api_key in the config file (see: lt config path)." +
 			"\nIf you have just set the variable, restart your terminal app: a new tab or window can still have the old settings."
 	case resp.StatusCode == http.StatusUnauthorized:
-		return "\nThe server did not accept your API key. Check LT_API_KEY, or api_key in the config file (see: lt config path)."
+		return "\nThe server did not accept your API key. Check " + KeyVariable + ", or api_key in the config file (see: lt config path)."
 	}
 	return ""
 }

@@ -16,6 +16,7 @@ type Config struct {
 	// API Configuration
 	BaseURL     string  `mapstructure:"base_url"`
 	APIKey      string  `mapstructure:"api_key"`
+	APIKeyEnv   string  `mapstructure:"api_key_env"` // the variable that holds the key
 	Model       string  `mapstructure:"model"`
 	MaxTokens   int     `mapstructure:"max_tokens"`
 	Temperature float64 `mapstructure:"temperature"`
@@ -156,6 +157,7 @@ func Load() (*Config, error) {
 
 	// Also support OPENAI_* environment variables
 	_ = viper.BindEnv("api_key", "LT_API_KEY", "OPENAI_API_KEY")
+	_ = viper.BindEnv("api_key_env", "LT_API_KEY_ENV")
 	_ = viper.BindEnv("base_url", "LT_BASE_URL", "OPENAI_BASE_URL")
 	_ = viper.BindEnv("model", "LT_MODEL", "OPENAI_MODEL")
 
@@ -192,6 +194,13 @@ func Load() (*Config, error) {
 	// Unmarshal into config struct
 	if err := viper.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("error parsing config: %w", err)
+	}
+
+	// A named key variable beats the file's api_key, and it also clears a key
+	// that came from OPENAI_API_KEY: that one must never go to a server whose
+	// key was named otherwise. LT_API_KEY still wins over both.
+	if cfg.APIKeyEnv != "" && os.Getenv("LT_API_KEY") == "" {
+		cfg.APIKey = os.Getenv(cfg.APIKeyEnv)
 	}
 
 	return cfg, nil

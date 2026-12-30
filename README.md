@@ -122,6 +122,8 @@ export LT_API_KEY=sk-...
 
 Every setting has an `LT_` variable (`LT_MAX_TOKENS`, `LT_SHELL` and so on). `OPENAI_API_KEY`, `OPENAI_BASE_URL` and `OPENAI_MODEL` work too. `models:` and `gpus:` can only be set in the file. `LT_WHISPER_MODEL` names the model for `lt listen`, and `lt pack` follows `OLLAMA_MODELS`.
 
+If your key already lives in a variable of another name, put `api_key_env: MY_KEY` in the file instead of `api_key`. Only `LT_API_KEY` and `--api-key` win over it, and `OPENAI_API_KEY` is not used then.
+
 3. **CLI flags**:
 ```bash
 lt --base-url https://api.openai.com/v1 --model gpt-4o ask "Hello"
