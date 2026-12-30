@@ -247,7 +247,7 @@ func TestConjureStops(t *testing.T) {
 	}
 	conjureSetup(t, "y\n")
 	conjureTerminal = func() bool { return false }
-	if _, err := newShout(t, "loud"); err == nil || !strings.Contains(err.Error(), "terminal") {
+	if _, err := newShout(t, "loud"); err == nil || !strings.Contains(err.Error(), "without a pipe") || !strings.Contains(err.Error(), "| lt conjure run shout") {
 		t.Errorf("without a terminal: %v", err)
 	}
 }

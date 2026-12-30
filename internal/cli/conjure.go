@@ -75,6 +75,8 @@ It cannot start programs or use the network. It writes files only if you asked
 for a command that does, and then shows you every change and asks first.
 
 lt looks for an existing program first and tells you how to install it instead.
+After it saved a new command, it asks whether you want to submit the recipe to
+the public shelf. Nothing is sent without your yes.
 
 Examples:
   lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
@@ -89,6 +91,7 @@ Examples:
 		saved, err := conjureNew(cmd.Context(), args[0], strings.Join(args[1:], " "))
 		if saved {
 			conjureSay("Use it:  lt conjure run %s\nTo type just %s, set up your shell once: lt conjure hook --help\n", args[0], args[0])
+			conjureOfferShare(cmd.Context(), args[0])
 		}
 		return err
 	},
@@ -265,7 +268,7 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		return false, err
 	}
 	if !conjureTerminal() {
-		return false, errors.New("lt conjure asks you to check the results: run it in a terminal")
+		return false, fmt.Errorf("lt conjure asks you to check the results, so it needs the keyboard: run it in a terminal, without a pipe.\nOnce it is made, pipe text to it:  <a command> | lt conjure run %s", name)
 	}
 	store := conjureStore()
 	if store.Has(name) {
@@ -400,6 +403,18 @@ func conjureInstead(ctx context.Context, name string, installed []string) (bool,
 func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r conjure.Recipe, uses, before []conjure.Example, code, change string) (bool, error) {
 	unsure := false
 	b.Unsure = func() { unsure = true }
+	save := func() (bool, error) {
+		if r.Writes && !slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return len(e.Changes) > 0 }) {
+			return false, errors.New("none of the results changes a file, so nobody has seen that it writes the right thing; nothing was saved")
+		}
+		if err := store.Save(r, code); err != nil {
+			return false, err
+		}
+		conjureSay("Saved.\n")
+		conjureRelink(r.Name)
+		return true, nil
+	}
+	approved := false // every result, before the code gave them all
 	for {
 		conjureSay("Writing and testing it ...\n")
 		var next string
@@ -434,6 +449,11 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 				conjureSay("%s", conjureResult("before", before[i], r.Writes))
 			}
 		}
+		if approved && len(results) == 0 {
+			r.Examples = append(r.Examples, kept...)
+			return save()
+		}
+		approved = false
 		if len(kept) > 0 {
 			conjureSay("\nExamples that give the same as before: %d\n", len(kept))
 		}
@@ -453,25 +473,24 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 			}
 			switch n, nerr := strconv.Atoi(answer); {
 			case strings.EqualFold(answer, "y"):
-				r.Examples = append(r.Examples, kept...)
-				for _, res := range results {
-					if res.Err == nil { // a failure is no example of what to do
-						r.Examples = append(r.Examples, res.Example)
-					}
-				}
-				if len(r.Examples) == 0 {
-					conjureSay("Every one of them failed, so there is nothing to keep.\n")
-					continue
-				}
-				if r.Writes && !slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return len(e.Changes) > 0 }) {
-					return false, errors.New("none of the results changes a file, so nobody has seen that it writes the right thing; nothing was saved")
-				}
-				if err := store.Save(r, code); err != nil {
+				right, rebuild, err := conjureSettle(results)
+				if err != nil {
 					return false, err
 				}
-				conjureSay("Saved.\n")
-				conjureRelink(r.Name)
-				return true, nil
+				if len(r.Examples)+len(kept)+len(right) == 0 {
+					conjureSay("Nothing is left to keep: every one of them failed or was left out.\n")
+					continue
+				}
+				r.Examples = slices.Concat(r.Examples, kept, right)
+				if !rebuild {
+					return save()
+				}
+				// The code does not give all of that yet. Once it does, there is
+				// nothing left to ask.
+				uses = slices.DeleteFunc(slices.Clone(uses), func(e conjure.Example) bool {
+					return slices.ContainsFunc(results, func(res conjure.Result) bool { return sameUse(e, res.Example) })
+				})
+				approved, again = true, true
 			case strings.EqualFold(answer, "n"):
 				return false, errConjureStopped
 			case strings.EqualFold(answer, "t"):
@@ -524,6 +543,36 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 			}
 		}
 	}
+}
+
+// conjureSettle gives the examples that the user approves with y. Where two
+// versions disagree at least one is wrong, and y alone does not say which. It
+// also reports whether one of them is not what the code gives now.
+func conjureSettle(results []conjure.Result) (right []conjure.Example, rebuild bool, err error) {
+	for i, res := range results {
+		answer := "1"
+		if res.Other != nil {
+			for answer = ""; !slices.Contains([]string{"1", "2", "s"}, answer); {
+				answer, err = conjureLine(fmt.Sprintf(`Number %d: which is right? [1 = "gives", 2 = "or", s = leave this one out, n = stop] `, i+1))
+				if err != nil {
+					return nil, false, err
+				}
+				if answer = strings.ToLower(answer); answer == "n" {
+					return nil, false, errConjureStopped
+				}
+			}
+		}
+		e := res.Example
+		switch {
+		case answer == "2":
+			e.Gives, e.Changes = *res.Other, res.OtherChanges
+			rebuild = true
+		case answer == "s", res.Err != nil: // a failure is no example of what to do
+			continue
+		}
+		right = append(right, e)
+	}
+	return right, rebuild, nil
 }
 
 func sameUse(a, b conjure.Example) bool {
@@ -614,6 +663,9 @@ func conjureRun(name string, args []string, yes bool) error {
 		conjureSay("%s: %s\nusage: %s\n", r.Name, cleanLine(err.Error()), cleanLine(r.Usage))
 		conjureExit(1)
 		return nil
+	}
+	if out == "" && len(args) == 0 && conjureTerminal() && slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return e.Stdin != "" }) {
+		conjureSay("%s got no text. Pipe some in:  <a command> | lt conjure run %s\n", r.Name, r.Name)
 	}
 	return conjurePrint(out)
 }

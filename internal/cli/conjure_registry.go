@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -96,8 +99,81 @@ func runConjureShare(_ *cobra.Command, args []string) error {
 	if err := conjurePrint(string(b)); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Paste the recipe into https://github.com/adammpkins/lt-commands/new/main?filename=commands/%s.yaml\n", args[0])
+	conjureSay("Paste the recipe into %s\n", conjureShelfPage(r.Name, ""))
 	return nil
+}
+
+// conjureShelfURL is the public shelf, the only one that lt offers to submit
+// to. Tests replace it.
+var conjureShelfURL = conjure.DefaultRegistry
+
+// conjureOpenURL opens an address in the default browser, without a shell that
+// could read the address in its own way.
+var conjureOpenURL = func(address string) error {
+	cmd := exec.Command("xdg-open", address)
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
+	case "darwin":
+		cmd = exec.Command("open", address)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// conjureMaxAddress is a length that browsers and GitHub still take.
+const conjureMaxAddress = 6000
+
+// conjureShelfPage is the page where a recipe is added to the shelf, with the
+// recipe filled in if it fits.
+func conjureShelfPage(name, recipe string) string {
+	page := "https://github.com/adammpkins/lt-commands/new/main?filename=commands/" + name + ".yaml"
+	full := page + "&value=" + strings.ReplaceAll(url.QueryEscape(recipe), "+", "%20")
+	if recipe == "" || len(full) > conjureMaxAddress {
+		return page
+	}
+	return full
+}
+
+// conjureOfferShare asks whether to submit a new command to the public shelf.
+// It shows the recipe before anything leaves the computer, and the user sends
+// it on GitHub. The command is saved already, so nothing here is an error.
+func conjureOfferShare(ctx context.Context, name string) {
+	reg, on := conjureRegistry()
+	if !on || reg.URL != conjureShelfURL || !conjureTerminal() || !conjureShown() {
+		return
+	}
+	if _, there := registryOffer(ctx, name); there {
+		return
+	}
+	if ok, err := conjureYes("\nSubmit it to the shared shelf?"); err != nil || !ok {
+		return
+	}
+	r, _, err := conjureStore().Load(name)
+	if err != nil {
+		conjureSay("%s\n", cleanLine(err.Error()))
+		return
+	}
+	b, err := r.YAML()
+	if err != nil {
+		conjureSay("%s\n", cleanLine(err.Error()))
+		return
+	}
+	conjureSay("\n%s\nRead the examples: they must not hold private data. What you submit is public.\n", clean(string(b)))
+	if ok, err := conjureYes("Open GitHub with this filled in? You send it there yourself."); err != nil || !ok {
+		return
+	}
+	page := conjureShelfPage(name, string(b))
+	if err := conjureOpenURL(page); err != nil {
+		conjureSay("Could not open a browser. Paste the recipe into:\n%s\n", conjureShelfPage(name, ""))
+		return
+	}
+	if page == conjureShelfPage(name, "") {
+		conjureSay("The recipe is too long to fill in: paste it from above into the page.\n")
+	}
 }
 
 // isRecipeFile reports whether arg names a recipe file rather than a name in

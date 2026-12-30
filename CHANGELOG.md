@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.5.1] - 2026-12-30
 
+### Added
+
+- `api_key_env` in the config file names the variable that holds your API key, if you already have one under another name. `OPENAI_API_KEY` is not used then.
+- After `lt conjure` saves a new command, it asks whether you want to submit it to the public shelf. It shows you the recipe first, and after a second yes it opens GitHub with the recipe filled in. You send it there yourself.
+
 ### Fixed
 
+- When two versions of a conjured command disagree, `y` no longer accepts the first one's results unseen: lt asks which one is right, for each of them.
+- A conjured command that got no text says so and shows how to pipe some in, and `lt conjure` in a pipeline says to make the command first.
 - When the server wants an API key, the error says what to do: that no key is set and where to put one, or that the key was not accepted. If you have just set the variable, it reminds you to restart the terminal app.
 - `lt conjure` more often notices when a command would need what another program, a website or an account keeps, such as your games or bookmarks. When it cannot make a command, it shows the `lt agent` line to try instead.
 
