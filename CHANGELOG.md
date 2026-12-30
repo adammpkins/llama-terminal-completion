@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clearer errors for a `base_url` without `/v1` or without `http://`, for a model that is listed but cannot be run, and for the ways different servers say that a model is not there.
 - `lt history delete` with the start of an ID deleted the first chat that fitted. Now a start that fits several is an error that lists them, and an empty ID is refused.
 - On Windows, a chat whose first message had a tab or a pasted line break was not saved. A save that fails keeps the old file.
+- Files in UTF-16 or an old Windows code page, and those with Windows line breaks, keep both when the agent changes them. Before, it saw question marks for umlauts, could not edit such a line, and wrote the whole file anew in UTF-8 with other line breaks. `ask`, `explain`, piped text, `rag` and the output of commands are read the same way.
+- A path with spaces can be attached: `@"my notes.txt"`. `lt` says when an attached file was cut or could not be read; before, only the model was told.
+- The warning about dangerous commands also covers the home folder, the current folder, the one above and variables (`rm -rf ~`, `rm -rf .`, `Remove-Item * -Recurse`). `lt quick` ran those without asking.
+- The agent knows how to write `cmd //c` in Git Bash. `cmd /c` starts an empty prompt there.
 
 ## [2.4.0] - 2026-12-30
 

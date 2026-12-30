@@ -86,3 +86,38 @@ func TestEditDescriptionSaysUnique(t *testing.T) {
 		t.Errorf("the model is told: %s", text)
 	}
 }
+
+// A file that is not UTF-8, or has the line breaks of Windows, stays that way
+// whichever tool changes it.
+func TestChangedFilesKeepTheirEncoding(t *testing.T) {
+	for name, c := range map[string]struct{ file, old, new, edited, written string }{
+		"utf-16": {"\xff\xfeT\x00\xfc\x00r\x00\r\x00\n\x00", "Tür", "Öl",
+			"\xff\xfe\xd6\x00l\x00\r\x00\n\x00", "\xff\xfe\xd6\x00l\x00\r\x00\n\x00"},
+		"utf-8 with mark":     {"\xef\xbb\xbfTür\r\n", "Tür", "Öl", "\xef\xbb\xbfÖl\r\n", "\xef\xbb\xbfÖl\r\n"},
+		"windows line breaks": {"a\r\n", "a", "b", "b\r\n", "b\r\n"},
+		"unix line breaks":    {"a\n", "a", "b", "b\n", "b\n"},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "f.txt")
+		ws := &Workspace{Root: dir}
+		body, _ := json.Marshal(map[string]string{"path": "f.txt", "content": c.new + "\n"})
+		for _, step := range []struct {
+			tool Tool
+			args json.RawMessage
+			want string
+		}{{&editFileTool{ws: ws}, editArgs(t, c.old, c.new), c.edited}, {&writeFileTool{ws: ws}, body, c.written}} {
+			if err := os.WriteFile(path, []byte(c.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := step.tool.Execute(context.Background(), step.args); err != nil {
+				t.Fatalf("%s: %s: %v", name, step.tool.Name(), err)
+			}
+			if got, _ := os.ReadFile(path); string(got) != step.want {
+				t.Errorf("%s: %s: %q, want %q", name, step.tool.Name(), got, step.want)
+			}
+		}
+		if got, err := (&readFileTool{ws: ws}).Execute(context.Background(), json.RawMessage(`{"path":"f.txt"}`)); err != nil || !strings.HasPrefix(got, c.new) {
+			t.Errorf("%s: read %q, %v", name, got, err)
+		}
+	}
+}

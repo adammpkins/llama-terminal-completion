@@ -83,7 +83,7 @@ func Describe(configured string) string {
 		return "cmd.exe on " + system + " (batch syntax, not POSIX)"
 	case "bash":
 		if runtime.GOOS == "windows" {
-			return "Git Bash on Windows (POSIX syntax)"
+			return "Git Bash on Windows (POSIX syntax; double the slash of Windows switches: cmd //c, taskkill //PID)"
 		}
 	}
 	return name + " on " + system

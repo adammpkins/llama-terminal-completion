@@ -36,6 +36,7 @@ go test ./... -cover # Coverage report
 - **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
+- **`internal/textenc/`** - Text that is not UTF-8 (UTF-16, Windows code pages, console output). Read files for a model with `textenc.Text`; `Decode`/`Encode` keep the encoding of a file that is written back.
 - **`internal/bench/`** - Reliability scenarios and small real tasks (`lt bench run --rounds N`, only with `-tags bench`). Measure before and after a change that is meant to help small models.
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.

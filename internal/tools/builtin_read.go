@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // readFileTool reads a UTF-8 text file within the workspace. Files longer
@@ -55,7 +57,7 @@ func (t *readFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if err != nil {
 		return "", fmt.Errorf("read %s: %w", a.Path, err)
 	}
-	content := string(data)
+	content := textenc.Text(data)
 	if content == "" {
 		return "(empty file)", nil
 	}

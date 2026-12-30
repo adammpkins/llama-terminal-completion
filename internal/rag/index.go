@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/fetch"
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // Embedder produces embedding vectors for a batch of texts (index-aligned).
@@ -51,7 +52,7 @@ func CollectSources(ctx context.Context, pathOrURL string) ([]Source, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []Source{{Name: pathOrURL, Text: string(data)}}, nil
+		return []Source{{Name: pathOrURL, Text: textenc.Text(data)}}, nil
 	}
 
 	var sources []Source
@@ -74,7 +75,7 @@ func CollectSources(ctx context.Context, pathOrURL string) ([]Source, error) {
 		if err != nil {
 			return nil // skip unreadable files
 		}
-		sources = append(sources, Source{Name: p, Text: string(data)})
+		sources = append(sources, Source{Name: p, Text: textenc.Text(data)})
 		return nil
 	})
 	if err != nil {
