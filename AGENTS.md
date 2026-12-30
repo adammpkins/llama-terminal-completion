@@ -36,7 +36,7 @@ go test ./... -cover # Coverage report
 - **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
-- **`internal/bench/`** - Reliability scenarios (`lt bench run`, only with `-tags bench`).
+- **`internal/bench/`** - Reliability scenarios and small real tasks (`lt bench run --rounds N`, only with `-tags bench`). Measure before and after a change that is meant to help small models.
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
 - **`internal/mcp/`** - MCP client via the official Go SDK (`github.com/modelcontextprotocol/go-sdk`) behind a small interface; adapts remote tools to `tools.Tool`.
@@ -72,7 +72,7 @@ Non-TUI commands (ask, fix, explain, copy) explicitly request **plain text outpu
 - The client exposes `ChatCompletionWithOptions(messages, CompletionOptions{...})` (non-streamed) and `ChatCompletionStreamWithOptions(...)` which reassembles fragmented streaming `tool_calls` deltas by index. `Agent.Stream` selects which is used.
 - The agent loop (`Agent.loop`, exposed via `Run` for one-shot and `RunTurn` for conversational use): send messages + tool defs → if `finish_reason == "tool_calls"`, execute each call (confirming `RiskWrite`/`RiskExec`), append `role:"tool"` results, repeat until no tool calls or `MaxIterations`. An empty final turn triggers one nudge (reasoning models sometimes stop early). What a thinking model thought (`ChatMessage.Reasoning`/`ReasoningContent`) goes back with its tool calls until the turn ends; it is dropped after a declined call, first in compaction, and before the history is returned.
 - `Agent.Audit` records every tool call; the CLI writes it to `agent-audit.jsonl` in the config folder and warns if a run invokes zero tools (endpoint may not support function calling).
-- New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match, counted with all line endings treated alike, and writes the file's own endings.
+- New built-in tools: implement `tools.Tool` and register in `tools.DefaultRegistry`. They get a workspace boundary via `Workspace.resolve`. `edit_file` requires a unique match, counted with all line endings treated alike, and writes the file's own endings. Without an exact match, `edit_match.go` tries whole lines that differ only in whitespace; it refuses when in doubt.
 
 ### Evented agent core + frontends
 

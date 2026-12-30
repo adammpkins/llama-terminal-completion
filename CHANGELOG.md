@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-29
+
+This version is about small local models: fewer runs that fail for reasons that are not the model's thinking.
+
+### Added
+
+- The agent reads long files in parts. `read_file` takes `start_line` and `max_lines`, and says where to go on. Before, everything after the first 16 KB was out of reach.
+- `run_command` stops a command after 2 minutes. The model can ask for more or less with `timeout_s`, up to 10 minutes.
+
+### Changed
+
+- Long command output keeps its beginning and its end and loses the middle. Before, it lost the end, where test runners print their verdict.
+- `edit_file` accepts text whose indentation or spaces at line ends differ from the file, when it fits exactly one place, and gives the new lines the indentation of the file. When nothing fits, the model gets to see the closest lines.
+- A model that writes a tool call as text instead of making it is told so once. If it does it again, the run fails with a clear message. Before, that text counted as the answer and the run as a success. `lt role tune` knows this mistake too.
+
+### Fixed
+
+- The warning for dangerous commands knows more spellings: `rm -fr /`, `rm -r -f /`, `rm --recursive --force /`, and downloads piped into `sh` or `sudo bash`.
+
 ## [2.2.0] - 2026-12-29
 
 ### Added

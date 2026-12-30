@@ -481,3 +481,20 @@ func TestAnalyzeStepLimitIsNotALoop(t *testing.T) {
 		t.Errorf("%+v, %v", got, err)
 	}
 }
+
+func TestAnalyzeCallWrittenAsText(t *testing.T) {
+	row := line(t, map[string]any{"time": T, "tool": "read_file", "decision": "text_call"})
+	fs := analyze(t, row, row, row, row, row)
+	if len(fs) != 1 || fs[0].ID != "text-call" || !strings.Contains(fs[0].Advice, "never write them as text") {
+		t.Errorf("findings: %+v", fs)
+	}
+}
+
+func TestAnalyzeEditErrorIgnoresQuotedFileLines(t *testing.T) {
+	row := line(t, map[string]any{"time": T, "tool": "edit_file", "decision": "error",
+		"error": "'old' text not found in a.go; the closest lines are:\nif matches > 1 { // must be unique"})
+	fs := analyze(t, row, row, row, row, row)
+	if len(fs) != 1 || fs[0].ID != "edit-not-found" {
+		t.Errorf("findings: %+v", fs)
+	}
+}

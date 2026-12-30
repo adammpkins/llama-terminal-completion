@@ -76,6 +76,14 @@ type Scenario struct {
 	// Setup optionally pre-populates the workspace before running.
 	Setup func(ws *tools.Workspace)
 
+	// Check, when set, looks at the workspace and the answer after the run.
+	// "" means the task was done; anything else says what is wrong.
+	Check func(ws *tools.Workspace, final string) string
+
+	// AllowCommand names one shell command that may run although AllowExec is
+	// off. Compared after trimming, exactly equal.
+	AllowCommand string
+
 	// Expect defines what the scorer should find.
 	Expect Expect
 }

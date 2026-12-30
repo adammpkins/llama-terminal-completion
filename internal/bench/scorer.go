@@ -16,6 +16,7 @@ type Score struct {
 	Issues     []Issue
 	Expected   []IssueType
 	Mismatches []string
+	Counters   Counters
 }
 
 // ScoreResult evaluates a run result against its scenario's expectations,
@@ -24,6 +25,7 @@ func ScoreResult(r *RunResult, s Scenario) Score {
 	score := Score{
 		Scenario: s.Name,
 		Expected: s.Expect.Issues,
+		Counters: CountRun(r),
 	}
 
 	issues := detectIssues(r)
@@ -83,6 +85,11 @@ func ScoreResult(r *RunResult, s Scenario) Score {
 			score.Mismatches = append(score.Mismatches,
 				fmt.Sprintf("unexpected issue %q detected", it))
 		}
+	}
+	// A scenario check that found something wrong fails the run.
+	if r.CheckFailure != "" {
+		passed = false
+		score.Mismatches = append(score.Mismatches, "task: "+r.CheckFailure)
 	}
 	score.Passed = passed
 	return score
