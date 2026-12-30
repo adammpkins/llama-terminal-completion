@@ -10,6 +10,7 @@
 base_url: http://localhost:11434/v1
 model: llama3.2
 api_key: ""
+# api_key_env: MY_KEY   # or: the name of the variable that holds the key; then OPENAI_API_KEY is not used
 
 # Behavior settings
 max_tokens: 8192        # limit for one answer, what the model thinks first included
