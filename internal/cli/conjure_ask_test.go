@@ -1,0 +1,56 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/config"
+)
+
+// A model that thinks until its limit gets a second try without thinking, or
+// with more room when the server refuses to switch thinking off.
+func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
+	for _, refuses := range []bool{false, true} {
+		t.Run(fmt.Sprint("server refuses reasoning_effort: ", refuses), func(t *testing.T) {
+			var limits []int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var q struct {
+					MaxTokens       int    `json:"max_tokens"`
+					ReasoningEffort string `json:"reasoning_effort"`
+					Stream          bool   `json:"stream"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&q)
+				limits = append(limits, q.MaxTokens)
+				if !q.Stream {
+					t.Error("the request is not streamed")
+				}
+				if q.ReasoningEffort != "" && refuses {
+					http.Error(w, `{"error":{"message":"unknown field reasoning_effort"}}`, http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if q.ReasoningEffort == "none" || q.MaxTokens > 8000 {
+					_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+					return
+				}
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+			}))
+			defer srv.Close()
+			old := cfg
+			defer func() { cfg = old }()
+			cfg = &config.Config{BaseURL: srv.URL, Model: "m"}
+			got, err := askConjureModel(context.Background(), []client.ChatMessage{{Role: "user", Content: "x"}})
+			if err != nil || got != "done" {
+				t.Fatalf("got %q %v after limits %v", got, err, limits)
+			}
+			if want := map[bool]int{false: 2, true: 3}[refuses]; len(limits) != want {
+				t.Errorf("limits %v, want %d requests", limits, want)
+			}
+		})
+	}
+}

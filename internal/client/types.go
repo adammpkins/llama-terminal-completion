@@ -156,6 +156,7 @@ type ChatCompletionRequest struct {
 	Tools               []Tool          `json:"tools,omitempty"`
 	ToolChoice          any             `json:"tool_choice,omitempty"`
 	ResponseFormat      *ResponseFormat `json:"response_format,omitempty"`
+	ReasoningEffort     string          `json:"reasoning_effort,omitempty"`
 }
 
 // ChatCompletionResponse represents a non-streaming chat completion response

@@ -139,15 +139,36 @@ func conjureStore() conjure.Store {
 }
 
 func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string, error) {
-	resp, err := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model).ChatCompletionWithOptions(messages,
-		client.CompletionOptions{MaxTokens: max(cfg.MaxTokens, 8000), Temperature: 0.2, Context: ctx})
+	c := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	limit := max(cfg.MaxTokens, 8000)
+	// Streamed, because some servers end a long answer that is not.
+	ask := func(limit int, effort string) (*client.StreamResult, error) {
+		return c.ChatCompletionStreamWithOptions(messages, client.CompletionOptions{
+			MaxTokens: limit, Temperature: 0.2, ReasoningEffort: effort, Context: ctx,
+		}, nil)
+	}
+	whole := func(r *client.StreamResult) bool {
+		return strings.TrimSpace(r.Content) != "" && r.FinishReason != "length"
+	}
+	r, err := ask(limit, "")
 	if err != nil {
 		return "", err
 	}
-	if len(resp.Choices) == 0 || strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
-		return "", errors.New("the model gave an empty answer; it may have run out of tokens while thinking")
+	if !whole(r) {
+		// Some models think until nothing is left for the answer: the second
+		// try goes without thinking, or with more room where that is refused.
+		r, err = ask(limit, "none")
+		if err != nil && ctx.Err() == nil {
+			r, err = ask(3*limit, "")
+		}
+		if err != nil {
+			return "", err
+		}
 	}
-	return resp.Choices[0].Message.Content, nil
+	if !whole(r) {
+		return "", errors.New("the model did not finish its answer; it may think for too long, so try another model")
+	}
+	return r.Content, nil
 }
 
 func conjureSay(format string, args ...any) { _, _ = fmt.Fprintf(os.Stderr, format, args...) }

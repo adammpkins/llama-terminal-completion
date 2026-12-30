@@ -127,6 +127,9 @@ type CompletionOptions struct {
 	ToolChoice     any
 	ResponseFormat *ResponseFormat
 	Stream         bool
+	// ReasoningEffort "none" asks a thinking model to answer at once. Servers
+	// that don't know it may refuse the request.
+	ReasoningEffort string
 	// Context ends the request early when it is cancelled; nil never does.
 	Context context.Context
 }
@@ -202,12 +205,13 @@ func (c *Client) buildRequest(messages []ChatMessage, opts CompletionOptions) Ch
 		messages = WithoutReasoning(messages)
 	}
 	req := ChatCompletionRequest{
-		Model:          c.Model,
-		Messages:       messages,
-		Stream:         opts.Stream,
-		Tools:          opts.Tools,
-		ToolChoice:     opts.ToolChoice,
-		ResponseFormat: opts.ResponseFormat,
+		Model:           c.Model,
+		Messages:        messages,
+		Stream:          opts.Stream,
+		Tools:           opts.Tools,
+		ToolChoice:      opts.ToolChoice,
+		ResponseFormat:  opts.ResponseFormat,
+		ReasoningEffort: opts.ReasoningEffort,
 	}
 
 	// Determine how to set token limits based on model
