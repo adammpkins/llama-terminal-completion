@@ -610,6 +610,11 @@ func (e *Example) likeReal(i int) {
 			}
 		}
 	}
+	if i == 1 { // some files lack it, and then texts run together
+		for name, text := range e.Files {
+			e.Files[name] = strings.TrimSuffix(text, "\n")
+		}
+	}
 	if i != 1 || slices.ContainsFunc(slices.Collect(maps.Keys(e.Files)), func(n string) bool { return strings.ContainsAny(n, `/\`) }) {
 		return
 	}
@@ -633,8 +638,9 @@ const writeTools = "- write(name, text) sets the whole new text of a file; it re
 	"- beside(file, newName) returns the path of newName in the folder of file. inFolder(folder, newName) does it for a folder. Always make the path of a new file with one of them.\n" +
 	"- baseName(path) returns the name without its folder.\n" +
 	"- safeName(text) makes any text fit for a file name and leaves good names alone. Use it for names that come from data.\n" +
-	"read() gives \\n for every line break, and lt keeps the line breaks and the encoding that a file has: do not care about them. " +
+	"read() gives \\n for every line break, and a changed file keeps its own line breaks and encoding: do not care about them. " +
 	"Most files end with a line break, some do not, and some are empty: lines(read(name)) treats them alike. " +
+	"In text.replace(a, b) a $ in the string b is special: where b has text of the user, give a function instead. " +
 	"Files are written only through write(). Return \"\" unless the user wants to see text too: no message like \"done\".\n"
 
 // checkWrites checks the parts of a recipe that are about writing.

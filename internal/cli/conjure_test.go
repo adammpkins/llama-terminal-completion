@@ -212,7 +212,7 @@ func TestConjureDoubts(t *testing.T) {
 	fixed := "```js\nfunction main(args, stdin) { const t = (args.length ? read(args[0]) : stdin).toUpperCase(); return %s }\n```"
 	w := conjureSetup(t, "1\n\ny\n", shoutPlan, shoutCode, shoutCode2, fmt.Sprintf(fixed, "t"), fmt.Sprintf(fixed, "t + '!'"))
 	text, err := newShout(t, "loud")
-	if err != nil || !strings.Contains(text, "or     | HI") || !strings.Contains(text, "do not agree") {
+	if err != nil || !strings.Contains(text, "or     | HI") || !strings.Contains(text, "do not agree") || !strings.Contains(text, conjurePrintsNote) {
 		t.Fatalf("%v, asked %q\n%s", err, w.asked, text)
 	}
 	r, _, _ := conjureStore().Load("shout")

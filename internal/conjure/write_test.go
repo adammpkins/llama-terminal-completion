@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -506,7 +507,7 @@ func TestWritingRecipes(t *testing.T) {
 }
 
 func TestPlanWrites(t *testing.T) {
-	const plan = `{"writes":%v,"usage":"s <f>","uses":[{"args":["f"],"files":{"f":"x"}},{"args":["f"],"files":{"f":"x"}}]}`
+	const plan = `{"writes":%v,"usage":"s <f>","uses":[{"args":["f"],"files":{"f":"x"}},{"args":["f"],"files":{"f":"x\n"}}]}`
 	no, yes := fmt.Sprintf(plan, false), fmt.Sprintf(plan, true)
 	for _, c := range []struct {
 		name    string
@@ -527,5 +528,16 @@ func TestPlanWrites(t *testing.T) {
 		} else if c.writes && (p.Uses[0].Files["f"] != "x\n" || p.Uses[1].Files["data/f"] != "x" || p.Uses[1].Args[0] != "data/f") {
 			t.Errorf("%s: samples %+v", c.name, p.Uses)
 		}
+	}
+}
+
+func TestPlanDropsTheCommandName(t *testing.T) {
+	var asked []string
+	p, err := answers(&asked, `{"usage":"s <a>","uses":[{"args":["s","x"]},{"args":["s","s"]}]}`).Plan(context.Background(), "s", "say it")
+	if err != nil || !slices.Equal(p.Uses[0].Args, []string{"x"}) || !slices.Equal(p.Uses[1].Args, []string{"s"}) {
+		t.Errorf("%+v %v", p, err)
+	}
+	if p, err = answers(&asked, `{"usage":"s <a>","uses":[{"args":["s","x"]},{"args":["y"]}]}`).Plan(context.Background(), "s", "say it"); err != nil || len(p.Uses[0].Args) != 2 {
+		t.Errorf("one real argument that is called like the command: %+v %v", p, err)
 	}
 }

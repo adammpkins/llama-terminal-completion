@@ -34,6 +34,10 @@ var conjureSees = func() bool {
 // conjureMaxShown is how many lines of changes are shown at first.
 const conjureMaxShown = 150
 
+// conjurePrintsNote is for a command that reads files: "sort the lines of the
+// file" can mean either kind.
+const conjurePrintsNote = "It will print its result and leave files as they are. If it should change them, stop and ask again with \"in place\".\n"
+
 const conjureWritesNote = "This command WRITES FILES. It can change files that you name, and make new ones next to them or in a folder that you name.\nEach time it shows you the changes and asks first. lt conjure undo takes them back.\n"
 
 func init() {

@@ -461,7 +461,7 @@ lt conjure undo                              # take the last change back
 lt conjure undo --list                       # what can be taken back
 ```
 
-lt says so before it builds such a command, and tries it only on samples in memory. When you run it, it works on a copy in memory too. Then lt shows every change and asks `Write this? [y/N]`. It writes all of the files or none of them, and only if they are still as they were when you were asked. A script has nobody to ask, so there the command changes nothing and fails, unless you approve in advance: `lt conjure run --yes splitcsv orders.csv city`.
+lt says so before it builds such a command, and tries it only on samples in memory. If it says that the command will only print, and you want the file itself changed, stop and ask again with "in place". When you run it, it works on a copy in memory too. Then lt shows every change and asks `Write this? [y/N]`. It writes all of the files or none of them, and only if they are still as they were when you were asked. A script has nobody to ask, so there the command changes nothing and fails, unless you approve in advance: `lt conjure run --yes splitcsv orders.csv city`.
 
 - It may change files that you name, and make new files next to them or in a folder that you name. A file that is there and that you did not name is never replaced. Nothing is deleted or renamed, and no folder is made.
 - It makes no hidden files, and no scripts or shortcuts for Windows, unless you name them yourself. It writes nothing in `.git` or in lt's own folder, and not through links.

@@ -235,6 +235,8 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		if ok, err := conjureYes("Make a command that writes files?"); err != nil || !ok {
 			return false, err
 		}
+	} else if slices.ContainsFunc(plan.Uses, func(e conjure.Example) bool { return len(e.Files) > 0 }) {
+		conjureSay("%s", conjurePrintsNote)
 	}
 	return conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
 }

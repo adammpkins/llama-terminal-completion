@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,7 +74,7 @@ Answer with one JSON code block, an object with:
 		if err != nil {
 			return Plan{}, err
 		}
-		p, err := readPlan(answer)
+		p, err := readPlan(name, answer)
 		if err == nil && try == 0 && p.Cannot == "" && !p.Writes {
 			writes, askErr := b.wantsFiles(ctx, wish)
 			if askErr != nil {
@@ -94,7 +95,7 @@ Answer with one JSON code block, an object with:
 	return Plan{}, fmt.Errorf("the model gave no usable plan: %w", last)
 }
 
-func readPlan(answer string) (Plan, error) {
+func readPlan(name, answer string) (Plan, error) {
 	var p Plan
 	text := codeBlock(answer)
 	if i, j := strings.Index(text, "{"), strings.LastIndex(text, "}"); 0 <= i && i < j {
@@ -112,6 +113,11 @@ func readPlan(answer string) (Plan, error) {
 	}
 	p.Uses = p.Uses[:min(len(p.Uses), maxUses)]
 	p.Existing = p.Existing[:min(len(p.Existing), 3)]
+	if !slices.ContainsFunc(p.Uses, func(e Example) bool { return len(e.Args) == 0 || e.Args[0] != name }) {
+		for i := range p.Uses { // the command itself is not one of its arguments
+			p.Uses[i].Args = p.Uses[i].Args[1:]
+		}
+	}
 	for i := range p.Uses {
 		p.Uses[i].Gives = "" // nobody has approved a result yet
 		if p.Writes {
