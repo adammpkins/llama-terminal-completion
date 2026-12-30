@@ -3,8 +3,12 @@
 package cli
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"runtime"
+	"strings"
+	"time"
 )
 
 // systemReducedMotion reports whether the desktop asks for reduced motion:
@@ -21,4 +25,17 @@ func systemReducedMotion() bool {
 		return false
 	}
 	return commandSays("false", "gsettings", "get", "org.gnome.desktop.interface", "enable-animations")
+}
+
+// commandSays runs a short system command and reports whether its output,
+// trimmed, is want. A command that is missing or slow says no.
+func commandSays(want string, name string, args ...string) bool {
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, args...).Output()
+	return err == nil && strings.Trim(strings.TrimSpace(string(out)), "'\"") == want
 }

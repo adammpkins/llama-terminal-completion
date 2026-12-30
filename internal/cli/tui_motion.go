@@ -1,11 +1,8 @@
 package cli
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"strings"
-	"time"
 )
 
 // Motion in the full-screen chats is little and slow: a light that moves
@@ -30,19 +27,6 @@ func motionEnabled(setting string) bool {
 		return false
 	}
 	return !systemReducedMotionFunc()
-}
-
-// commandSays runs a short system command and reports whether its output,
-// trimmed, is want. A command that is missing or slow says no.
-func commandSays(want string, name string, args ...string) bool {
-	path, err := exec.LookPath(name)
-	if err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, path, args...).Output()
-	return err == nil && strings.Trim(strings.TrimSpace(string(out)), "'\"") == want
 }
 
 // revealStep says how many more bytes of a streamed text to show in this

@@ -622,6 +622,9 @@ func TestTUIShowsReferencedPictures(t *testing.T) {
 	if len(m.View().Images) != 0 {
 		t.Error("a picture is placed before it is loaded")
 	}
+	if m.showImage("again", filepath.Join(dir, ".", "shot.png")) != nil {
+		t.Error("the same picture is shown twice in one turn")
+	}
 	send(cmd())
 	v := m.View()
 	if len(v.Images) != 1 {

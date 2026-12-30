@@ -700,12 +700,6 @@ func (m chatModel) View() tea.View {
 	return v
 }
 
-// render is the whole screen as text.
-func (m chatModel) render() string {
-	s, _ := m.screen()
-	return s
-}
-
 // headerView is the top line: the name, the model and the role, and the
 // server on the right.
 func (m chatModel) headerView() string {

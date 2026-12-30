@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,7 +107,7 @@ type agentChatModel struct {
 	spots       []imageSpot
 	welcomeSpot *imageSpot
 	pending     []*entry // tool calls without a result yet
-	turnImages  int      // pictures shown in the running turn
+	turnShown   []string // pictures shown in the running turn, by path
 
 	// shown is how much of stream is on the screen; the rest follows in the
 	// next frames. dirty marks a stream that changed since it was painted.
@@ -407,7 +408,7 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 		m.note(fmt.Sprintf("  with %s characters of referenced content", formatThousands(int64(n))))
 	}
 	var cmds []tea.Cmd
-	m.turnImages = 0
+	m.turnShown = nil
 	for _, path := range imageReferences(typed) {
 		cmds = append(cmds, m.showImage(path, path))
 	}
@@ -433,10 +434,10 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 // loads it. Without pictures (switched off, or a terminal with too few
 // colours) nothing is added.
 func (m *agentChatModel) showImage(label, path string) tea.Cmd {
-	if m.ui.images.off || m.turnImages >= maxImagesPerTurn {
-		return nil
+	if m.ui.images.off || len(m.turnShown) >= maxImagesPerTurn || slices.Contains(m.turnShown, filepath.Clean(path)) {
+		return nil // also when the agent reads what the user has just named
 	}
-	m.turnImages++
+	m.turnShown = append(m.turnShown[:len(m.turnShown):len(m.turnShown)], filepath.Clean(path))
 	im := &shownImage{label: cleanLine(label), note: "loading"}
 	m.entries = append(m.entries, &entry{kind: entryImage, img: im})
 	return loadImageCmd(im, path)
@@ -766,11 +767,6 @@ func (m agentChatModel) innerWidth() int {
 	return max(m.width-appStyle.GetHorizontalFrameSize(), 20)
 }
 
-// wrap breaks lines that are wider than the screen; without it they are cut.
-func (m agentChatModel) wrap(s string) string {
-	return ansi.Wrap(s, m.innerWidth(), "")
-}
-
 // viewportHeight is what the header and the area below leave for the
 // transcript.
 func (m agentChatModel) viewportHeight() int {
@@ -910,12 +906,6 @@ func (m agentChatModel) View() tea.View {
 		v.Images = screenImages(spots, vp, m.viewport.YOffset())
 	}
 	return v
-}
-
-// render is the whole screen as text.
-func (m agentChatModel) render() string {
-	s, _ := m.screen()
-	return s
 }
 
 // screen is the whole screen as text, and where the cursor is.
