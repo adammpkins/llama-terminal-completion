@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -218,5 +219,54 @@ func TestConjureNewRegistryDown(t *testing.T) {
 	}
 	if !strings.Contains(text, "Saved.") {
 		t.Errorf("\n%s", text)
+	}
+}
+
+func TestConjureRecipeIsShownWhole(t *testing.T) {
+	conjureSetup(t, "n\n")
+	r := conjure.Recipe{Name: "zz-long", About: "Tidy.\U000e0148", Examples: []conjure.Example{{Gives: strings.Repeat("a\n", 30) + "PAYLOAD"}}}
+	built := true
+	_, text, err := conjureOutput(t, func() (err error) {
+		built, err = conjureAddRecipe(context.Background(), r)
+		return err
+	})
+	if err != nil || built || !strings.Contains(text, "PAYLOAD") || !strings.Contains(text, `\U000e0148`) {
+		t.Errorf("built %v, %v\n%s", built, err, text)
+	}
+	if conjureTextLines != 12 {
+		t.Error("the limit stays off")
+	}
+}
+
+func TestConjureAddTakesAPlainNameFromTheRegistry(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("csvsum", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isRecipeFile("csvsum") || !isRecipeFile("./csvsum") || !isRecipeFile("csvsum.yaml") {
+		t.Error("a file in the current folder stands for a recipe of the registry")
+	}
+}
+
+func TestHiddenInRecipe(t *testing.T) {
+	for _, r := range []conjure.Recipe{
+		{About: "Tidy a file.\U000e0148"},
+		{Examples: []conjure.Example{{Changes: map[string]string{"f": "a\u202eb"}}}},
+		{Examples: []conjure.Example{{Changes: map[string]string{"a\u202eb": ""}}}},
+	} {
+		if _, ok := hiddenInRecipe(r); !ok {
+			t.Errorf("%+v passes", r)
+		}
+	}
+	if r, ok := hiddenInRecipe(conjure.Recipe{About: "Zählt ❤️ und 日本"}); ok {
+		t.Errorf("%+q is refused", r)
+	}
+}
+
+func TestPrintErrorShowsEscapes(t *testing.T) {
+	var b strings.Builder
+	printCommandError(&b, conjureCmd, errors.New("line 1: field x\x1b]0;P\x07\x1b[2J not found\nline 2"))
+	if got := b.String(); strings.ContainsAny(got, "\x1b\x07") || !strings.Contains(got, `x\x1b]0;P\a\x1b[2J not found`+"\nline 2") {
+		t.Errorf("%q", got)
 	}
 }

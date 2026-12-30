@@ -92,6 +92,13 @@ func conjureRunWrite(r conjure.Recipe, code string, args []string, stdin string,
 			return fail("nothing was changed.")
 		}
 	}
+	if yes {
+		for _, c := range changes {
+			if conjureElsewhere(c) {
+				return fail("%s: a link leads there. Name the real place, or run it without --yes. Nothing was changed.", conjureWhere(c))
+			}
+		}
+	}
 	line := r.Name
 	for _, a := range args {
 		line += " " + a
@@ -172,20 +179,34 @@ func conjureName(name string) string {
 // conjureWhere is the name of a changed file, with its real place when a link in
 // the path leads somewhere else.
 func conjureWhere(c conjure.Change) string {
-	name := conjureName(c.Name)
+	name := conjureName(filepath.Clean(c.Name)) // "a/b/.." would pass for b
+	if conjureElsewhere(c) {
+		name += " (really " + conjureName(c.Path) + ")"
+	}
+	return name
+}
+
+// conjureElsewhere reports whether a link in the name of a changed file leads to
+// another folder. That the current folder itself is reached through a link, or
+// that a system has one at the top, such as /tmp on a Mac, is no news.
+func conjureElsewhere(c conjure.Change) bool {
 	abs, err := filepath.Abs(c.Name)
 	if err != nil || c.Path == "" || strings.EqualFold(abs, c.Path) {
-		return name
+		return false
 	}
+	start, rest := "", c.Name
 	if !filepath.IsAbs(c.Name) {
-		// That the current folder is reached through a link is no news.
-		if here, err := os.Getwd(); err == nil {
-			if here, err = filepath.EvalSymlinks(here); err == nil && strings.EqualFold(filepath.Join(here, c.Name), c.Path) {
-				return name
-			}
-		}
+		start, err = os.Getwd()
+	} else {
+		root := filepath.VolumeName(abs) + string(filepath.Separator)
+		first, below, _ := strings.Cut(strings.TrimPrefix(abs, root), string(filepath.Separator))
+		start, rest = filepath.Join(root, first), below
 	}
-	return name + " (really " + conjureName(c.Path) + ")"
+	if err != nil {
+		return true
+	}
+	start, err = filepath.EvalSymlinks(start)
+	return err != nil || !strings.EqualFold(filepath.Join(start, rest), c.Path)
 }
 
 func conjureDiff(changes []conjure.Change) string {

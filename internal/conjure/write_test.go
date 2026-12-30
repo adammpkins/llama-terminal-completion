@@ -541,3 +541,18 @@ func TestPlanDropsTheCommandName(t *testing.T) {
 		t.Errorf("one real argument that is called like the command: %+v %v", p, err)
 	}
 }
+
+func TestGrantsAndNamesFromTheReview(t *testing.T) {
+	yes := func(string) bool { return true }
+	if isGranted([]string{"x=.."}, "..", yes, yes) {
+		t.Error("a file called x=.. gives away the folder above")
+	}
+	if !isGranted([]string{".."}, "..", yes, yes) || !isGranted([]string{"--out=sub"}, "sub", yes, yes) {
+		t.Error("a folder that was named is refused")
+	}
+	for _, name := range []string{"x.js", "x.PYW", "x.jar"} {
+		if checkNewName(name, false) == nil {
+			t.Errorf("%s is made without being named", name)
+		}
+	}
+}

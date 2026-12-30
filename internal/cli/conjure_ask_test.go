@@ -42,7 +42,7 @@ func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
 			}))
 			defer srv.Close()
 			old := cfg
-			defer func() { cfg = old }()
+			defer func() { cfg, conjureNoThinking = old, "" }()
 			cfg = &config.Config{BaseURL: srv.URL, Model: "m"}
 			got, err := askConjureModel(context.Background(), []client.ChatMessage{{Role: "user", Content: "x"}})
 			if err != nil || got != "done" {
@@ -50,6 +50,12 @@ func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
 			}
 			if want := map[bool]int{false: 2, true: 3}[refuses]; len(limits) != want {
 				t.Errorf("limits %v, want %d requests", limits, want)
+			}
+			// It remembers what worked.
+			limits = nil
+			got, err = askConjureModel(context.Background(), []client.ChatMessage{{Role: "user", Content: "y"}})
+			if want := map[bool]int{false: 1, true: 3}[refuses]; err != nil || got != "done" || len(limits) != want {
+				t.Errorf("the next question: %q %v after limits %v, want %d requests", got, err, limits, want)
 			}
 		})
 	}

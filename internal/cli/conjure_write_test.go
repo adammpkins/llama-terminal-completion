@@ -309,7 +309,37 @@ func TestConjureWhereNamesOnlyLinksInThePath(t *testing.T) {
 		t.Errorf("a linked current folder: %q", got)
 	}
 	other := filepath.Join(root, "other", "f")
-	if got := conjureWhere(conjure.Change{Name: "sub/f", Path: other}); got != "sub/f (really "+other+")" {
+	if got := conjureWhere(conjure.Change{Name: "sub/f", Path: other}); got != filepath.Join("sub", "f")+" (really "+other+")" {
 		t.Errorf("a link in the path: %q", got)
+	}
+}
+
+// --yes was given for the files that were named, not for where a link in
+// somebody else's project leads.
+func TestConjureYesDoesNotFollowLinks(t *testing.T) {
+	w := conjureWriting(t, "y\n", `write(args[0], "x")`, nil)
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "f"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, "sub"); err != nil {
+		t.Skip("no links here: ", err)
+	}
+	_, text, err := conjureOutput(t, func() error { return conjureRun("wr", []string{"sub/f"}, true) })
+	if err != nil || w.exit != 1 || !strings.Contains(text, "a link leads there") {
+		t.Errorf("%v exit %d\n%s", err, w.exit, text)
+	}
+	conjureFileIs(t, filepath.Join(other, "f"), "1\n")
+	w.exit = -1
+	_, text, err = conjureOutput(t, func() error { return conjureRun("wr", []string{"sub/f"}, false) })
+	if err != nil || w.exit != -1 || !strings.Contains(text, "Change "+filepath.Join("sub", "f")+" (really ") {
+		t.Errorf("%v exit %d\n%s", err, w.exit, text)
+	}
+	conjureFileIs(t, filepath.Join(other, "f"), "x\n")
+}
+
+func TestConjureWhereCleansTheName(t *testing.T) {
+	if got := conjureWhere(conjure.Change{Name: "data.csv/copy.txt/.."}); got != "data.csv" {
+		t.Error(got)
 	}
 }

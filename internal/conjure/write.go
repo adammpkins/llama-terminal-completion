@@ -318,8 +318,8 @@ func isGranted(args []string, dir string, isFile, isDir func(string) bool) bool 
 	return slices.ContainsFunc(args, func(a string) bool {
 		_, value, _ := strings.Cut(a, "=")
 		return slices.ContainsFunc([]string{a, value}, func(n string) bool {
-			if n == "" {
-				return false
+			if n == "" || n == value && cleanName(n) == ".." {
+				return false // a file may be called "x=..", and * names it
 			}
 			return filepath.Dir(cleanName(n)) == dir && isFile(n) || cleanName(n) == dir && isDir(n)
 		})
@@ -333,8 +333,8 @@ func errNotGranted(name string) error {
 // startsPrograms are the ends of files that Windows or a desktop runs or obeys
 // when somebody opens them or their folder. A command may only make one when the
 // user typed its name.
-var startsPrograms = strings.Fields(`.appref-ms .application .bat .chm .cmd .com .cpl .desktop .dll .exe .gadget .hta .inf .jse .library-ms .lnk .msc
-.msi .pif .ps1 .psd1 .psm1 .reg .scf .scr .settingcontent-ms .sct .search-ms .sys .theme .url .vb .vbe .vbs .ws .wsc .wsf .wsh`)
+var startsPrograms = strings.Fields(`.appref-ms .application .bat .chm .cmd .com .cpl .desktop .dll .exe .gadget .hta .inf .jar .js .jse .library-ms .lnk .msc
+.msi .msix .msixbundle .msp .pif .ps1 .psd1 .psm1 .py .pyw .pyz .reg .scf .scr .settingcontent-ms .sct .search-ms .sys .theme .url .vb .vbe .vbs .ws .wsc .wsf .wsh`)
 
 // checkNewName decides whether a new file may have this name, in any folder and
 // on any computer. named: the user typed it.

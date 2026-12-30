@@ -160,6 +160,11 @@ func conjureStore() conjure.Store {
 	return conjure.Store{Dir: filepath.Join(filepath.Dir(getConversationsDir()), "commands")}
 }
 
+// conjureNoThinking is the model that got no answer done while it was allowed
+// to think. It is not asked that way again: that takes minutes on a small
+// computer, for every question.
+var conjureNoThinking string
+
 func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string, error) {
 	c := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
 	limit := max(cfg.MaxTokens, 8000)
@@ -172,14 +177,21 @@ func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string
 	whole := func(r *client.StreamResult) bool {
 		return strings.TrimSpace(r.Content) != "" && r.FinishReason != "length"
 	}
-	r, err := ask(limit, "")
+	first := ""
+	if conjureNoThinking == cfg.Model {
+		first = "none"
+	}
+	r, err := ask(limit, first)
 	if err != nil {
 		return "", err
 	}
-	if !whole(r) {
+	if !whole(r) && first == "" {
 		// Some models think until nothing is left for the answer: the second
 		// try goes without thinking, or with more room where that is refused.
 		r, err = ask(limit, "none")
+		if err == nil && whole(r) {
+			conjureNoThinking = cfg.Model
+		}
 		if err != nil && ctx.Err() == nil {
 			r, err = ask(3*limit, "")
 		}
@@ -304,10 +316,7 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 			if err != nil {
 				return false, err
 			}
-			if err := conjureAddRecipe(ctx, r); err != nil {
-				return false, err
-			}
-			return true, nil
+			return conjureAddRecipe(ctx, r)
 		}
 	}
 	conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
@@ -541,12 +550,15 @@ func conjureGives(r conjure.Result, writes bool) string {
 	return out
 }
 
+// conjureTextLines is how many lines of a text conjureText shows.
+var conjureTextLines = 12
+
 // conjureText shows text next to its label, with the special characters that
 // could fool the reader made visible.
 func conjureText(label, text string) string {
 	lines := strings.Split(strings.TrimRight(clean(strings.ReplaceAll(text, "\r\n", "\n")), "\n"), "\n")
-	if len(lines) > 12 {
-		lines = append(lines[:12], fmt.Sprintf("... %d more lines", len(lines)-12))
+	if len(lines) > conjureTextLines {
+		lines = append(lines[:conjureTextLines], fmt.Sprintf("... %d more lines", len(lines)-conjureTextLines))
 	}
 	var b strings.Builder
 	for i, l := range lines {
@@ -771,7 +783,8 @@ func conjureAdd(ctx context.Context, arg string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", arg, err)
 		}
-		return conjureAddRecipe(ctx, r)
+		_, err = conjureAddRecipe(ctx, r)
+		return err
 	}
 	reg, ok := conjureRegistry()
 	if !ok {
@@ -781,7 +794,8 @@ func conjureAdd(ctx context.Context, arg string) error {
 	if err != nil {
 		return err
 	}
-	return conjureAddRecipe(ctx, r)
+	_, err = conjureAddRecipe(ctx, r)
+	return err
 }
 
 func runConjureList(*cobra.Command, []string) error {
@@ -820,8 +834,7 @@ func runConjureShow(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	_, err = os.Stdout.Write(b)
-	return err
+	return conjurePrint(string(b))
 }
 
 func runConjureRemove(_ *cobra.Command, args []string) error {

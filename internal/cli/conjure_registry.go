@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"slices"
@@ -92,7 +93,7 @@ func runConjureShare(_ *cobra.Command, args []string) error {
 		return err
 	}
 	conjureSay("Read the examples before you share them: they can hold private data.\n")
-	if _, err := os.Stdout.Write(b); err != nil {
+	if err := conjurePrint(string(b)); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Paste the recipe into https://github.com/adammpkins/lt-commands/new/main?filename=commands/%s.yaml\n", args[0])
@@ -100,11 +101,9 @@ func runConjureShare(_ *cobra.Command, args []string) error {
 }
 
 // isRecipeFile reports whether arg names a recipe file rather than a name in
-// the registry: an existing file, a path, or a name ending in .yaml or .yml.
+// the registry: a path, or a name ending in .yaml or .yml. That a file of the
+// same name lies in the current folder does not count.
 func isRecipeFile(arg string) bool {
-	if _, err := os.Stat(arg); err == nil {
-		return true
-	}
 	if strings.ContainsAny(arg, `/\`) {
 		return true
 	}
@@ -112,22 +111,26 @@ func isRecipeFile(arg string) bool {
 	return strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")
 }
 
-// conjureAddRecipe shows r, asks, and builds it when the user says yes.
-func conjureAddRecipe(ctx context.Context, r conjure.Recipe) error {
+// conjureAddRecipe shows r, asks, and builds it when the user says yes. It
+// reports whether it did.
+func conjureAddRecipe(ctx context.Context, r conjure.Recipe) (bool, error) {
 	store := conjureStore()
 	if store.Has(r.Name) {
-		return fmt.Errorf("you already have a command %s", r.Name)
+		return false, fmt.Errorf("you already have a command %s", r.Name)
 	}
 	if slices.Contains(append(conjurePrograms(), shellBuiltins...), r.Name) {
-		return fmt.Errorf("%s is already a command on this computer", r.Name)
+		return false, fmt.Errorf("%s is already a command on this computer", r.Name)
 	}
 	if !conjureTerminal() {
-		return errors.New("lt conjure add asks before it builds: run it in a terminal")
+		return false, errors.New("lt conjure add asks before it builds: run it in a terminal")
 	}
 	conjureSay("%s\n  %s\n", cleanLine(conjureUsage(r.Name, r.Usage)), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
 	if r.Writes {
 		conjureSay("\n%s", conjureWritesNote)
 	}
+	// All of it: the code must do what a line that is left out asks for, too.
+	defer func(n int) { conjureTextLines = n }(conjureTextLines)
+	conjureTextLines = math.MaxInt
 	for i, e := range r.Examples {
 		conjureSay("\n%d  %s\n%s", i+1, conjureUse(r.Name, e), conjureGives(conjure.Result{Example: e}, r.Writes))
 	}
@@ -136,19 +139,19 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) error {
 		writes = ", which writes files,"
 	}
 	if ok, err := conjureYes("\nBuild this command" + writes + " with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
-		return err
+		return false, err
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	r.Usage = conjureUsage(r.Name, r.Usage)
 	code, _, err := conjure.Builder{Ask: conjureAsk}.Build(ctx, r, nil, "", "")
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := store.Save(r, code); err != nil {
-		return err
+		return false, err
 	}
 	conjureRelink(r.Name)
 	conjureSay("Built, and all %d examples pass. Use it:  lt conjure run %s\n", len(r.Examples), r.Usage)
-	return nil
+	return true, nil
 }

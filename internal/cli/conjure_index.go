@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -22,16 +23,19 @@ const maxIndexRecipeBytes = 256 << 10
 
 // hiddenRune finds the first rune in s that a terminal would act on instead
 // of show: a control character other than the line breaks people expect, a
-// format character such as a bidi mark, or an invalid byte.
+// format character such as a bidi mark, one that shows nothing, or an invalid byte.
 func hiddenRune(s string) (rune, bool) {
 	if !utf8.ValidString(s) {
 		return utf8.RuneError, true
 	}
+	var before rune
 	for _, r := range s {
+		unseen := shellrun.Unseen(before, r)
+		before = r
 		if r != '\n' && r != '\r' && r != '\t' && unicode.IsControl(r) {
 			return r, true
 		}
-		if unicode.Is(unicode.Cf, r) {
+		if unseen || unicode.Is(unicode.Cf, r) {
 			return r, true
 		}
 	}
@@ -46,6 +50,9 @@ func hiddenInRecipe(r conjure.Recipe) (rune, bool) {
 		texts = append(texts, e.Stdin, e.Gives)
 		texts = append(texts, e.Args...)
 		for name, text := range e.Files {
+			texts = append(texts, name, text)
+		}
+		for name, text := range e.Changes {
 			texts = append(texts, name, text)
 		}
 	}

@@ -2,10 +2,13 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"github.com/adammpkins/llama-terminal-completion/internal/roles"
+	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
 )
 
@@ -129,12 +132,26 @@ func resolveRole(cmd *cobra.Command) error {
 	return nil
 }
 
+// printCommandError prints the error that ended cmd the way cobra does. What it quotes,
+// such as a line of somebody else's file, must not steer the terminal.
+func printCommandError(w io.Writer, cmd *cobra.Command, err error) {
+	_, _ = fmt.Fprintln(w, cmd.ErrPrefix(), shellrun.Display(err.Error()))
+	if strings.HasPrefix(err.Error(), "unknown command") {
+		_, _ = fmt.Fprintf(w, "Run '%s --help' for usage.\n", cmd.CommandPath())
+	}
+}
+
 // Execute runs the root command
 func Execute() error {
 	if args, ok := conjureLaunched(); ok {
 		rootCmd.SetArgs(args)
 	}
-	err := rootCmd.Execute()
+	rootCmd.SilenceErrors = true // printCommandError does it
+	cmd, err := rootCmd.ExecuteC()
+	rootCmd.SilenceErrors = false
+	if err != nil && !cmd.SilenceErrors {
+		printCommandError(os.Stderr, cmd, err)
+	}
 	if hint := firstRunHint(config.GetConfigPath(), err); hint != "" {
 		_, _ = fmt.Fprintln(os.Stderr, hint)
 	}
