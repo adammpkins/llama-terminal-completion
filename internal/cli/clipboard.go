@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -36,13 +37,17 @@ func getClipboardCommand() (*exec.Cmd, error) {
 	case "darwin":
 		return exec.Command("pbcopy"), nil
 	case "linux":
-		// Try xclip first, then xsel
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			if _, err := lookPath("wl-copy"); err == nil {
+				return exec.Command("wl-copy"), nil
+			}
+		}
 		if _, err := lookPath("xclip"); err == nil {
 			return exec.Command("xclip", "-selection", "clipboard"), nil
 		} else if _, err := lookPath("xsel"); err == nil {
 			return exec.Command("xsel", "--clipboard", "--input"), nil
 		} else {
-			return nil, fmt.Errorf("no clipboard tool found (install xclip or xsel)")
+			return nil, fmt.Errorf("no clipboard tool found (install wl-clipboard, xclip or xsel)")
 		}
 	case "windows":
 		return exec.Command("cmd", "/c", "clip"), nil
