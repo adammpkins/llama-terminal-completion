@@ -39,7 +39,8 @@ We care that there is a person with every contribution: someone who chose this i
 
 - Before a go-ahead and before a merge, we look at your public activity on GitHub, for signs that someone is there and for anything that could harm the people who use `lt`. We don't hold a short history against you.
 - Every line gets the same review, whoever wrote it. Merged work earns our thanks. It doesn't earn a lighter review or access to the repository.
-- If we can't tell whether a person is involved, we ask. If nobody answers within 14 days, we close the pull request. You can always come back to it.
+- Working fast is no problem. With an agent, a person can go from an idea to a good pull request in minutes, and we do that too. Speed alone tells us nothing.
+- If we can't tell whether a person is involved, we ask, and we say why. We don't leave your pull request waiting without telling you. If nobody answers within 14 days, we close the pull request. You can always come back to it.
 - We can get this wrong. If we do, tell us and we'll look again.
 
 ## Build and test
