@@ -12,6 +12,10 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 )
 
+// summaryTokens limits the answer to the summary request. Models that think
+// first need much more than the 400 words they are asked for.
+const summaryTokens = 4096
+
 // summaryPrefix marks the message that carries a compactHistory summary, so a
 // later compaction never mistakes it for the user's newest real request.
 const summaryPrefix = "[Summary of earlier conversation]\n"
@@ -199,8 +203,8 @@ func (a *Agent) compactHistory(ctx context.Context, messages []client.ChatMessag
 	maxTok := a.MaxTokens
 	if a.ContextWindow > 0 {
 		maxTok = a.ContextWindow * 20 / 100
-		if maxTok > 1024 {
-			maxTok = 1024
+		if maxTok > summaryTokens {
+			maxTok = summaryTokens
 		}
 	}
 

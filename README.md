@@ -202,7 +202,7 @@ Global:
   -m, --model   Model to use
   -r, --role    Use a named role (see Roles for where it applies)
   --no-stream   Disable streaming output
-  --max-tokens  Maximum tokens to generate
+  --max-tokens  Limit for one answer, thinking included (default 8192)
   --temperature Temperature for generation
                 (cmd and quick ignore both; complete ignores this one)
 
@@ -285,7 +285,8 @@ lt listen: --seconds (default 15) --file --language --model-file --device --ask 
 | `/model`, Ctrl+O | Switch model |
 | `/llama` | Show the llama |
 | `/help` | List the commands and keys |
-| `exit`, `quit`, `q`, Esc, Ctrl+C | Leave |
+| Esc, Ctrl+C | Stop the answer that is being written; otherwise leave |
+| `exit`, `quit`, `q` | Leave |
 
 **Look.** The chats follow your terminal: a dark or a light theme, and as many colours as it has, down to 16 or none (`NO_COLOR`). On terminals that show pictures (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal) the llama mark greets you; elsewhere it is the llama in text. Little moves, and nothing when the chat is idle. The `ui` section of the config changes this:
 
@@ -529,7 +530,7 @@ lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll. While the agent works, Esc or Ctrl+C stops it and what it did so far stays in the chat; Ctrl+C at the prompt quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
 
 The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 

@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
 
+### Changed
+
+- An answer may have 8192 tokens, not 1024 (`max_tokens`). Models that think first often used up the old limit before they wrote a word. If your config file has `max_tokens: 1024`, that limit still applies: remove the line. A server that refuses the limit is asked again without one.
+- Esc or Ctrl+C stops an answer, or the agent, while it works. The chat stays open, and what the agent did so far stays in it. A second Ctrl+C leaves.
+
+### Fixed
+
+- An answer that was cut off, came back empty or ended with the connection looked like a complete one, with exit code 0. `lt` now shows what arrived, says what is missing and ends with an error. A command that was cut off is never offered.
+- When a turn of the agent failed after it had done work (no network, too many steps), the chat forgot that work, and it was not saved. Now both keep it, so "go on" works. The same goes for `lt agent --session`.
+- A question that got no answer returns to the input of the full-screen chats, to be sent again. Before, it was lost.
+- `lt chat` cut pasted text after 4,000 characters without a word.
+- Long answers were ended after 5 minutes although text was still arriving.
+- A server that cannot be reached is reported after 10 seconds, not after a minute. A busy one (429) gets more tries and the time it asks for.
+- Clearer errors for a `base_url` without `/v1` or without `http://`, for a model that is listed but cannot be run, and for the ways different servers say that a model is not there.
+- `lt history delete` with the start of an ID deleted the first chat that fitted. Now a start that fits several is an error that lists them, and an empty ID is refused.
+- On Windows, a chat whose first message had a tab or a pasted line break was not saved. A save that fails keeps the old file.
+
 ## [2.4.0] - 2026-12-30
 
 The full-screen chats have a new look, in the colours of the brand.
