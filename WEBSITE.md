@@ -1,6 +1,6 @@
 # LlamaTerm Website Content
 
-The documentation text of <https://adammpkins.github.io/llamaterm/>, for LlamaTerm 2.4.0. The website builds from `src/content/docs.md` in [adammpkins/llamaterm](https://github.com/adammpkins/llamaterm); the Documentation section below is the same text.
+The documentation text of <https://adammpkins.github.io/llamaterm/>, for LlamaTerm 2.5.0. The website builds from `src/content/docs.md` in [adammpkins/llamaterm](https://github.com/adammpkins/llamaterm); the Documentation section below is the same text.
 
 ## About Section
 
@@ -16,13 +16,13 @@ It does not run a model itself. It talks to an OpenAI-compatible server: by defa
 
 ### Installation
 
-Download a ready-made `lt` binary for Windows, macOS or Linux from the [v2.4.0 release](https://github.com/adammpkins/llama-terminal-completion/releases/tag/v2.4.0), unpack it and put its `bin` folder on your `PATH`. Keep the `share` folder next to `bin`: it holds the icon that some terminals show for `lt`. Builds are published for 64-bit Intel/AMD and ARM, with a [checksums.txt](https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0/checksums.txt) file of SHA-256 sums.
+Download a ready-made `lt` binary for Windows, macOS or Linux from the [v2.5.0 release](https://github.com/adammpkins/llama-terminal-completion/releases/tag/v2.5.0), unpack it and put its `bin` folder on your `PATH`. Keep the `share` folder next to `bin`: it holds the icon that some terminals show for `lt`. Builds are published for 64-bit Intel/AMD and ARM, with a [checksums.txt](https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.5.0/checksums.txt) file of SHA-256 sums.
 
 On Windows, in PowerShell (for ARM64, replace `amd64` with `arm64`):
 
 ```powershell
-$r = "https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0"
-Invoke-WebRequest "$r/llama-terminal-completion_2.4.0_windows_amd64.zip" -OutFile lt.zip
+$r = "https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.5.0"
+Invoke-WebRequest "$r/llama-terminal-completion_2.5.0_windows_amd64.zip" -OutFile lt.zip
 Expand-Archive lt.zip -DestinationPath lt
 .\lt\bin\lt.exe version
 ```
@@ -30,16 +30,16 @@ Expand-Archive lt.zip -DestinationPath lt
 On macOS (for an Intel Mac, replace `arm64` with `amd64`):
 
 ```bash
-r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0
-mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.4.0_darwin_arm64.tar.gz" | tar -xzf - -C lt
+r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.5.0
+mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.5.0_darwin_arm64.tar.gz" | tar -xzf - -C lt
 ./lt/bin/lt version
 ```
 
 On Linux (for ARM64, replace `amd64` with `arm64`):
 
 ```bash
-r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0
-mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.4.0_linux_amd64.tar.gz" | tar -xzf - -C lt
+r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.5.0
+mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.5.0_linux_amd64.tar.gz" | tar -xzf - -C lt
 ./lt/bin/lt version
 ```
 
@@ -142,7 +142,7 @@ base_url: http://localhost:11434/v1
 model: llama3.2
 api_key: ""
 
-max_tokens: 1024
+max_tokens: 8192      # limit for one answer, what the model thinks first included
 temperature: 0.7
 stream: true
 confirm_commands: true
@@ -158,6 +158,10 @@ agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the w
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 memory: true          # keep notes about a project between sessions (see lt memory)
+
+# Shared recipes for lt conjure (lt conjure search, add <name>, share).
+# "off" never contacts the registry.
+conjure_registry: https://raw.githubusercontent.com/adammpkins/lt-commands/main
 
 # Look of the full-screen chats (lt chat, lt chat --agent)
 ui:
@@ -206,6 +210,7 @@ LlamaTerm works with any OpenAI-compatible API.
 | `lt cmd <description>` | Generate a shell command |
 | `lt quick <description>` | Generate and run immediately |
 | `lt copy <question>` | Ask and copy to clipboard |
+| `lt conjure <name>` | Make a small command that does not exist yet (experimental) |
 | `lt chat` | Interactive chat session (`--agent` for tools in chat) |
 | `lt agent <task>` | Run a multi-step agentic task with tools (alias: `lt do`) |
 | `lt setup` | Find or install a model server, pick a model, save the config |
@@ -246,7 +251,7 @@ Global:
   -m, --model   Model to use
   -r, --role    Use a named role (see Roles for where it applies)
   --no-stream   Disable streaming output
-  --max-tokens  Maximum tokens to generate
+  --max-tokens  Limit for one answer, thinking included (default 8192)
   --temperature Temperature for generation
                 (cmd and quick ignore both; complete ignores this one)
 
@@ -329,7 +334,8 @@ lt listen: --seconds (default 15) --file --language --model-file --device --ask 
 | `/model`, Ctrl+O | Switch model |
 | `/llama` | Show the llama |
 | `/help` | List the commands and keys |
-| `exit`, `quit`, `q`, Esc, Ctrl+C | Leave |
+| Esc, Ctrl+C | Stop the answer that is being written; otherwise leave |
+| `exit`, `quit`, `q` | Leave |
 
 **Look.** The chats follow your terminal: a dark or a light theme, and as many colours as it has, down to 16 or none (`NO_COLOR`). On terminals that show pictures (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal) the llama mark greets you; elsewhere it is the llama in text. Little moves, and nothing when the chat is idle. The `ui` section of the config changes this:
 
@@ -407,6 +413,62 @@ Web search needs no key. Your queries go to the first service that answers: Tiny
 | 6 | The model repeated the same call, or hit the iteration limit |
 
 `lt ci` uses the same codes, and 1 also for a failed check or a timeout. `lt doctor` exits with 1 when a check fails.
+
+### Commands that do not exist yet
+
+`lt conjure` (experimental) makes the small command you wish you had:
+
+```bash
+lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
+echo "Hello World" | lt conjure run slug
+```
+
+Your model writes the command twice, `lt` tries both versions on several inputs, and shows you what comes out. Where the two disagree you are asked to look closely. Answer `y` to keep the command, type a number to correct one result, or `t` to say what is wrong. The results you approve stay with the command as its examples: `lt conjure fix slug "keep dots"` shows you every one of them that a change affects.
+
+From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot start programs or reach the network.
+
+A command can also write files, if that is what you ask for:
+
+```bash
+lt conjure splitcsv "split a CSV into one file per value of a column, next to it"
+lt conjure run splitcsv orders.csv city
+lt conjure undo                              # take the last change back
+lt conjure undo --list                       # what can be taken back
+```
+
+`lt` says so before it builds such a command, and tries it only on samples in memory. If it says that the command will only print, and you want the file itself changed, stop and ask again with "in place". When you run it, it works on a copy in memory too. Then `lt` shows every change and asks `Write this? [y/N]`. It writes all of the files or none of them, and only if they are still as they were when you were asked. A script has nobody to ask, so there the command changes nothing and fails, unless you approve in advance: `lt conjure run --yes splitcsv orders.csv city`. With `--yes` a name that leads through a linked folder is refused; without it, `lt` shows you the real place.
+
+- It may change files that you name, and make new files next to them or in a folder that you name. A file that is there and that you did not name is never replaced. Nothing is deleted or renamed, and no folder is made.
+- It makes no hidden files, and no scripts or shortcuts for Windows, unless you name them yourself. It writes nothing in `.git` or in `lt`'s own folder, and never to a file that is itself a link.
+- Files must be UTF-8 text. Line endings, a byte order mark and the permissions stay, and a file that ended with a line break still does. So a command cannot change Windows line endings to Unix ones.
+- `undo` keeps the old text of the last 20 changes (at most 256 MB) in your config folder, readable only by you. It refuses when a file was changed again since.
+
+You do not need a new command for what a good program already does. So `lt` first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you. Where the system cannot say which package has a command (apt without `command-not-found`, or an older Homebrew), `lt` says that only the name of a package matches.
+
+To type just `slug`, and to be asked "Make it with `lt`?" when a command does not exist, add one line to your shell's start file:
+
+```bash
+eval "$(lt conjure hook bash)"                               # ~/.bashrc
+eval "$(lt conjure hook zsh)"                                # ~/.zshrc
+lt conjure hook fish | source                                # config.fish
+lt conjure hook powershell | Out-String | Invoke-Expression  # PowerShell $PROFILE
+```
+
+The question is asked only where you can see it and answer it: not in a script, in `$(...)`, in a pipeline or with errors thrown away. A few things differ between shells:
+
+- bash, zsh and fish still call the "command not found" handler you had before, such as Ubuntu's package hint, for what `lt` has nothing to say about. PowerShell's is replaced.
+- In fish each conjured command becomes a function. The first run right after making one still ends with status 127.
+- In PowerShell a `--` among the arguments is dropped, as it is for PowerShell's own commands, and a script file finds the conjured commands only if it runs in a session that has the hook.
+
+cmd.exe, shell scripts, editors, make and other programs do not use a hook. `lt conjure link` puts a launcher for each conjured command in one folder and prints where it is. Add that folder to your PATH. Commands you make later get a launcher by themselves; run `lt conjure link` again after you install a newer `lt`. On Windows a launcher is `lt` itself under the command's name (a hard link, or a copy on another disk), not a `.cmd` file, so that cmd.exe cannot read your arguments as more commands.
+
+`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`. It tells you first if the command writes files.
+
+There is also a public shelf of recipes, one file per command in the [lt-commands](https://github.com/adammpkins/lt-commands) repository. `lt conjure search csv` looks through it; `lt conjure add csvsum` fetches a recipe by its name, shows it, and asks before anything is built. When you make a command whose name is already on the shelf, `lt` offers that recipe instead of starting from scratch; if the shelf cannot be reached, nothing changes. To put a recipe there, `lt conjure share slug` prints it with a warning to read the examples first — they can hold private data — and a link where to paste it. It sends nothing. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
+
+Check the results with care: a command can be right on every example and still wrong on something nobody tried.
+
+Small models do worse at this. When yours seems to struggle (a use fails, or the two versions differ on four or more inputs, or it cannot make your corrections fit) `lt` says so and tells you how to try another one, with `lt -m <model> conjure ...`. It cannot tell you that one result is wrong: a model can be sure and mistaken.
 
 ### Several models
 
@@ -543,7 +605,7 @@ lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll. While the agent works, Esc or Ctrl+C stops it and what it did so far stays in the chat; Ctrl+C at the prompt quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
 
 The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 
@@ -625,7 +687,7 @@ Reference files and URLs directly in a prompt with `@`; they are fetched and inl
 lt ask "summarize @README.md and compare to @https://example.com/spec"
 ```
 
-This works in `ask` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Each is cut at 32 KB, all together at 128 KB. Use `\@` to write a literal `@`.
+This works in `ask`, `chat` and `agent`. A reference can be a file, a pattern such as `@*.go`, or a URL. Put a path with spaces in quotes: `@"my notes.txt"`. Each is cut at 32 KB, all together at 128 KB; `lt` tells you when something was cut or could not be read. Use `\@` to write a literal `@`.
 
 Only what you type is searched for references. Piped text and spoken text are sent as they are, so an `@word` in a log cannot pull in a local file.
 
