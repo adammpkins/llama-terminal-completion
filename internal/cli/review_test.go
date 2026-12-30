@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 )
 
 func threeHunks(t *testing.T) []hunks.Hunk {
@@ -78,11 +78,11 @@ func TestReviewInOneShotAgent(t *testing.T) {
 }
 
 func TestReviewHunkCannotHideText(t *testing.T) {
-	out := renderHunk(hunks.Diff("a\n", "evil\x1b[8m\r\bcode\n", 3)[0], 1, 1)
+	out := renderHunk(defaultTheme, hunks.Diff("a\n", "evil\x1b[8m\r\bcode\n", 3)[0], 1, 1, 80)
 	if strings.ContainsAny(out, "\r\b") || strings.Contains(out, "\x1b[8m") || !strings.Contains(out, `evil\x1b[8m\r\bcode`) {
 		t.Errorf("%q", out)
 	}
-	if out := renderHunk(hunks.Diff("a\n", "a\r\n", 3)[0], 1, 1); !strings.Contains(out, "only the line endings change") {
+	if out := renderHunk(defaultTheme, hunks.Diff("a\n", "a\r\n", 3)[0], 1, 1, 80); !strings.Contains(out, "only the line endings change") {
 		t.Errorf("%q", out)
 	}
 }
@@ -100,19 +100,19 @@ func TestReviewInTheTUI(t *testing.T) {
 		mi, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 24})
 		reply := make(chan []bool, 1)
 		mi, _ = mi.Update(agentReviewMsg{action: "edit_file", detail: "f.txt", hunks: threeHunks(t), reply: reply})
-		if v := mi.View().Content; !strings.Contains(v, "review each") {
+		if v := screenText(mi); !strings.Contains(v, "review each") {
 			t.Errorf("review is not offered:\n%s", v)
 		}
 		for _, k := range keys {
 			mi, _ = mi.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
-			if v := mi.View().Content; lipgloss.Width(v) > 50 || lipgloss.Height(v) > 24 {
+			if v := screenText(mi); lipgloss.Width(v) > 50 || lipgloss.Height(v) > 24 {
 				t.Errorf("%s: the screen is %dx%d", keys, lipgloss.Width(v), lipgloss.Height(v))
 			}
 		}
 		m = mi.(agentChatModel)
 		if want == nil {
-			if !m.reviewing || len(reply) != 0 || !strings.Contains(m.View().Content, "Keep change 3 of 3") {
-				t.Errorf("%s: the review ended early:\n%s", keys, m.View().Content)
+			if !m.reviewing || len(reply) != 0 || !strings.Contains(screenText(m), "Keep change 3 of 3") {
+				t.Errorf("%s: the review ended early:\n%s", keys, screenText(m))
 			}
 			continue
 		}

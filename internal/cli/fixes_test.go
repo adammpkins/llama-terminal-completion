@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/pflag"
@@ -202,8 +201,8 @@ func TestAgentTUICommandsStayLocal(t *testing.T) {
 	m := agentChatModel{
 		ag: ag, rt: &agentRuntime{full: ag.Registry, readOnly: ag.Registry.ReadOnly()}, events: make(chan tea.Msg, 256),
 		messages: []client.ChatMessage{{Role: "system", Content: "sys"}, {Role: "user", Content: "old"}, {Role: "assistant", Content: "older"}},
-		blocks:   []string{"OLD-BLOCK"}, havePlan: true, mapReady: true, todos: []todoRow{{content: "x"}},
-		textarea: textarea.New(), spinner: spinner.New(),
+		entries:  []*entry{{kind: entryRaw, text: "OLD-BLOCK"}}, havePlan: true, mapReady: true, todos: []todoRow{{content: "x"}},
+		textarea: textarea.New(),
 	}
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
 	enter := func(text string) {
@@ -220,9 +219,9 @@ func TestAgentTUICommandsStayLocal(t *testing.T) {
 		}
 	}
 	enter("/tools")
-	has(t, "/tools", strings.Join(m.blocks, "\n"), "edit_file", "read_file")
+	has(t, "/tools", m.transcriptText(), "edit_file", "read_file")
 	enter("/help")
-	has(t, "/help", strings.Join(m.blocks, "\n"), "/clear", "/undo", "/plan")
+	has(t, "/help", m.transcriptText(), "/clear", "/undo", "/plan")
 	enter("/clear")
 	if len(m.messages) != 1 || m.messages[0].Role != "system" {
 		t.Errorf("messages after /clear = %+v", m.messages)
@@ -230,7 +229,7 @@ func TestAgentTUICommandsStayLocal(t *testing.T) {
 	if m.havePlan || m.mapReady || len(m.todos) != 0 {
 		t.Errorf("/clear kept the plan (%v), the map (%v) or the tasks (%v)", m.havePlan, m.mapReady, m.todos)
 	}
-	hasNot(t, "transcript after /clear", strings.Join(m.blocks, "\n"), "OLD-BLOCK")
+	hasNot(t, "transcript after /clear", m.transcriptText(), "OLD-BLOCK")
 }
 
 func TestSaveShowsUpInHistory(t *testing.T) {

@@ -90,8 +90,12 @@ func expandReferences(input string) (string, error) {
 	if len(blocks) == 0 {
 		return out, nil
 	}
-	return out + "\n\n--- Referenced content ---\n" + strings.Join(blocks, "\n\n"), nil
+	return out + referencedContentMark + strings.Join(blocks, "\n\n"), nil
 }
+
+// referencedContentMark stands between what the user typed and the content
+// of the references.
+const referencedContentMark = "\n\n--- Referenced content ---\n"
 
 // resolveReference loads a single @token, returning its content and a display
 // label. URLs are fetched; everything else is treated as a file path or glob.
@@ -108,6 +112,14 @@ func resolveReference(token string) (content string, label string, err error) {
 	matches, globErr := filepath.Glob(token)
 	if globErr == nil && len(matches) > 0 {
 		if len(matches) == 1 {
+			if isImagePath(matches[0]) {
+				// The bytes of a picture are no use as text, and a lot of it.
+				info, err := os.Stat(matches[0])
+				if err != nil {
+					return "", token, err
+				}
+				return fmt.Sprintf("(a picture of %d bytes; its content is not text and is not included)", info.Size()), matches[0], nil
+			}
 			data, err := os.ReadFile(matches[0])
 			if err != nil {
 				return "", token, err

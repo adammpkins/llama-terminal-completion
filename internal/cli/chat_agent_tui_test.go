@@ -7,12 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
-	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/textarea"
-	tea "charm.land/bubbletea/v2"
 )
 
 // newTestTUIModel builds a model sized and ready, without a real terminal.
@@ -21,7 +20,6 @@ func newTestTUIModel() agentChatModel {
 		events:   make(chan tea.Msg, 16),
 		decision: make(chan bool, 1),
 		textarea: textarea.New(),
-		spinner:  spinner.New(),
 	}
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	return updated.(agentChatModel)
@@ -53,7 +51,7 @@ func TestTUIHandlesTokenAndToolEvents(t *testing.T) {
 		t.Errorf("stream should be flushed on done, got %q", m.stream)
 	}
 
-	view := m.View().Content
+	view := screenText(m)
 	if view == "" {
 		t.Fatal("empty view")
 	}
@@ -67,7 +65,7 @@ func TestTUIEmptyTurnShowsNote(t *testing.T) {
 		mi, _ := m.Update(agentEventMsg{ev: ev})
 		m = mi.(agentChatModel)
 	}
-	joined := strings.Join(m.blocks, "\n")
+	joined := m.transcriptText()
 	if !strings.Contains(joined, "no response") {
 		t.Errorf("expected an empty-turn note, got blocks:\n%s", joined)
 	}
@@ -136,7 +134,6 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 		events:   events,
 		decision: decision,
 		textarea: textarea.New(),
-		spinner:  spinner.New(),
 	}
 	mi, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = mi.(agentChatModel)
@@ -166,7 +163,7 @@ func TestTUIRunsTurnEndToEnd(t *testing.T) {
 	if m.toolCount != 1 {
 		t.Errorf("expected 1 tool call, got %d", m.toolCount)
 	}
-	transcript := strings.Join(m.blocks, "\n")
+	transcript := m.transcriptText()
 	if !strings.Contains(transcript, "list_dir") {
 		t.Errorf("transcript missing tool line; got:\n%s", transcript)
 	}
@@ -193,7 +190,7 @@ func TestTUITodoWriteRendersTaskStrip(t *testing.T) {
 	if m.viewport.Height() >= before {
 		t.Errorf("viewport height = %d, was %d: the task strip needs room", m.viewport.Height(), before)
 	}
-	view := m.View().Content
+	view := screenText(m)
 	for _, want := range []string{"Tasks 1/3", "Read the code", "Write tests", "Ship it"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view missing %q:\n%s", want, view)

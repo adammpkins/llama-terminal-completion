@@ -247,11 +247,3 @@ func runUndoRestore(cmd *cobra.Command, args []string) error {
 	fmt.Printf("To undo this restore: %s\n", undoCommand(strconv.Itoa(saved.Turn)))
 	return nil
 }
-
-// min returns the smaller of two ints (Go 1.21+ has builtin, but keep local for clarity).
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

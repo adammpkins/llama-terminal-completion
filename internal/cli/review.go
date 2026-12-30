@@ -5,43 +5,65 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
-	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 )
 
-var (
-	hunkAddedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	hunkRemovedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-)
-
-// renderHunk shows one hunk for a decision. Control characters in the text are
-// shown as codes, so a file cannot disguise what is being approved.
-func renderHunk(h hunks.Hunk, n, total int) string {
+// renderHunk shows one hunk for a decision, for width cells (0: lines are
+// left as long as they are). Control characters in the text are shown as
+// codes, so a file cannot disguise what is being approved.
+func renderHunk(th *theme, h hunks.Hunk, n, total, width int) string {
 	var b strings.Builder
-	b.WriteString(toolLineStyle.Render(fmt.Sprintf("Change %d of %d  %s", n, total, h.Header())))
+	b.WriteString(th.strong.Render(fmt.Sprintf("Change %d of %d", n, total)) + "  " + th.hunkHead.Render(h.Header()))
 	var added, removed []string
+	row := func(style lipgloss.Style, sign, text string) {
+		parts := []string{text}
+		if width > 4 {
+			parts = strings.Split(ansi.Wrap(text, width-2, ""), "\n")
+		}
+		for i, p := range parts {
+			lead := sign + " "
+			if i > 0 {
+				lead = "  "
+			}
+			line := lead + p
+			if width > 4 && sign != " " {
+				// The tint runs to the edge, so a change reads as a band.
+				line += strings.Repeat(" ", max(width-ansi.StringWidth(line), 0))
+			}
+			b.WriteString("\n" + style.Render(line))
+		}
+	}
 	for _, l := range h.Lines {
 		text := shellrun.Visible(strings.ReplaceAll(strings.TrimSuffix(l.Text, "\r"), "\t", "    "))
-		b.WriteString("\n")
 		switch l.Op {
 		case '+':
 			added = append(added, l.Text)
-			b.WriteString(hunkAddedStyle.Render("+ " + text))
+			row(th.added, "+", text)
 		case '-':
 			removed = append(removed, l.Text)
-			b.WriteString(hunkRemovedStyle.Render("- " + text))
+			row(th.removed, "-", text)
 		default:
-			b.WriteString("  " + text)
+			row(lipgloss.NewStyle(), " ", text)
 		}
 	}
 	if strings.Join(added, "\n") == strings.Join(removed, "\n") {
-		b.WriteString("\n(only the line endings change)")
+		b.WriteString("\n" + th.mutedS.Render("(only the line endings change)"))
 	}
 	return b.String()
+}
+
+// plainTheme is the theme of the line-based frontends: the terminal's own 16
+// colours at most, and none when out is not a terminal.
+func plainTheme(out io.Writer) *theme {
+	return newTheme(true, min(colorprofile.Detect(out, os.Environ()), colorprofile.ANSI))
 }
 
 // hunkChoice collects the answers to the hunks of one change.
@@ -129,8 +151,13 @@ func plainApproval(in *bufio.Reader, out io.Writer) (agent.ConfirmFunc, agent.Re
 		case s != "r" && s != "review":
 			return nil, nil
 		}
+		th := plainTheme(out)
 		for i := c.next(); i >= 0; i = c.next() {
-			_, _ = fmt.Fprintln(out, "\n"+renderHunk(hs[i], i+1, len(hs)))
+			text := renderHunk(th, hs[i], i+1, len(hs), 0)
+			if th.profile <= colorprofile.NoTTY {
+				text = ansi.Strip(text) // a file or a pipe gets no styling at all
+			}
+			_, _ = fmt.Fprintln(out, "\n"+text)
 			for {
 				s, err := ask("Keep this change? [y/n/a = all the rest/q = none]: ")
 				if errors.Is(err, io.EOF) {
