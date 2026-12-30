@@ -377,3 +377,70 @@ func TestNewConversation(t *testing.T) {
 		t.Errorf("expected system role, got %s", conv.Messages[0].Role)
 	}
 }
+
+// useConversationsDir points the conversations at a folder of the test's own.
+func useConversationsDir(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	orig := conversationsConfigDirFunc
+	conversationsConfigDirFunc = func() (string, error) { return root, nil }
+	t.Cleanup(func() { conversationsConfigDirFunc = orig })
+	dir := filepath.Join(root, "lt", "conversations")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A shortened ID that fits several chats must not delete one of them.
+func TestDeleteConversationShortID(t *testing.T) {
+	dir := useConversationsDir(t)
+	files := []string{
+		"2026-12-29_101500_first.json",
+		"2026-12-30_090000_second.json",
+		"2026-12-30_090000-2_third.json",
+		"2026-12-30_113000_fourth_with_parts.json",
+	}
+	write := func() {
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(`{}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for id, want := range map[string]string{
+		"2026-12-30_090000":   files[1], // exact, although X-2 starts with it
+		"2026-12-30_090000-2": files[2],
+		"2026-12-29":          files[0],
+		"2026-12-30_11":       files[3],
+	} {
+		write()
+		if err := deleteConversation(id); err != nil {
+			t.Errorf("%s: %v", id, err)
+		}
+		for _, f := range files {
+			_, err := os.Stat(filepath.Join(dir, f))
+			if gone := err != nil; gone != (f == want) {
+				t.Errorf("%s: %s gone = %v", id, f, gone)
+			}
+		}
+	}
+	write()
+	for _, id := range []string{"2026-", "2026-12-30", "2026-12-30_"} {
+		err := deleteConversation(id)
+		if err == nil || !strings.Contains(err.Error(), "2026-12-30_113000  fourth_with_parts") {
+			t.Errorf("%s: want an error that lists the chats, got %v", id, err)
+		}
+		if _, err := loadConversation(id); err == nil {
+			t.Errorf("%s: loaded one of several chats", id)
+		}
+	}
+	for _, id := range []string{"", "2025", "2026-12-30_113000_fourth"} {
+		if err := deleteConversation(id); err == nil || !strings.HasPrefix(err.Error(), "conversation not found") {
+			t.Errorf("%q: %v", id, err)
+		}
+	}
+	if left, _ := os.ReadDir(dir); len(left) != len(files) {
+		t.Errorf("%d files left, want %d", len(left), len(files))
+	}
+}

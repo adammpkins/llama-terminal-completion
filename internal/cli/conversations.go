@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -125,24 +126,55 @@ func loadConversation(id string) (*Conversation, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to read conversations directory: %w", err)
 	}
-	if name := conversationFile(entries, id); name != "" {
-		return loadConversationFromFile(filepath.Join(dir, name))
+	name, err := conversationFile(entries, id)
+	if err != nil {
+		return nil, err
 	}
-
-	return nil, fmt.Errorf("conversation not found: %s", id)
+	return loadConversationFromFile(filepath.Join(dir, name))
 }
 
 // conversationFile finds the file of an ID, or of the start of one that a user
-// typed, in the entries of the folder. It returns "" when there is none.
-func conversationFile(entries []os.DirEntry, id string) string {
-	for _, prefix := range []string{id + "_", id} { // "X" is not "X-2"
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), prefix) && strings.HasSuffix(entry.Name(), ".json") {
-				return entry.Name()
-			}
+// typed, in the entries of the folder. A start that fits several chats is an
+// error that lists them: taking one of them could delete the wrong chat.
+func conversationFile(entries []os.DirEntry, id string) (string, error) {
+	var names, ids []string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
 		}
+		fileID := conversationIDOf(entry.Name())
+		if id == "" || !strings.HasPrefix(fileID, id) {
+			continue
+		}
+		if fileID == id { // "X" is not "X-2"
+			return entry.Name(), nil
+		}
+		names = append(names, entry.Name())
+		ids = append(ids, "  "+strings.TrimSuffix(strings.Replace(entry.Name(), fileID+"_", fileID+"  ", 1), ".json"))
 	}
-	return ""
+	switch len(names) {
+	case 0:
+		return "", fmt.Errorf("conversation not found: %s", id)
+	case 1:
+		return names[0], nil
+	}
+	const shown = 10
+	if n := len(ids); n > shown {
+		ids = append(ids[:shown], fmt.Sprintf("  and %d more", n-shown))
+	}
+	return "", fmt.Errorf("%q fits %d conversations, type more of the ID:\n%s", id, len(names), strings.Join(ids, "\n"))
+}
+
+// generatedID is what generateConversationID and saveConversation make.
+var generatedID = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}_\d{6}(-\d+)?`)
+
+// conversationIDOf returns the ID in a file name of the form ID_title.json.
+func conversationIDOf(name string) string {
+	if id := generatedID.FindString(name); id != "" {
+		return id
+	}
+	id, _, _ := strings.Cut(strings.TrimSuffix(name, ".json"), "_")
+	return id
 }
 
 // loadConversationFromFile loads a conversation from a specific file path
@@ -239,14 +271,14 @@ func deleteConversation(id string) error {
 		return fmt.Errorf("failed to read conversations directory: %w", err)
 	}
 
-	if name := conversationFile(entries, id); name != "" {
-		if err := conversationsRemoveFunc(filepath.Join(dir, name)); err != nil {
-			return fmt.Errorf("failed to delete conversation: %w", err)
-		}
-		return nil
+	name, err := conversationFile(entries, id)
+	if err != nil {
+		return err
 	}
-
-	return fmt.Errorf("conversation not found: %s", id)
+	if err := conversationsRemoveFunc(filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("failed to delete conversation: %w", err)
+	}
+	return nil
 }
 
 // newConversation creates a new conversation with initial system message
