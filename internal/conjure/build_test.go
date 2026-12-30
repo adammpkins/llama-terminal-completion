@@ -111,6 +111,44 @@ func TestDraftShowsDoubts(t *testing.T) {
 	}
 }
 
+// pair is a model whose two versions are the two given; a repeat is the same
+// version again.
+func pair(a, b string) Builder {
+	var mu sync.Mutex
+	got := []string{a, b}
+	n := 0
+	return Builder{Ask: func(_ context.Context, m []client.ChatMessage) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(m) > 1 {
+			return m[1].Content, nil
+		}
+		n++
+		return got[(n-1)%2], nil
+	}}
+}
+
+func TestDraftUnsure(t *testing.T) {
+	uses := []Example{{Stdin: "a"}, {Stdin: "b"}, {Stdin: "c"}, {Stdin: "d"}, {Stdin: "e"}}
+	same := js("return stdin")
+	for _, c := range []struct {
+		name, other string
+		want        bool
+	}{
+		{"agree", same, false},
+		{"three differ", js(`return "abc".includes(stdin) ? "x" : stdin`), false},
+		{"four differ", js(`return "abcd".includes(stdin) ? "x" : stdin`), true},
+		{"one use fails", js(`if (stdin == "e") throw new Error("no"); return stdin`), true},
+	} {
+		unsure := false
+		b := pair(same, c.other)
+		b.Unsure = func() { unsure = true }
+		if _, _, err := b.Draft(context.Background(), Recipe{Name: "up", Usage: "up", About: "x"}, uses); err != nil || unsure != c.want {
+			t.Errorf("%s: unsure %v, %v", c.name, unsure, err)
+		}
+	}
+}
+
 func TestBuildChanges(t *testing.T) {
 	var asked []string
 	r := Recipe{Name: "up", Usage: "up", About: "Upper case, with an exclamation mark."}
