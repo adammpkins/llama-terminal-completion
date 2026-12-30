@@ -5,7 +5,8 @@ version: 2
 
 before:
   hooks:
-    - go mod tidy
+    # Fails when a dependency differs from go.sum. A release changes nothing by itself.
+    - go mod verify
 
 builds:
   - id: lt

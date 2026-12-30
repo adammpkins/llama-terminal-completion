@@ -51,7 +51,16 @@ if command -v go &> /dev/null; then
     TEMP_DIR=$(mktemp -d)
     cd "$TEMP_DIR"
     
-    git clone --depth 1 https://github.com/${REPO}.git
+    # The newest release, not the work in progress on main.
+    TAG=$(git ls-remote --tags --refs "https://github.com/${REPO}.git" 'v*' \
+        | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+        | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1)
+    if [ -z "$TAG" ]; then
+        echo -e "${RED}Could not find the newest release.${NC}"
+        exit 1
+    fi
+    echo "Version: $TAG"
+    git clone --quiet --depth 1 --branch "$TAG" "https://github.com/${REPO}.git"
     cd llama-terminal-completion
     
     make build
