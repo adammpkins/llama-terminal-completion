@@ -440,6 +440,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for i, model := range msg.models {
 			items[i] = modelItem{id: model.ID, ownedBy: model.OwnedBy}
 		}
+		m.modelList.ResetFilter() // of the last time
 		m.modelList.SetItems(items)
 
 		// Pre-select current model if it exists
@@ -505,6 +506,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				model:     conv.Model,
 			}
 		}
+		m.conversationList.ResetFilter() // of the last time
 		m.conversationList.SetItems(items)
 		return m, nil
 

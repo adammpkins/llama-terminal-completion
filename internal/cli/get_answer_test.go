@@ -97,3 +97,15 @@ func TestChatEscStopsTheAnswer(t *testing.T) {
 		t.Errorf("err %v, input %q", m.err, m.textarea.Value())
 	}
 }
+
+func TestTheModelListOpensWithoutTheLastFilter(t *testing.T) {
+	m := newTestChatModel(t)
+	open := modelsMsg{models: []client.Model{{ID: "gemma"}, {ID: "qwen"}}}
+	next, _ := m.Update(open)
+	m = next.(chatModel)
+	m.modelList.SetFilterText("nothing like it")
+	next, _ = m.Update(open)
+	if m = next.(chatModel); len(m.modelList.VisibleItems()) != 2 {
+		t.Errorf("%d models to choose from", len(m.modelList.VisibleItems()))
+	}
+}
