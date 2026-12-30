@@ -125,10 +125,17 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) error {
 		return errors.New("lt conjure add asks before it builds: run it in a terminal")
 	}
 	conjureSay("%s\n  %s\n", cleanLine(conjureUsage(r.Name, r.Usage)), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
-	for i, e := range r.Examples {
-		conjureSay("\n%d  %s\n%s", i+1, conjureUse(r.Name, e), conjureGives(conjure.Result{Example: e}))
+	if r.Writes {
+		conjureSay("\n%s", conjureWritesNote)
 	}
-	if ok, err := conjureYes("\nBuild this command with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
+	for i, e := range r.Examples {
+		conjureSay("\n%d  %s\n%s", i+1, conjureUse(r.Name, e), conjureGives(conjure.Result{Example: e}, r.Writes))
+	}
+	writes := ""
+	if r.Writes {
+		writes = ", which writes files,"
+	}
+	if ok, err := conjureYes("\nBuild this command" + writes + " with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)

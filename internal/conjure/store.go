@@ -139,6 +139,9 @@ func ParseRecipe(b []byte) (Recipe, error) {
 	if len(r.Examples) < 1 {
 		return Recipe{}, fmt.Errorf("recipe %q needs at least one example", r.Name)
 	}
+	if err := r.checkWrites(); err != nil {
+		return Recipe{}, err
+	}
 	return r, nil
 }
 

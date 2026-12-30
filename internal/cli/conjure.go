@@ -18,7 +18,6 @@ import (
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
-	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
@@ -72,7 +71,8 @@ var conjureCmd = &cobra.Command{
 Your model writes the command, lt tries it on a few inputs, and you say whether
 the results are right. From then on it runs at once, without a model and without
 the network. A command gets text and the files you name, and answers with text.
-It cannot change files, start programs or use the network.
+It cannot start programs or use the network. It writes files only if you asked
+for a command that does, and then shows you every change and asks first.
 
 lt looks for an existing program first and tells you how to install it instead.
 
@@ -81,6 +81,8 @@ Examples:
   echo "Hello World" | lt conjure run slug
   lt conjure fix slug "keep dots"
   lt conjure search csv      # find a shared recipe instead of making one
+  lt conjure sortfile "sort the lines of the file in place"
+  lt conjure undo            # take back what a command changed in your files
   lt conjure hook bash       # offer to make any command your shell does not know`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -94,12 +96,16 @@ Examples:
 
 func init() {
 	run := &cobra.Command{
-		Use: "run <name> [arguments]", Short: "Run a conjured command", DisableFlagParsing: true,
+		Use: "run [--yes] <name> [arguments]", Short: "Run a conjured command (--yes: write files without asking)", DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			yes := len(args) > 0 && args[0] == "--yes"
+			if yes {
+				args = args[1:]
+			}
 			if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
 				return cmd.Help()
 			}
-			return conjureRun(args[0], args[1:])
+			return conjureRun(args[0], args[1:], yes)
 		},
 	}
 	missing := &cobra.Command{
@@ -321,7 +327,15 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 			return false, err
 		}
 	}
-	r := conjure.Recipe{Name: name, Usage: conjureUsage(name, plan.Usage), About: plan.About}
+	r := conjure.Recipe{Name: name, Usage: conjureUsage(name, plan.Usage), About: plan.About, Writes: plan.Writes}
+	if r.Writes {
+		conjureSay("%s", conjureWritesNote)
+		if ok, err := conjureYes("Make a command that writes files?"); err != nil || !ok {
+			return false, err
+		}
+	} else if slices.ContainsFunc(plan.Uses, func(e conjure.Example) bool { return len(e.Files) > 0 }) {
+		conjureSay("%s", conjurePrintsNote)
+	}
 	return conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
 }
 
@@ -386,16 +400,16 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 		var kept []conjure.Example
 		results = slices.DeleteFunc(results, func(res conjure.Result) bool {
 			i := conjureFind(before, res.Example)
-			if i < 0 || res.Err != nil || !conjure.Same(res.Gives, before[i].Gives) {
+			if i < 0 || res.Err != nil || !res.SameResult(before[i]) {
 				return false
 			}
 			kept = append(kept, before[i])
 			return true
 		})
 		for n, res := range results {
-			conjureSay("\n%d  %s\n%s", n+1, conjureUse(r.Name, res.Example), conjureGives(res))
+			conjureSay("\n%d  %s\n%s", n+1, conjureUse(r.Name, res.Example), conjureGives(res, r.Writes))
 			if i := conjureFind(before, res.Example); i >= 0 {
-				conjureSay("%s", conjureText("before", before[i].Gives))
+				conjureSay("%s", conjureResult("before", before[i], r.Writes))
 			}
 		}
 		if len(kept) > 0 {
@@ -423,6 +437,9 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 					conjureSay("Every one of them failed, so there is nothing to keep.\n")
 					continue
 				}
+				if r.Writes && !slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return len(e.Changes) > 0 }) {
+					return false, errors.New("none of the results changes a file, so nobody has seen that it writes the right thing; nothing was saved")
+				}
 				if err := store.Save(r, code); err != nil {
 					return false, err
 				}
@@ -443,6 +460,25 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 				}
 			case nerr == nil && n >= 1 && n <= len(results):
 				other := results[n-1].Other
+				if r.Writes {
+					var second *conjure.Example
+					if other != nil {
+						e := results[n-1].Example
+						e.Gives, e.Changes = *other, results[n-1].OtherChanges
+						second = &e
+					}
+					fixed, ok, err := conjureCorrectFiles(results[n-1].Example, second)
+					if err != nil {
+						return false, err
+					}
+					if !ok {
+						continue
+					}
+					r.Examples = append(r.Examples, fixed)
+					uses = slices.DeleteFunc(slices.Clone(uses), func(e conjure.Example) bool { return sameUse(e, fixed) })
+					again = true
+					continue
+				}
 				prompt := `What should it give? (\n for a new line) `
 				if other != nil {
 					prompt = `What should it give? (\n for a new line, just Enter for the other result) `
@@ -492,19 +528,15 @@ func conjureUse(name string, e conjure.Example) string {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
-func conjureGives(r conjure.Result) string {
-	show := func(label, text string) string {
-		if strings.TrimSpace(text) == "" {
-			text = "(nothing)"
-		}
-		return conjureText(label, text)
-	}
-	out := show("gives", r.Gives)
+func conjureGives(r conjure.Result, writes bool) string {
+	out := conjureResult("gives", r.Example, writes)
 	if r.Err != nil {
 		out = conjureText("fails", r.Err.Error())
 	}
 	if r.Other != nil {
-		out += show("or", *r.Other) + "   Look closely: two versions of it do not agree here.\n"
+		other := r.Example
+		other.Gives, other.Changes = *r.Other, r.OtherChanges
+		out += conjureResult("or", other, writes) + "   Look closely: two versions of it do not agree here.\n"
 	}
 	return out
 }
@@ -528,7 +560,8 @@ func conjureText(label, text string) string {
 
 // conjureRun runs a saved command as a program of its own would: output on
 // standard output, errors on standard error, exit code 1.
-func conjureRun(name string, args []string) error {
+// yes approves in advance what it writes.
+func conjureRun(name string, args []string, yes bool) error {
 	r, code, err := conjureStore().Load(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("there is no conjured command %s; make it with: lt conjure %s", cleanLine(name), cleanLine(name))
@@ -544,21 +577,16 @@ func conjureRun(name string, args []string) error {
 		}
 		stdin = conjureText8(string(b))
 	}
+	if r.Writes {
+		return conjureRunWrite(r, code, args, stdin, yes)
+	}
 	out, err := conjure.Run(context.Background(), code, conjure.Call{Args: args, Stdin: stdin, Read: conjureRead(args)})
 	if err != nil {
 		conjureSay("%s: %s\nusage: %s\n", r.Name, cleanLine(err.Error()), cleanLine(r.Usage))
 		conjureExit(1)
 		return nil
 	}
-	if out != "" && !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	if isTerminalOutput() || isatty.IsCygwinTerminal(os.Stdout.Fd()) {
-		// Escape sequences in the data must not reach the terminal.
-		out = shellrun.Visible(out)
-	}
-	_, err = io.WriteString(os.Stdout, out)
-	return err
+	return conjurePrint(out)
 }
 
 // conjureTakesInput reports whether to wait for standard input. A script or an
@@ -623,7 +651,7 @@ func readCapped(r io.Reader) ([]byte, error) {
 func conjureMissing(ctx context.Context, name string, args []string) error {
 	store := conjureStore()
 	if store.Has(name) {
-		return conjureRun(name, args)
+		return conjureRun(name, args, false)
 	}
 	// An earlier "command not found" handler of the shell takes over where lt
 	// has nothing to say. See conjure_hook.go.
@@ -672,7 +700,7 @@ func conjureMissing(ctx context.Context, name string, args []string) error {
 		return nil
 	}
 	conjureSay("\n")
-	return conjureRun(name, args)
+	return conjureRun(name, args, false)
 }
 
 func conjureFix(ctx context.Context, name, wrong string) error {
@@ -702,6 +730,13 @@ func conjureFix(ctx context.Context, name, wrong string) error {
 	}
 	if plan.Cannot != "" {
 		return fmt.Errorf("lt cannot make this change: %s", cleanLine(plan.Cannot))
+	}
+	if plan.Writes && !r.Writes {
+		conjureSay("Until now it only read files. With this change:\n%s", conjureWritesNote)
+		if ok, err := conjureYes("Let it write files?"); err != nil || !ok {
+			return err
+		}
+		r.Writes = true
 	}
 	r.About = strings.TrimSpace(r.About + "\n" + wrong + "\n" + plan.Details)
 	r.Usage = conjureUsage(name, plan.Usage)
@@ -765,6 +800,9 @@ func runConjureList(*cobra.Command, []string) error {
 	for _, r := range recipes {
 		first, _, _ := strings.Cut(r.About, "\n")
 		about := []rune(cleanLine(first))
+		if r.Writes {
+			about = append([]rune("[writes files] "), about...)
+		}
 		if len(about) > 70 {
 			about = append(about[:69], '…')
 		}

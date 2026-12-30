@@ -59,6 +59,9 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	}
 	var mu sync.Mutex
 	conjureAsk = func(_ context.Context, m []client.ChatMessage) (string, error) {
+		if strings.Contains(m[0].Content, "FILES or PRINT") {
+			return "PRINT", nil
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		w.asked = append(w.asked, m[len(m)-1].Content)
@@ -137,11 +140,11 @@ func TestConjureNew(t *testing.T) {
 	if err := os.WriteFile("in.txt", []byte("some text\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := conjureOutput(t, func() error { return conjureRun("shout", []string{"in.txt"}) })
+	out, _, err := conjureOutput(t, func() error { return conjureRun("shout", []string{"in.txt"}, false) })
 	if err != nil || out != "SOME TEXT\n" || w.exit != -1 {
 		t.Errorf("%q %v exit %d", out, err, w.exit)
 	}
-	out, text, err = conjureOutput(t, func() error { return conjureRun("shout", []string{"gone.txt"}) })
+	out, text, err = conjureOutput(t, func() error { return conjureRun("shout", []string{"gone.txt"}, false) })
 	if err != nil || out != "" || w.exit != 1 || !strings.Contains(text, "there is no file gone.txt\nusage: shout [file]") {
 		t.Errorf("%q %q %v exit %d", out, text, err, w.exit)
 	}
@@ -216,7 +219,7 @@ func TestConjureDoubts(t *testing.T) {
 	fixed := "```js\nfunction main(args, stdin) { const t = (args.length ? read(args[0]) : stdin).toUpperCase(); return %s }\n```"
 	w := conjureSetup(t, "1\n\ny\n", shoutPlan, shoutCode, shoutCode2, fmt.Sprintf(fixed, "t"), fmt.Sprintf(fixed, "t + '!'"))
 	text, err := newShout(t, "loud")
-	if err != nil || !strings.Contains(text, "or     | HI") || !strings.Contains(text, "do not agree") {
+	if err != nil || !strings.Contains(text, "or     | HI") || !strings.Contains(text, "do not agree") || !strings.Contains(text, conjurePrintsNote) {
 		t.Fatalf("%v, asked %q\n%s", err, w.asked, text)
 	}
 	r, _, _ := conjureStore().Load("shout")

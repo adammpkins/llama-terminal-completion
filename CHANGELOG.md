@@ -9,14 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell (bash, zsh, fish or PowerShell) so that a missing command can be made on the spot, and `lt conjure link` makes conjured commands work in cmd.exe, scripts and editors.
+- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name. It points to an existing program first. `lt conjure hook` sets up your shell (bash, zsh, fish or PowerShell) so that a missing command can be made on the spot, and `lt conjure link` makes conjured commands work in cmd.exe, scripts and editors.
+- Conjured commands can write files when you ask for that: "sort the lines of the file in place", "one file per value of a column". lt shows the changes and asks before it writes, writes all files or none, and `lt conjure undo` takes a change back. A command can only change files you name and make new ones next to them or in a folder you name. `lt conjure run --yes` approves in advance, for scripts.
 - `lt conjure search`, `lt conjure add <name>` and `lt conjure share` work with a public shelf of recipes, the [lt-commands](https://github.com/adammpkins/lt-commands) repository: search it, build a recipe by its name (shown and asked before anything is built), and print one of yours with a link where to paste it — it sends nothing. When the name you conjure is already on the shelf, lt offers that recipe first; a shelf that cannot be reached changes nothing. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
-
-### Fixed
-
-- Text from a model, a file or a web page can no longer steer your terminal. Control sequences in an answer, a saved chat or a session could set the clipboard, hide text or move the cursor; they now show as codes like `\x1b`. Output that you send to a file or another program stays as it was.
-- A chat whose first message holds a control character is saved on Windows too.
-- `lt history list` no longer cuts a title in the middle of a character.
 
 ### Changed
 
@@ -25,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Text from a model, a file or a web page can no longer steer your terminal. Control sequences in an answer, a saved chat or a session could set the clipboard, hide text or move the cursor; they now show as codes like `\x1b`. Output that you send to a file or another program stays as it was.
+- A chat whose first message holds a control character is saved on Windows too.
+- `lt history list` no longer cuts a title in the middle of a character.
 - An answer that was cut off, came back empty or ended with the connection looked like a complete one, with exit code 0. `lt` now shows what arrived, says what is missing and ends with an error. A command that was cut off is never offered.
 - When a turn of the agent failed after it had done work (no network, too many steps), the chat forgot that work, and it was not saved. Now both keep it, so "go on" works. The same goes for `lt agent --session`.
 - A long chat could stop for good with "exceeds model's maximum context length", because `lt` knew this refusal only in the words of some servers. Now it shortens the history and goes on.
@@ -45,6 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A path with spaces can be attached: `@"my notes.txt"`. `lt` says when an attached file was cut or could not be read; before, only the model was told.
 - The warning about dangerous commands also covers the home folder, the current folder, the one above and variables (`rm -rf ~`, `rm -rf .`, `Remove-Item * -Recurse`). `lt quick` ran those without asking.
 - The agent knows how to write `cmd //c` in Git Bash. `cmd /c` starts an empty prompt there.
+- The review of a change no longer says "only the line endings change" when a line moved.
 
 ## [2.4.0] - 2026-12-30
 

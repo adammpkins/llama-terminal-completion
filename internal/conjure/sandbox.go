@@ -2,6 +2,7 @@
 // recipe: what it does and examples of it. The code is written by a model,
 // tested on the examples, and runs in an interpreter inside this program, with
 // no way to reach files, programs or the network except the ones handed to it.
+// What it writes is only collected; see write.go.
 package conjure
 
 import (
@@ -35,6 +36,8 @@ type Call struct {
 	Stdin string
 	// Read returns the text of a file. nil allows no files.
 	Read func(name string) (string, error)
+	// Write takes the new text of a file. nil: the script has no write at all.
+	Write func(name, text string) error
 }
 
 // Run runs code and returns what its main function returns. It ends when ctx
@@ -75,6 +78,11 @@ func Run(ctx context.Context, code string, call Call) (out string, err error) {
 	if _, err := vm.RunProgram(prelude()); err != nil {
 		return "", fmt.Errorf("prelude: %w", err)
 	}
+	if call.Write != nil {
+		if err := offerWrite(vm, call.Write); err != nil {
+			return "", err
+		}
+	}
 	// Its own scope: a script may use the name of a ready function.
 	v, err := vm.RunString("(function(){\n" + code + "\n;return main})()")
 	if err != nil {
@@ -94,6 +102,9 @@ func Run(ctx context.Context, code string, call Call) (out string, err error) {
 	}
 	if goja.IsUndefined(res) || goja.IsNull(res) {
 		return "", nil
+	}
+	if _, later := res.Export().(*goja.Promise); later && call.Write != nil {
+		return "", errors.New("main must not be async")
 	}
 	return res.String(), nil
 }

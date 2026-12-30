@@ -13,6 +13,9 @@ import (
 // answers is a model that gives fixed answers and remembers what it was asked.
 func answers(asked *[]string, list ...string) Builder {
 	return Builder{Ask: func(_ context.Context, m []client.ChatMessage) (string, error) {
+		if strings.Contains(m[0].Content, "FILES or PRINT") && (len(list) == 0 || list[0] != "FILES") {
+			return "PRINT", nil // the usual case, which most tests are not about
+		}
 		*asked = append(*asked, m[len(m)-1].Content)
 		if len(list) == 0 {
 			return "", errors.New("the model was asked too often")
