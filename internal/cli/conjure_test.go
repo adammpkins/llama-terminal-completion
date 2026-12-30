@@ -28,9 +28,9 @@ type conjureWorld struct {
 func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	t.Helper()
 	w := &conjureWorld{exit: -1}
-	in, term, progs, finder, ask, exit, dir, c := conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg
+	in, term, progs, finder, ask, exit, dir, c, reg := conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry
 	t.Cleanup(func() {
-		conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg = in, term, progs, finder, ask, exit, dir, c
+		conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry = in, term, progs, finder, ask, exit, dir, c, reg
 	})
 	tmp := t.TempDir()
 	cfg = &config.Config{Model: "test"}
@@ -39,6 +39,7 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	conjureTerminal = func() bool { return true }
 	conjurePrograms = func() []string { return []string{"git", "jq", "docker"} }
 	conjureExit = func(code int) { w.exit = code }
+	conjureRegistry = func() (conjure.Registry, bool) { return conjure.Registry{}, false }
 	conjureFinder = conjure.Finder{
 		Look: func(p string) bool { return p == "brew" },
 		Exec: func(_ context.Context, _ string, args ...string) (string, error) {

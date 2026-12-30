@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 	"github.com/spf13/viper"
 )
 
@@ -43,6 +44,10 @@ type Config struct {
 	// Orchestration. Models are extra models subagents and swarms may use;
 	// GPUs tell the scheduler how much memory each card has.
 	Models []ModelEntry `mapstructure:"models"`
+
+	// Conjure. ConjureRegistry is where lt conjure looks for shared recipes;
+	// "off" never contacts it.
+	ConjureRegistry string `mapstructure:"conjure_registry"`
 
 	// UI is the look of the full-screen chats.
 	UI   UIConfig   `mapstructure:"ui"`
@@ -94,6 +99,7 @@ func DefaultConfig() *Config {
 		RepoMap:              true,
 		Subagents:            true,
 		Memory:               true,
+		ConjureRegistry:      conjure.DefaultRegistry,
 		UI:                   UIConfig{Theme: "auto", Motion: "auto", Images: "auto", Notify: true},
 	}
 }
@@ -164,6 +170,7 @@ func Load() (*Config, error) {
 	_ = viper.BindEnv("repo_map", "LT_REPO_MAP")
 	_ = viper.BindEnv("subagents", "LT_SUBAGENTS")
 	_ = viper.BindEnv("memory", "LT_MEMORY")
+	_ = viper.BindEnv("conjure_registry", "LT_CONJURE_REGISTRY")
 	_ = viper.BindEnv("ui.theme", "LT_UI_THEME")
 	_ = viper.BindEnv("ui.motion", "LT_UI_MOTION")
 	_ = viper.BindEnv("ui.images", "LT_UI_IMAGES")
