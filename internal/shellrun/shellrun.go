@@ -20,20 +20,39 @@ import (
 // package var (compiled once) and intentionally conservative — false negatives
 // are backstopped by the confirmation prompt.
 var dangerousPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`rm\s+-rf\s+/`),
-	regexp.MustCompile(`rm\s+-rf\s+\*`),
 	regexp.MustCompile(`>\s*/dev/sd`),
 	regexp.MustCompile(`mkfs\.`),
 	regexp.MustCompile(`dd\s+if=`),
 	regexp.MustCompile(`:\(\)\{`),              // fork bomb
 	regexp.MustCompile(`chmod\s+-R\s+777\s+/`), // recursive chmod on root
-	regexp.MustCompile(`curl.*\|\s*bash`),      // pipe to bash
-	regexp.MustCompile(`wget.*\|\s*bash`),
+	// Download and run: any common shell, also through sudo or with a path.
+	regexp.MustCompile(`\b(curl|wget)\b.*\|\s*(sudo\s+(-\S+\s+)*)?(\S*/)?(ba|z|da|k|fi)?sh\b`),
 	// Windows: wiping a drive or folder tree, formatting, download-and-run.
 	regexp.MustCompile(`(?i)remove-item\b.*-recurse.*\b[a-z]:[\\/]?(\s|"|'|\*|$)`),
 	regexp.MustCompile(`(?i)\b(rd|rmdir|del|erase)\s+(.*\s)?/s\b`),
 	regexp.MustCompile(`(?i)\bformat(\.com)?\s+[a-z]:`),
 	regexp.MustCompile(`(?i)\b(iwr|irm|invoke-webrequest|invoke-restmethod)\b.*\|\s*(iex|invoke-expression)`),
+}
+
+// rmTarget finds an rm with options and a target that starts at the root or is
+// a bare *. The first group holds the options.
+var rmTarget = regexp.MustCompile(`\brm\s+((?:-\S+\s+)+)["']?[/*]`)
+
+// removesTree reports whether command has an rm that is recursive and forced,
+// in any spelling: -rf, -fr, -r -f, --recursive --force.
+func removesTree(command string) bool {
+	for _, m := range rmTarget.FindAllStringSubmatch(command, -1) {
+		recursive, force := false, false
+		for _, opt := range strings.Fields(m[1]) {
+			short := !strings.HasPrefix(opt, "--")
+			recursive = recursive || opt == "--recursive" || short && strings.ContainsAny(opt, "rR")
+			force = force || opt == "--force" || short && strings.Contains(opt, "f")
+		}
+		if recursive && force {
+			return true
+		}
+	}
+	return false
 }
 
 // IsDangerous reports whether a command matches a known dangerous pattern.
@@ -43,7 +62,7 @@ func IsDangerous(command string) bool {
 			return true
 		}
 	}
-	return false
+	return removesTree(command)
 }
 
 // RunInteractive runs command through shell with the process's standard
