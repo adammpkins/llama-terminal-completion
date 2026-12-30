@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 )
@@ -59,14 +60,15 @@ func generateConversationID() string {
 func generateTitle(messages []client.ChatMessage) string {
 	for _, msg := range messages {
 		if msg.Role == "user" {
-			title := msg.Content
+			// One line without control characters: it is also part of the
+			// file's name, where Windows does not take them.
+			title := strings.Join(strings.FieldsFunc(msg.Content, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}), " ")
 			// Truncate to 50 chars max
 			if r := []rune(title); len(r) > 50 {
 				title = string(r[:47]) + "..."
 			}
-			// Remove newlines
-			title = strings.ReplaceAll(title, "\n", " ")
-			title = strings.TrimSpace(title)
 			if title != "" {
 				return title
 			}
@@ -79,7 +81,12 @@ func generateTitle(messages []client.ChatMessage) string {
 func sanitizeFilename(s string) string {
 	// Replace unsafe characters with underscore
 	unsafe := []string{"/", "\\", ":", "*", "?", "\"", "<", ">", "|"}
-	result := s
+	result := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '_'
+		}
+		return r
+	}, s)
 	for _, char := range unsafe {
 		result = strings.ReplaceAll(result, char, "_")
 	}
@@ -231,9 +238,6 @@ func saveConversation(conv *Conversation) error {
 	filename := fmt.Sprintf("%s_%s.json", conv.ID, safeTitle)
 	path := filepath.Join(dir, filename)
 
-	// Delete old file if title changed (filename would be different)
-	_ = deleteConversationFiles(conv.ID, path)
-
 	// Marshal and save
 	data, err := json.MarshalIndent(conv, "", "  ")
 	if err != nil {
@@ -241,7 +245,32 @@ func saveConversation(conv *Conversation) error {
 	}
 
 	// It can hold what the tools read, so it is the user's alone.
-	return conversationsWriteFileFunc(path, data, 0o600)
+	if err := replaceFile(path, data, conversationsWriteFileFunc); err != nil {
+		return err
+	}
+	// Delete the old file if the title changed (the name would be different).
+	_ = deleteConversationFiles(conv.ID, path)
+	return nil
+}
+
+// replaceFile writes a private file under another name first and then moves it
+// into place, so that a full disk or a closed window in the middle leaves the
+// old file whole.
+func replaceFile(path string, data []byte, write func(string, []byte, os.FileMode) error) error {
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	err := write(tmp, data, 0o600)
+	for try := 0; err == nil; try++ {
+		// A virus scanner or another lt may have the file open for a moment.
+		if err = os.Rename(tmp, path); err == nil || try == 5 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		err = nil
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // deleteConversationFiles removes any existing files for this ID except the current one

@@ -444,3 +444,45 @@ func TestDeleteConversationShortID(t *testing.T) {
 		t.Errorf("%d files left, want %d", len(left), len(files))
 	}
 }
+
+// Windows refuses control characters in a file name; pasted text has them.
+func TestSaveConversationTitleWithControlCharacters(t *testing.T) {
+	useConversationsDir(t)
+	conv := &Conversation{Messages: []client.ChatMessage{{Role: "user", Content: "name\tsize\r\nfoo\t12\x1b[0m"}}}
+	if err := saveConversation(conv); err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(conv.Title, "\t\r\n\x1b") {
+		t.Errorf("title %q", conv.Title)
+	}
+	if _, err := loadConversation(conv.ID); err != nil {
+		t.Error(err)
+	}
+}
+
+// A save that fails, for example on a full disk, keeps what was saved before.
+func TestSaveConversationFailureKeepsTheOldFile(t *testing.T) {
+	useConversationsDir(t)
+	conv := &Conversation{Messages: []client.ChatMessage{{Role: "user", Content: "first"}}}
+	if err := saveConversation(conv); err != nil {
+		t.Fatal(err)
+	}
+	orig := conversationsWriteFileFunc
+	conversationsWriteFileFunc = func(path string, data []byte, perm os.FileMode) error {
+		_ = os.WriteFile(path, data[:1], perm)
+		return errors.New("disk full")
+	}
+	defer func() { conversationsWriteFileFunc = orig }()
+	id := conv.ID
+	conv.Title = "another title"
+	if err := saveConversation(conv); err == nil {
+		t.Fatal("want an error")
+	}
+	conv.Title = "first"
+	if err := saveConversation(conv); err == nil {
+		t.Fatal("want an error")
+	}
+	if old, err := loadConversation(id); err != nil || old.Title != "first" {
+		t.Errorf("the saved chat is gone: %v %v", old, err)
+	}
+}
