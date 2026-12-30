@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/config"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -45,23 +45,23 @@ func TestChatScreensOpenWithTheLlama(t *testing.T) {
 
 	mi, _ := newTestTUIModel().Update(size)
 	agentic := mi.(agentChatModel)
-	if v := ansi.Strip(agentic.View()); !strings.Contains(v, artLlama) || !strings.Contains(v, artName) || lipgloss.Height(v) > size.Height {
+	if v := ansi.Strip(agentic.View().Content); !strings.Contains(v, artLlama) || !strings.Contains(v, artName) || lipgloss.Height(v) > size.Height {
 		t.Errorf("agentic chat, %d rows:\n%s", lipgloss.Height(v), v)
 	}
 	agentic.appendBlock("hello")
 	agentic.refresh()
-	if v := ansi.Strip(agentic.View()); strings.Contains(v, artName) {
+	if v := ansi.Strip(agentic.View().Content); strings.Contains(v, artName) {
 		t.Errorf("the llama stays after the first message:\n%s", v)
 	}
 
 	mi, _ = newChatModel(nil).Update(size)
 	chat := mi.(chatModel)
-	if v := ansi.Strip(chat.View()); !strings.Contains(v, artLlama) || !strings.Contains(v, artName) {
+	if v := ansi.Strip(chat.View().Content); !strings.Contains(v, artLlama) || !strings.Contains(v, artName) {
 		t.Errorf("chat:\n%s", v)
 	}
 	chat.messages = append(chat.messages, chatMessage{Role: "user", Content: "hello"})
 	chat.updateViewport()
-	if v := ansi.Strip(chat.View()); strings.Contains(v, artName) {
+	if v := ansi.Strip(chat.View().Content); strings.Contains(v, artName) {
 		t.Errorf("the llama stays after the first message:\n%s", v)
 	}
 }

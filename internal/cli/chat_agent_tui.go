@@ -12,12 +12,12 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -54,7 +54,7 @@ type agentTurnDoneMsg struct {
 // stand-in for the terminal; the model it returns is the one whose state is
 // saved, so a quit mid-turn saves the messages from before that turn.
 var runTUIProgramFunc = func(m tea.Model) (tea.Model, error) {
-	return tea.NewProgram(m, tea.WithAltScreen()).Run()
+	return tea.NewProgram(m).Run()
 }
 
 // toolLineStyle styles the "→ tool" activity lines.
@@ -290,10 +290,10 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		// Confirmation modal intercepts input without touching the worker's
 		// liveness — we just answer the decision channel.
-		if m.awaitConfirm && (msg.Type == tea.KeyPgUp || msg.Type == tea.KeyPgDown) {
+		if key := msg.String(); m.awaitConfirm && (key == "pgup" || key == "pgdown") {
 			var cmd tea.Cmd
 			m.viewport, cmd = m.viewport.Update(msg)
 			return m, cmd
@@ -316,10 +316,10 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		switch msg.Type {
-		case tea.KeyCtrlC:
+		switch msg.String() {
+		case "ctrl+c":
 			return m, tea.Quit
-		case tea.KeyEnter:
+		case "enter":
 			if m.running {
 				return m, nil
 			}
@@ -426,11 +426,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		if !m.ready {
-			m.viewport = viewport.New(m.innerWidth(), 3)
+			m.viewport = viewport.New(viewport.WithWidth(m.innerWidth()), viewport.WithHeight(3))
 			m.viewport.KeyMap = scrollKeys
 			m.ready = true
 		}
-		m.viewport.Width = m.innerWidth()
+		m.viewport.SetWidth(m.innerWidth())
 		// The box around the input takes 4 columns: border and padding.
 		m.textarea.SetWidth(m.innerWidth() - 4)
 		m.refresh()
@@ -628,9 +628,9 @@ func (m *agentChatModel) refresh() {
 	if !m.ready {
 		return
 	}
-	m.viewport.Height = m.viewportHeight()
+	m.viewport.SetHeight(m.viewportHeight())
 	if len(m.blocks) == 0 && m.stream == "" {
-		m.viewport.SetContent(welcomeArt(m.viewport.Width, m.viewport.Height))
+		m.viewport.SetContent(welcomeArt(m.viewport.Width(), m.viewport.Height()))
 		return
 	}
 	var b strings.Builder
@@ -645,13 +645,20 @@ func (m *agentChatModel) refresh() {
 	m.viewport.GotoBottom()
 }
 
-func (m agentChatModel) View() string {
+func (m agentChatModel) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	return v
+}
+
+// render is the whole screen as text.
+func (m agentChatModel) render() string {
 	if !m.ready {
 		return "Starting agentic chat..."
 	}
 	// The area below grows and shrinks between refreshes (approval, spinner).
 	atBottom := m.viewport.AtBottom()
-	m.viewport.Height = m.viewportHeight()
+	m.viewport.SetHeight(m.viewportHeight())
 	if atBottom {
 		m.viewport.GotoBottom()
 	}
@@ -770,9 +777,7 @@ func runAgenticChatTUI() error {
 	ta.ShowLineNumbers = false
 	ta.SetHeight(2)
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(primaryColor)
+	sp := spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(lipgloss.NewStyle().Foreground(primaryColor)))
 
 	// Checkpoint manager — each mutating turn is snapshotted so users can undo.
 	cpMgr, _ := newCheckpointManager()

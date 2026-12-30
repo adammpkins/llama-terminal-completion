@@ -2,22 +2,23 @@ package cli
 
 import (
 	"fmt"
+	"image/color"
 	"sort"
 	"strings"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
-	"github.com/charmbracelet/bubbles/list"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/glamour"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/list"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/glamour/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // Styles for the chat interface
 var (
-	primaryColor   = lipgloss.Color("#7C3AED")
+	primaryColor   color.Color = lipgloss.Color("#7C3AED")
 	secondaryColor = lipgloss.Color("#06B6D4")
 	mutedColor     = lipgloss.Color("#6B7280")
 	errorColor     = lipgloss.Color("#EF4444")
@@ -159,9 +160,7 @@ func newChatModel(sessionMsgs []client.ChatMessage) chatModel {
 	ta.ShowLineNumbers = false
 	ta.KeyMap.InsertNewline.SetEnabled(false)
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(primaryColor)
+	sp := spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(lipgloss.NewStyle().Foreground(primaryColor)))
 
 	// Custom glamour style based on dark theme but with proper header rendering
 	customStyle := `{
@@ -214,7 +213,7 @@ func newChatModel(sessionMsgs []client.ChatMessage) chatModel {
 		glamour.WithWordWrap(80),
 	)
 
-	vp := viewport.New(80, 20)
+	vp := viewport.New(viewport.WithWidth(80), viewport.WithHeight(20))
 	vp.KeyMap = scrollKeys
 	vp.SetContent("")
 
@@ -280,7 +279,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var tiCmd, vpCmd, spCmd, listCmd tea.Cmd
 
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		// Handle model selector view
 		if m.viewState == viewModelSelector {
 			switch msg.String() {
@@ -359,8 +358,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Handle chat view
-		switch msg.Type {
-		case tea.KeyCtrlC, tea.KeyEsc:
+		switch msg.String() {
+		case "ctrl+c", "esc":
 			// Auto-save before quitting
 			if len(m.apiMessages) > 1 {
 				m.currentConversation.Messages = m.apiMessages
@@ -369,7 +368,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 
-		case tea.KeyCtrlO:
+		case "ctrl+o":
 			// Ctrl+O opens model selector (if not loading)
 			if !m.loading {
 				m.viewState = viewModelSelector
@@ -377,7 +376,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.fetchModels()
 			}
 
-		case tea.KeyCtrlH:
+		case "ctrl+h":
 			// Ctrl+H opens conversation history picker
 			if !m.loading {
 				m.viewState = viewConversationPicker
@@ -385,7 +384,7 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, m.fetchConversations()
 			}
 
-		case tea.KeyEnter:
+		case "enter":
 			if m.loading {
 				return m, nil
 			}
@@ -464,8 +463,8 @@ func (m chatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			vpWidth = 20
 		}
 
-		m.viewport.Width = vpWidth
-		m.viewport.Height = vpHeight
+		m.viewport.SetWidth(vpWidth)
+		m.viewport.SetHeight(vpHeight)
 		m.textarea.SetWidth(vpWidth - 2)
 		m.modelList.SetWidth(vpWidth)
 		m.modelList.SetHeight(vpHeight)
@@ -621,7 +620,7 @@ func (m *chatModel) sendMessage() tea.Cmd {
 
 func (m *chatModel) updateViewport() {
 	if len(m.messages) == 0 {
-		m.viewport.SetContent(welcomeArt(m.viewport.Width, m.viewport.Height))
+		m.viewport.SetContent(welcomeArt(m.viewport.Width(), m.viewport.Height()))
 		return
 	}
 	var content strings.Builder
@@ -651,7 +650,15 @@ func (m *chatModel) updateViewport() {
 	m.viewport.SetContent(content.String())
 }
 
-func (m chatModel) View() string {
+func (m chatModel) View() tea.View {
+	v := tea.NewView(m.render())
+	v.AltScreen = true
+	v.MouseMode = tea.MouseModeCellMotion
+	return v
+}
+
+// render is the whole screen as text.
+func (m chatModel) render() string {
 	if !m.ready {
 		return "\n  Initializing..."
 	}
@@ -749,11 +756,7 @@ func runChatTUI(resume bool) error {
 		model.loadingConversations = true
 	}
 
-	p := tea.NewProgram(
-		model,
-		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
-	)
+	p := tea.NewProgram(model)
 	_, err := p.Run()
 
 	// Persist session state on exit.

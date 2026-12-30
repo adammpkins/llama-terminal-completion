@@ -4,7 +4,8 @@ import (
 	_ "embed"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/compat"
 )
 
 // The llama and the name from the first release, unchanged.
@@ -14,12 +15,12 @@ var artText string
 
 // artColors run from top to bottom like the evening sky in the logo:
 // periwinkle, violet, orchid, pink, coral.
-var artColors = []lipgloss.AdaptiveColor{
-	{Light: "#5b3fc4", Dark: "#9573fd"},
-	{Light: "#7a35bd", Dark: "#b273f8"},
-	{Light: "#a02fa1", Dark: "#de76df"},
-	{Light: "#b02a86", Dark: "#f67acb"},
-	{Light: "#bd2b6e", Dark: "#fe80bd"},
+var artColors = []compat.AdaptiveColor{
+	{Light: lipgloss.Color("#5b3fc4"), Dark: lipgloss.Color("#9573fd")},
+	{Light: lipgloss.Color("#7a35bd"), Dark: lipgloss.Color("#b273f8")},
+	{Light: lipgloss.Color("#a02fa1"), Dark: lipgloss.Color("#de76df")},
+	{Light: lipgloss.Color("#b02a86"), Dark: lipgloss.Color("#f67acb")},
+	{Light: lipgloss.Color("#bd2b6e"), Dark: lipgloss.Color("#fe80bd")},
 }
 
 // welcomeArt fills an empty chat of width by height: the llama above the name,

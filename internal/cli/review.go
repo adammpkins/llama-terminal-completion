@@ -10,7 +10,7 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/lipgloss/v2"
 )
 
 var (

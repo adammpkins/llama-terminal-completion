@@ -3,7 +3,7 @@ package cli
 import (
 	"os"
 
-	"github.com/charmbracelet/glamour"
+	"charm.land/glamour/v2"
 )
 
 // Global markdown renderer for non-TUI commands
@@ -14,7 +14,7 @@ func initMarkdownRenderer() {
 	// Only initialize if stdout is a terminal
 	if fileInfo, _ := os.Stdout.Stat(); (fileInfo.Mode() & os.ModeCharDevice) != 0 {
 		r, err := glamour.NewTermRenderer(
-			glamour.WithAutoStyle(),
+			glamour.WithStandardStyle("dark"),
 			glamour.WithWordWrap(100),
 		)
 		if err == nil {

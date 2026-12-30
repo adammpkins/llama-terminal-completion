@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/pflag"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/agent"
@@ -210,7 +210,7 @@ func TestAgentTUICommandsStayLocal(t *testing.T) {
 		t.Helper()
 		m = next.(agentChatModel)
 		m.textarea.SetValue(text)
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 		m = next.(agentChatModel)
 		if m.running {
 			t.Fatalf("%s started a turn", text)

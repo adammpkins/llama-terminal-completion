@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/hunks"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func threeHunks(t *testing.T) []hunks.Hunk {
@@ -100,19 +100,19 @@ func TestReviewInTheTUI(t *testing.T) {
 		mi, _ := m.Update(tea.WindowSizeMsg{Width: 50, Height: 24})
 		reply := make(chan []bool, 1)
 		mi, _ = mi.Update(agentReviewMsg{action: "edit_file", detail: "f.txt", hunks: threeHunks(t), reply: reply})
-		if v := mi.View(); !strings.Contains(v, "review each") {
+		if v := mi.View().Content; !strings.Contains(v, "review each") {
 			t.Errorf("review is not offered:\n%s", v)
 		}
 		for _, k := range keys {
-			mi, _ = mi.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}})
-			if v := mi.View(); lipgloss.Width(v) > 50 || lipgloss.Height(v) > 24 {
+			mi, _ = mi.Update(tea.KeyPressMsg{Code: k, Text: string(k)})
+			if v := mi.View().Content; lipgloss.Width(v) > 50 || lipgloss.Height(v) > 24 {
 				t.Errorf("%s: the screen is %dx%d", keys, lipgloss.Width(v), lipgloss.Height(v))
 			}
 		}
 		m = mi.(agentChatModel)
 		if want == nil {
-			if !m.reviewing || len(reply) != 0 || !strings.Contains(m.View(), "Keep change 3 of 3") {
-				t.Errorf("%s: the review ended early:\n%s", keys, m.View())
+			if !m.reviewing || len(reply) != 0 || !strings.Contains(m.View().Content, "Keep change 3 of 3") {
+				t.Errorf("%s: the review ended early:\n%s", keys, m.View().Content)
 			}
 			continue
 		}
