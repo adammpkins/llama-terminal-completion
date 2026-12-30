@@ -20,6 +20,8 @@ type Builder struct {
 	// Unsure, if set, is called by Draft when the model seems to struggle
 	// with the command.
 	Unsure func()
+	// Sample is real text of the user, or nil.
+	Sample *Sample
 }
 
 // Plan is what the model makes of a wish, before any code.
@@ -35,6 +37,9 @@ type Plan struct {
 	// Existing are programs that may already do this. A model makes names up:
 	// check them before showing any.
 	Existing []string `json:"existing"`
+	// Expects says what the command takes for granted about its input that the
+	// wish does not say. It is empty when the user gave a sample.
+	Expects string `json:"expects"`
 	// Writes says that the wish needs a command that changes files.
 	Writes bool `json:"writes"`
 	// Uses are inputs to try the command with. They have no results yet.
@@ -61,25 +66,34 @@ func (b Builder) Plan(ctx context.Context, name, wish string) (Plan, error) {
 	prompt := fmt.Sprintf(`A user wants a small terminal command named %q. In their words:
 %s
 
-It gets arguments, text from standard input, and may read files that are named in its arguments. It answers with text. Only if they ask for it, it may also change files that are named in its arguments, or make new files next to them or in a folder named in its arguments.
+%sIt gets arguments, text from standard input, and may read files that are named in its arguments. It answers with text. Only if they ask for it, it may also change files that are named in its arguments, or make new files next to them or in a folder named in its arguments.
 
 Answer with one JSON code block, an object with:
 - "writes": true when their words ask to change a file ("in place", "add to the files", "set in the file") or to make files ("save as", "one file per ...", "split into files"). Such a command changes the files itself and prints nothing. Else false: the command prints its result and leaves files alone.
 - "usage": the command line, such as "%s <column>". Take it from their words if it is there. Else use as few arguments as possible, and standard input for text.
-- "details": your decisions on what their words leave open, in at most four short plain sentences: the output format, the order, equal values, empty input. Do not repeat or change what they said, and add no options. Leave it empty when nothing is open.
+- "details": your decisions on what their words leave open, in at most four short plain sentences: the output format, the order, equal values, empty input. Input that lacks something the command needs, such as a column, is an error and never an empty result. Do not repeat or change what they said, and add no options. Leave it empty when nothing is open.
 - "existing": at most three well-known programs made for exactly this job, by the name one types, such as "jq". Usually empty. No programming languages or general text tools.
+- "expects": when the command needs a certain column, field, separator or layout and neither their words nor a real text give it, say what you take for granted, in one short sentence such as "The input is CSV with a column Name." Else "".
 - "uses": %d short, realistic uses that succeed: the ordinary one first, then ones a careless version would get wrong. Each is an object with "args" (array of strings), "stdin" (string) and "files" (object: name to text, for every file in args that must exist; not for a folder or for a file that the command makes). No results, and no wrong uses.
-- "cannot": "". Only when the main job itself is impossible without the network, starting programs, or deleting or renaming files, say so in one sentence. Limits and special cases are no reason.`, name, wish, name, maxUses)
-	needs, err := b.needs(ctx, wish)
+- "cannot": "". Only when the main job itself is impossible without the network, starting programs, or deleting or renaming files, say so in one sentence. Limits and special cases are no reason.`, name, wish, b.Sample.prompt(), name, maxUses)
+	about := wish
+	if b.Sample != nil {
+		about += "\n(They give the text that it works on.)"
+	}
+	needs, err := b.needs(ctx, about)
 	if err != nil {
 		return Plan{}, err
 	}
 	if needs == needsOutside {
-		return Plan{Cannot: "it needs more than text, such as other programs, the network, the list of files in a folder, or deleting and renaming files. A conjured command works with its arguments, the text you pipe in and the files you name"}, nil
+		return Plan{Cannot: "it needs more than text, such as other programs, the network, a look into folders, or deleting and renaming files. A conjured command is code that a model wrote and that later runs without anyone checking it, so for your safety it only gets its arguments, the text you pipe in and the files you name"}, nil
 	}
 	messages := []client.ChatMessage{{Role: "user", Content: prompt}}
 	var last error
-	for try := range 2 {
+	tries := 2
+	if b.Sample != nil {
+		tries++ // it may also have to take real values out
+	}
+	for try := range tries {
 		answer, err := b.Ask(ctx, messages)
 		if err != nil {
 			return Plan{}, err
@@ -88,8 +102,23 @@ Answer with one JSON code block, an object with:
 		if err == nil && try == 0 && p.Cannot == "" && !p.Writes && needs == needsFiles {
 			err = errors.New(`they want files changed or made; if that is so, "writes" is true and nothing is printed`)
 		}
+		planned := p.Uses
+		if err == nil && b.Sample != nil && p.Cannot == "" {
+			p.Uses = b.Sample.ownValues(planned)
+			switch {
+			case b.Sample.copied(p.Details):
+				err = errors.New(`"details" has values of the user's real text in it; leave them out`)
+			case len(p.Uses) == 0, try == 0 && len(p.Uses) < len(planned):
+				err = errors.New(`"uses" has values of the user's real text in it. Keep the names of the columns or fields, but invent every value: other titles, names, paths and numbers`)
+			}
+		}
 		if err == nil {
 			p.About = strings.TrimSpace(strings.TrimSpace(wish) + "\n" + p.Details)
+			p.Expects = strings.TrimSpace(p.Expects)
+			if b.Sample != nil && p.Cannot == "" {
+				p.Expects = ""
+				p.Uses = append([]Example{b.Sample.use(planned)}, p.Uses...)
+			}
 			return p, nil
 		}
 		last = err
@@ -225,7 +254,8 @@ func (b Builder) Build(ctx context.Context, r Recipe, uses []Example, old, chang
 		task, ready = "that changes files with write() and returns the output text, usually \"\"", tools+writeTools
 	}
 	prompt := fmt.Sprintf("Write the command `%s` in plain JavaScript (no imports, no Node APIs): one function `main(args, stdin)` %s. "+
-		"args is an array of strings, stdin a string. `read(name)` returns the text of a file named in args. For a wrong use, throw an Error with a short message.\n%s\n%s\n", r.Usage, task, ready, r.About)
+		"args is an array of strings, stdin a string. `read(name)` returns the text of a file named in args. For a wrong use, throw an Error with a short message. "+
+		"When the input lacks something that the command needs, such as a column, throw an Error that names what is missing and what is there instead, never return an empty text for it.\n%s\n%s\n%s", r.Usage, task, ready, r.About, b.Sample.prompt())
 	if examples.Len() > 0 {
 		prompt += "Examples:\n" + examples.String()
 	}
@@ -242,7 +272,9 @@ func (b Builder) Build(ctx context.Context, r Recipe, uses []Example, old, chang
 		for _, e := range uses {
 			got, err := r.Try(ctx, code, e)
 			if err != nil {
-				unsure = append(unsure, e.describe()+" fails with "+quote(err.Error()))
+				unsure = append(unsure, e.describe()+" fails with "+quote(short(err.Error())))
+			} else if e.Real && !r.Writes && strings.TrimSpace(got.Gives) == "" {
+				unsure = append(unsure, e.describe()+" gives an empty text, which is probably wrong")
 			}
 			results = append(results, Result{Example: got, Err: err})
 		}
@@ -319,6 +351,9 @@ func (e Example) describe() string {
 		args = []string{}
 	}
 	s := "args " + quote(args)
+	if e.Real { // the model has seen its start; the rest stays here
+		return s + " with the user's real text"
+	}
 	if e.Stdin != "" {
 		s += ", stdin " + quote(e.Stdin)
 	}

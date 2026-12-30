@@ -29,7 +29,8 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	t.Helper()
 	w := &conjureWorld{exit: -1}
 	in, term, progs, finder, ask, exit, dir, c, reg := conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry
-	shown := conjureShown
+	shown, console, open, sample := conjureShown, conjureConsole, conjureConsoleOpen, conjureSamplePath
+	t.Cleanup(func() { conjureConsole, conjureConsoleOpen, conjureSamplePath = console, open, sample })
 	t.Cleanup(func() { conjureShown = shown })
 	t.Cleanup(func() {
 		conjureIn, conjureTerminal, conjurePrograms, conjureFinder, conjureAsk, conjureExit, conversationsConfigDirFunc, cfg, conjureRegistry = in, term, progs, finder, ask, exit, dir, c, reg
@@ -61,6 +62,9 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	conjureAsk = func(_ context.Context, m []client.ChatMessage) (string, error) {
 		if strings.Contains(m[0].Content, "PRINT or OUTSIDE") {
 			return "PRINT", nil
+		}
+		if strings.Contains(m[0].Content, "YES or NO") {
+			return "YES", nil
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -247,7 +251,8 @@ func TestConjureStops(t *testing.T) {
 	}
 	conjureSetup(t, "y\n")
 	conjureTerminal = func() bool { return false }
-	if _, err := newShout(t, "loud"); err == nil || !strings.Contains(err.Error(), "without a pipe") || !strings.Contains(err.Error(), "| lt conjure run shout") {
+	conjureShown = func() bool { return false }
+	if _, err := newShout(t, "loud"); err == nil || !strings.Contains(err.Error(), "run it in a terminal") {
 		t.Errorf("without a terminal: %v", err)
 	}
 }

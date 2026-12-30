@@ -143,7 +143,7 @@ func conjureShelfPage(name, recipe string) string {
 // it on GitHub. The command is saved already, so nothing here is an error.
 func conjureOfferShare(ctx context.Context, name string) {
 	reg, on := conjureRegistry()
-	if !on || reg.URL != conjureShelfURL || !conjureTerminal() || !conjureShown() {
+	if !on || reg.URL != conjureShelfURL || !conjureKeyboard() || !conjureShown() {
 		return
 	}
 	if _, there := registryOffer(ctx, name); there {
@@ -197,7 +197,7 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) (bool, error) {
 	if slices.Contains(append(conjurePrograms(), shellBuiltins...), r.Name) {
 		return false, fmt.Errorf("%s is already a command on this computer", r.Name)
 	}
-	if !conjureTerminal() {
+	if !conjureKeyboard() {
 		return false, errors.New("lt conjure add asks before it builds: run it in a terminal")
 	}
 	conjureSay("%s\n  %s\n", cleanLine(conjureUsage(r.Name, r.Usage)), strings.ReplaceAll(strings.TrimSpace(clean(r.About)), "\n", "\n  "))
