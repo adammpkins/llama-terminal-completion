@@ -946,7 +946,7 @@ func (m agentChatModel) headerView() string {
 		figures = append(figures, th.meter(m.ctxTokens, m.ctxWindow, 8)+" "+th.mutedS.Render(fmt.Sprintf("%d%% of the window", pct)))
 	}
 	if m.tokenTotal > 0 {
-		figures = append(figures, th.mutedS.Render(formatThousands(int64(m.tokenTotal))+" tokens"))
+		figures = append(figures, th.mutedS.Render(formatThousands(int64(m.tokenTotal))+" tokens used"))
 	}
 	return m.ui.headerLine(m.innerWidth(), parts, strings.Join(figures, th.faintS.Render(" · ")))
 }

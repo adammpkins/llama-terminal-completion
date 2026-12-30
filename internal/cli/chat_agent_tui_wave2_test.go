@@ -149,7 +149,7 @@ func TestTUIFooterCountsTokens(t *testing.T) {
 		mi, _ := m.Update(agentEventMsg{ev: e})
 		m = mi.(agentChatModel)
 	}
-	if !strings.Contains(screenText(m), "13,000 tokens") {
+	if !strings.Contains(screenText(m), "13,000 tokens used") {
 		t.Errorf("the status line must show the session's 13,000 tokens:\n%s", screenText(m))
 	}
 }
