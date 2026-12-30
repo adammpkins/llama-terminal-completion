@@ -94,6 +94,10 @@ type agentChatModel struct {
 	cpMgr    *checkpoint.Manager
 	baseEmit func(agent.Event)
 
+	// saved is the conversation this chat is kept in; nil saves nothing.
+	saved      *Conversation
+	saveFailed bool
+
 	events   chan tea.Msg
 	decision chan bool
 
@@ -202,6 +206,7 @@ func (m *agentChatModel) agentCommands() []paletteItem {
 	}
 	return append(items,
 		paletteItem{"Clear the conversation", "/clear", "/clear"},
+		paletteItem{"Resume a saved chat", "/resume", "/resume"},
 		paletteItem{"List the tools", "/tools", "/tools"},
 		paletteItem{"Checkpoints: what can be undone", "/undo", "/undo"},
 		paletteItem{"Show the llama", "/llama", "/llama"},
@@ -237,6 +242,9 @@ func (m *agentChatModel) handleLocal(input string) bool {
 		m.havePlan, m.mapReady = false, false
 		m.entries, m.todos, m.err = nil, nil, nil
 		m.ctxTokens = 0
+		if m.saved != nil {
+			m.saved = newAgentConversation() // the old one stays saved
+		}
 	case "/tools":
 		var b strings.Builder
 		for _, t := range m.ag.Registry.List() {
@@ -253,6 +261,7 @@ func (m *agentChatModel) handleLocal(input string) bool {
 			{"/plan off", "leave plan mode"},
 			{"/clear", "start over with an empty conversation"},
 			{"/tools", "list the tools"},
+			{"/resume", "go on with a saved chat"},
 			{"/undo", "list the checkpoints of this session"},
 			{"/llama", "show the llama"},
 			{"/help", "this help"},
@@ -382,6 +391,13 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 		return nil, true
 	}
 	if m.handleLocal(input) {
+		m.textarea.Reset()
+		m.refresh()
+		m.viewport.GotoBottom()
+		return nil, false
+	}
+	if input == "/resume" || strings.HasPrefix(input, "/resume ") {
+		m.resume(strings.TrimSpace(strings.TrimPrefix(input, "/resume")))
 		m.textarea.Reset()
 		m.refresh()
 		m.viewport.GotoBottom()
@@ -544,6 +560,7 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// in history rather than dropping the turn.
 				m.messages = msg.messages
 				m.mapReady = true
+				m.persist()
 			} else {
 				// Drop the failed user turn so history stays consistent.
 				m.messages = m.messages[:len(m.messages)-1]
@@ -551,6 +568,7 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.messages = msg.messages
 			m.mapReady = true
+			m.persist()
 			if wasPlan {
 				var notice string
 				notice, m.havePlan = planTurnNotice(m.pendingTask, msg.final)
@@ -1149,21 +1167,14 @@ func runAgenticChatTUI() error {
 		ui:       ui,
 		textarea: newChatTextarea("Ask the agent to do something…", ui.theme()),
 		cpMgr:    cpMgr,
+		saved:    newAgentConversation(),
 	}
 
 	// Put any loaded session messages into the transcript so the user can
 	// see the conversation history before continuing.
-	for _, msg := range initialMessages {
-		switch msg.Role {
-		case "user":
-			typed, _, _ := strings.Cut(visibleText(msg.Content), referencedContentMark)
-			m.entries = append(m.entries, &entry{kind: entryUser, text: typed})
-		case "assistant":
-			if strings.TrimSpace(msg.Content) == "" {
-				continue // tool-call-only replies have no text to show
-			}
-			m.entries = append(m.entries, &entry{kind: entryAnswer, text: msg.Content})
-		}
+	m.entries = historyEntries(initialMessages)
+	if resumeFlag {
+		m.resume("")
 	}
 
 	final, perr := runTUIProgramFunc(m)
@@ -1177,6 +1188,8 @@ func runAgenticChatTUI() error {
 		if serr := saveSession(sessionName, cfg.Model, fm.messages); serr != nil {
 			return serr
 		}
+	} else if ok && fm.saved != nil && fm.saved.ID != "" {
+		fmt.Println(savedHint)
 	}
 	return perr
 }

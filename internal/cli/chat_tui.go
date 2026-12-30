@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -557,6 +558,8 @@ func (m *chatModel) fetchConversations() tea.Cmd {
 		if err != nil {
 			return conversationsMsg{err: err}
 		}
+		// Without tools an agent chat cannot go on here.
+		conversations = slices.DeleteFunc(conversations, func(c Conversation) bool { return c.Agent })
 		return conversationsMsg{conversations: conversations}
 	}
 }

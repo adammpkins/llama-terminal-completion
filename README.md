@@ -229,7 +229,7 @@ lt agent:
 
 lt chat:
   --agent           Enable tools in chat
-  -R, --resume      Resume a previous conversation (chat without --agent)
+  -R, --resume      Resume a previous conversation
   --session         Reuse and extend a named session for context
   -y, --yes, --max-iterations, --allow-outside, --mcp, --rag
                     As for lt agent; they need --agent
@@ -495,6 +495,7 @@ The call arrives as JSON on stdin. A `pre_tool` hook that exits with 2 blocks th
 
 ```bash
 lt chat --agent              # read/write files, run commands, fetch URLs
+lt chat --agent --resume     # go on with a saved chat
 lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
@@ -504,6 +505,8 @@ In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/pla
 The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 
 ### Sessions
+
+Every chat is saved by itself: go on with one through `lt chat --resume` or `lt chat --agent --resume`, see them with `lt history list`, and delete them with `lt history delete <id>` or `lt history clear`. An agent chat includes what its tools read.
 
 Sessions keep context across separate runs. Pass `--session <name>` to `ask`, `agent` or `chat`:
 

@@ -12,6 +12,7 @@ The full-screen chats have a new look, in the colours of the brand.
 ### Added
 
 - Pictures in the chat, on terminals that can show them (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal). The llama mark greets you, and a picture you name with `@` or that the agent reads is shown in the conversation. Everywhere else you see the 2023 llama in text, which `/llama` shows at any time.
+- `lt chat --agent` saves every chat by itself, after each turn. `lt chat --agent --resume`, or `/resume` in a chat, goes on with one; those held in the current folder come first. `--session` still names a chat that you want to keep apart.
 - Ctrl+K opens a list of the commands that you can filter by typing.
 - A meter in the top line says how full the model's context window is.
 - A `ui` section in the config: `theme` (auto, dark, light), `motion` (auto, on, off), `images` (auto, off) and `notify`. Each has an `LT_UI_` variable.
@@ -33,6 +34,10 @@ The full-screen chats have a new look, in the colours of the brand.
 
 ### Fixed
 
+- The agent knows its working directory. Before, it had to run `pwd`, and could not say where a file was when you declined.
+- Outside a git repository, undo no longer copies a home folder, a whole disk, or a folder of more than 5,000 files or 100 MB: the chat says once that undo is off. The copies of a session stay below 1 GB, and a copy that is cut off is cleaned up.
+- Special spaces that some models write showed as codes such as `\u202f` in answers of the full-screen chats, and words in angle brackets such as `<file>` were not shown at all.
+- Saved chats and sessions can be read only by you (macOS and Linux).
 - `lt chat` saved the conversation under the model it started with after you switched models.
 - What a model, a tool or a server writes is shown with its escape sequences as codes in every part of the full-screen chats, so text cannot draw a picture, change colours or move the cursor.
 

@@ -29,6 +29,7 @@ Type 'exit', 'quit', or press Ctrl+C to end the session.
 Examples:
   lt chat                    Start a new conversation
   lt chat --resume           Resume a previous conversation
+  lt chat --agent --resume   Go on with a saved agent chat
   lt chat --session work     Resume or extend a named session`,
 	RunE: runChat,
 }
