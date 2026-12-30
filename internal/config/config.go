@@ -34,7 +34,7 @@ type Config struct {
 
 	// Agent. ContextWindow is the number of tokens the server accepts; 0 asks
 	// the server. AgentMaxTokens limits one agent answer; 0 picks a size that
-	// fits the window, because MaxTokens is too small for writing files.
+	// fits the window, because MaxTokens does not know it.
 	ContextWindow  int  `mapstructure:"context_window"`
 	AgentMaxTokens int  `mapstructure:"agent_max_tokens"`
 	RepoMap        bool `mapstructure:"repo_map"`
@@ -83,13 +83,17 @@ type GPUEntry struct {
 	VRAMGB float64 `mapstructure:"vram_gb"`
 }
 
+// DefaultMaxTokens leaves room for a long answer, and for a model that thinks
+// first: its thoughts count too.
+const DefaultMaxTokens = 8192
+
 // DefaultConfig returns the default configuration
 func DefaultConfig() *Config {
 	return &Config{
 		BaseURL:              "http://localhost:11434/v1",
 		APIKey:               "",
 		Model:                "llama3.2",
-		MaxTokens:            1024,
+		MaxTokens:            DefaultMaxTokens,
 		Temperature:          0.7,
 		Stream:               true,
 		ConfirmCommands:      true,

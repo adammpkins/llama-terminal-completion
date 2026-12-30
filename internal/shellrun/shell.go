@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -83,10 +84,22 @@ func Describe(configured string) string {
 		return "cmd.exe on " + system + " (batch syntax, not POSIX)"
 	case "bash":
 		if runtime.GOOS == "windows" {
-			return "Git Bash on Windows (POSIX syntax)"
+			return "Git Bash on Windows (POSIX syntax; double the slash of Windows switches: cmd //c, taskkill //PID)"
 		}
 	}
 	return name + " on " + system
+}
+
+var cmdSlash = regexp.MustCompile(`(?i)\bcmd(\.exe)?\s+/[ck]\b`)
+
+// SlashNote explains why "cmd /c" did nothing in Git Bash, which takes the
+// switch for a path, so that cmd starts without a command. It is empty when
+// command has no such call.
+func SlashNote(command, configured string) string {
+	if runtime.GOOS != "windows" || !cmdSlash.MatchString(command) || shellName(ResolveShell(configured)) != "bash" {
+		return ""
+	}
+	return "[Git Bash turned /c into a path, so cmd did not run the command. Write cmd //c, or use the POSIX command.]"
 }
 
 // shellArgs returns the arguments that make the shell run one command.

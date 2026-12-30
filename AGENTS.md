@@ -36,6 +36,7 @@ go test ./... -cover # Coverage report
 - **`internal/voice/`, `internal/tune/`, `internal/dataset/`, `internal/hunks/`** - Recording and whisper.cpp; role proposals from the audit log; conversations as training data; diffs by hunk.
 - **`internal/repomap/`** - Tree-sitter definitions + PageRank → a size-capped map. `gotreesitter` is pure Go; its `Parser` is not goroutine-safe. The grammars are about 13 MB of the binary.
 - **`internal/search/`** - `web_search` provider chain with cache and cooldowns.
+- **`internal/textenc/`** - Text that is not UTF-8 (UTF-16, Windows code pages, console output). Read files for a model with `textenc.Text`; `Decode`/`Encode` keep the encoding of a file that is written back.
 - **`internal/bench/`** - Reliability scenarios and small real tasks (`lt bench run --rounds N`, only with `-tags bench`). Measure before and after a change that is meant to help small models.
 - **`internal/roles/`** - Named system-prompt presets + `text/template` rendering. Built-ins overridable by `roles/*.yaml` in the user's config folder (`os.UserConfigDir()/lt`). Only `ask`, `agent` and the non-TUI chats use a role's prompt.
 - **`internal/rag/`** - Pure-Go (no CGO) retrieval: chunk → embed → JSON store → in-memory cosine search.
@@ -171,7 +172,8 @@ Change `buildRequest()` in `client.go`: it decides which token parameter and whe
 2. **TTY Detection**: `runChat()` checks for TTY before launching TUI.
 3. **Model List**: `/models` endpoint not available on all providers.
 4. **Temperature**: Some models (o1, gpt-5) don't accept temperature.
-5. **Token Params**: Newer models reject `max_tokens`, need `max_completion_tokens`.
+5. **Cut answers**: one-shot commands and the plain chat go through `getAnswer` (`get_answer.go`). Its error can come with a text worth keeping. Commands go through `commandFrom`, which refuses half a command. A failed agent turn is closed with `agent.KeepUnfinished`.
+6. **Token Params**: Newer models reject `max_tokens`, need `max_completion_tokens`.
 6. **TUI tests and motion**: `TestMain` of the cli package answers "reduced motion" for the system, so screens are still. A test that wants motion sets `m.ui.motion` itself.
 7. **Code blocks in 16 colours**: the highlighter only reads `#rrggbb`; `theme.markdown` brings its output down to the terminal's colours afterwards.
 

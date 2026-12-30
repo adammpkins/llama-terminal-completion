@@ -101,3 +101,13 @@ func TestCommandTimeoutLimits(t *testing.T) {
 		t.Error("a negative time limit was accepted")
 	}
 }
+
+func TestStoppedCommandSaysSo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	time.AfterFunc(300*time.Millisecond, cancel)
+	_, err := (&runCommandTool{ws: &Workspace{Root: t.TempDir()}}).Execute(ctx, json.RawMessage(`{"command":"sleep 30"}`))
+	if err == nil || !strings.Contains(err.Error(), "the user stopped") {
+		t.Errorf("err = %v", err)
+	}
+}

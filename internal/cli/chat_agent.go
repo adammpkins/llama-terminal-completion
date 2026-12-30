@@ -279,8 +279,13 @@ func runAgenticChat(reader *bufio.Reader, output io.Writer) error {
 				_, _ = fmt.Fprintln(output)
 				continue
 			}
-			// Drop the failed user turn so history stays consistent.
-			messages = messages[:len(messages)-1]
+			if kept, ok := agent.KeepUnfinished(updated, rerr); ok {
+				messages = kept
+				mapReady = true
+				persist()
+			} else {
+				messages = messages[:len(messages)-1] // nothing happened
+			}
 			_, _ = fmt.Fprintln(output)
 			continue
 		}

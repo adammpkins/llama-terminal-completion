@@ -100,7 +100,7 @@ model: llama3.2
 api_key: ""
 
 # Generation settings
-max_tokens: 1024
+max_tokens: 8192      # limit for one answer, what the model thinks first included
 temperature: 0.7
 
 # Behavior

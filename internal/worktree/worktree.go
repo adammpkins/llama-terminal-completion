@@ -471,6 +471,13 @@ func Dirty(ctx context.Context, repo string) (bool, error) {
 	return out != "", nil
 }
 
+// Changed is like Dirty, but passes over untracked files. A merge leaves those
+// alone: git refuses one that would write over them.
+func Changed(ctx context.Context, repo string) (bool, error) {
+	out, err := gitOut(ctx, repo, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=dirty")
+	return out != "", err
+}
+
 // checkLink makes sure that the tree still belongs to its repository. Its .git
 // is a plain file an agent can write; one that points into the tree would
 // make git run what a configuration of the agent's own says, and one that

@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"io"
 	"os"
 	"path/filepath"
@@ -51,6 +52,7 @@ func ltRun(t *testing.T, args ...string) (string, error) {
 		f.Changed = false
 	})
 	activeRole = role
+	_ = config.UseFile("", false)
 	_ = file.Close()
 	out, rerr := os.ReadFile(file.Name())
 	if rerr != nil {

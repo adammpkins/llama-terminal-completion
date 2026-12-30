@@ -95,7 +95,7 @@ func TestTUIPlanMode(t *testing.T) {
 	}
 }
 
-func TestTUIFailedTurnLeavesNoTrace(t *testing.T) {
+func TestTUIFailedTurnIsClosed(t *testing.T) {
 	bodies, _ := agentSandbox(t, toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), toolCall("no_such_tool", `{}`), answer("fine"))
 	driveTUI(t, func(m agentChatModel) agentChatModel {
 		m = say(t, m, "BAD-TURN")
@@ -108,8 +108,8 @@ func TestTUIFailedTurnLeavesNoTrace(t *testing.T) {
 		}
 		return m
 	})
-	if strings.Contains((*bodies)[3], "BAD-TURN") {
-		t.Error("the failed turn's message must be dropped: two user messages in a row break some servers")
+	if !strings.Contains((*bodies)[3], `{"role":"assistant","content":"[This turn ended before the task was finished: `) {
+		t.Error("the failed turn must be closed by an answer: two user messages in a row break some servers")
 	}
 }
 

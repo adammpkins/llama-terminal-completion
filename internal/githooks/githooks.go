@@ -275,6 +275,8 @@ func renderBlock(a Action) string {
 		b.WriteString("    if [ \"$status\" -ne 0 ]; then\n")
 		b.WriteString("        exit \"$status\"\n")
 		b.WriteString("    fi\n")
+		b.WriteString("elif [ -z \"${LT_HOOK:-}\" ]; then\n")
+		fmt.Fprintf(&b, "    echo \"lt is not on the PATH: the %s check did not run\" >&2\n", a.Hook)
 	} else {
 		b.WriteString(run + " || :\n")
 	}

@@ -86,7 +86,8 @@ type agentChatModel struct {
 	planMode    bool
 	havePlan    bool
 	turnIsPlan  bool   // the running turn is a planning turn
-	pendingTask string // what the user typed for the running turn
+	pendingTask string // what the running turn was asked, references included
+	typed       string // the same as the user typed it
 
 	// Checkpointing: each turn's emitter snapshots lazily, just before the
 	// turn's first mutating tool. baseEmit keeps the model's original Emit so
@@ -122,7 +123,8 @@ type agentChatModel struct {
 	dirty bool
 
 	turnStart time.Time
-	activity  string // what the agent is doing, for the working pane
+	stop      context.CancelFunc // ends the running turn; nil once used
+	activity  string             // what the agent is doing, for the working pane
 
 	// How full the model's window is, as the server counted last.
 	ctxTokens, ctxWindow int
@@ -160,6 +162,10 @@ func (m *agentChatModel) fail(text string) {
 	m.entries = append(m.entries, &entry{kind: entryFailure, text: clean(text)})
 }
 
+// undoShown is how many checkpoints /undo lists: the newest have to be on the
+// screen.
+const undoShown = 10
+
 // handleUndo processes the /undo command in the TUI, listing checkpoints or
 // showing a restore help message. Actual restore is done via the CLI
 // (`lt undo restore <turn>`) since it modifies the filesystem.
@@ -181,8 +187,11 @@ func (m *agentChatModel) handleUndo(input string) {
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Checkpoints (session %q):\n", m.cpMgr.SessionID)
-		for _, c := range cps {
+		for _, c := range cps[:min(len(cps), undoShown)] { // newest first
 			fmt.Fprintf(&b, "  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
+		}
+		if more := len(cps) - undoShown; more > 0 {
+			fmt.Fprintf(&b, "  and %d older ones: lt undo\n", more)
 		}
 		b.WriteString("\nRun `" + undoCommand("<turn>") + "` (or 'last') to restore.")
 		m.note(b.String())
@@ -270,6 +279,7 @@ func (m *agentChatModel) handleLocal(input string) bool {
 			{"Enter", "send"},
 			{"Ctrl+J", "new line"},
 			{"Ctrl+K", "commands"},
+			{"Esc", "stop the agent while it works (also Ctrl+C)"},
 			{"PgUp PgDn", "scroll (also the arrow keys)"},
 			{"@file", "attach a file; a picture is shown"},
 		}))
@@ -418,13 +428,14 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 		input = next // /plan run: carry the plan out
 	}
 	typed := input
-	if expanded, err := expandReferences(input); err == nil {
-		input = expanded
-	}
+	input, notices := expandNoted(input)
 	m.err = nil // a new turn clears the previous error
 	m.entries = append(m.entries, &entry{kind: entryUser, text: typed})
 	if n := len(input) - len(typed); n > 0 {
 		m.note(fmt.Sprintf("  with %s characters of referenced content", formatThousands(int64(n))))
+	}
+	for _, n := range notices {
+		m.note("  " + n)
 	}
 	var cmds []tea.Cmd
 	m.turnShown = nil
@@ -439,7 +450,7 @@ func (m *agentChatModel) submit(input string) (tea.Cmd, bool) {
 	m.textarea.Reset()
 	m.running = true
 	m.turnIsPlan = m.planMode
-	m.pendingTask = input
+	m.pendingTask, m.typed = input, typed
 	m.turnStart, m.activity = time.Now(), "waiting for the model"
 	m.ui.now = m.turnStart
 	m.startTurn()
@@ -479,7 +490,9 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch {
 			case key == "ctrl+c":
 				m.decide(false)
-				return m, tea.Quit
+				m.stopTurn()
+				m.refresh()
+				return m, nil
 			case m.reviewing:
 				m.answerHunk(key)
 			case m.change != nil && (key == "r" || key == "R"):
@@ -512,7 +525,11 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch msg.String() {
-		case "ctrl+c":
+		case "ctrl+c", "esc":
+			// The first press ends the work, the next one the chat.
+			if m.stopTurn() || msg.String() == "esc" {
+				return m, nil
+			}
 			return m, tea.Quit
 		case "ctrl+k":
 			if !m.running {
@@ -555,9 +572,13 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.pending = nil
 		wasPlan := m.turnIsPlan
-		m.turnIsPlan = false
+		m.turnIsPlan, m.stop = false, nil
 		if msg.err != nil {
 			m.err = msg.err
+			if errors.Is(msg.err, context.Canceled) {
+				m.err = nil
+				m.note("Stopped.")
+			}
 			var fe *agent.FailureError
 			if errors.As(msg.err, &fe) && fe.Code == agent.FailureRetriesExhausted && strings.TrimSpace(msg.final) != "" {
 				// A retries-exhausted fallback produced a real answer: keep it
@@ -565,9 +586,17 @@ func (m agentChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.messages = msg.messages
 				m.mapReady = true
 				m.persist()
+			} else if kept, ok := agent.KeepUnfinished(msg.messages, msg.err); ok {
+				// Files may have changed: the model must know what it did.
+				m.messages = kept
+				m.mapReady = true
+				m.persist()
 			} else {
-				// Drop the failed user turn so history stays consistent.
+				// Nothing happened: the question goes back into the input.
 				m.messages = m.messages[:len(m.messages)-1]
+				if m.textarea.Value() == "" && m.typed != "" {
+					m.textarea.SetValue(m.typed)
+				}
 			}
 		} else {
 			m.messages = msg.messages
@@ -657,17 +686,55 @@ func (m *agentChatModel) startTurn() {
 	}
 	tr := newCheckpointEmitter(m.baseEmit, registry, m.cpMgr)
 	m.ag.Emit = tr.emit
+	ctx, cancel := context.WithCancel(context.Background())
+	m.stop = cancel
 
 	go func() {
+		defer cancel()
 		if needMap {
 			// Building the map can take up to 3 seconds; do it here, in the
 			// worker, so the screen never freezes.
-			history = m.rt.withProjectContext(context.Background(), history)
+			history = m.rt.withProjectContext(ctx, history)
 		}
-		updated, final, err := m.ag.RunTurn(context.Background(), history)
+		updated, final, err := m.ag.RunTurn(ctx, history)
 		tr.finish()
 		m.events <- agentTurnDoneMsg{messages: updated, final: final, err: err}
 	}()
+}
+
+// stopTurn ends the running turn and reports whether there was one to end.
+func (m *agentChatModel) stopTurn() bool {
+	if !m.running || m.stop == nil {
+		return false
+	}
+	m.stop()
+	m.stop = nil
+	m.activity = "stopping"
+	return true
+}
+
+// finishTurn waits a moment for a turn that the user left the chat in, so that
+// what it did is saved too.
+func (m *agentChatModel) finishTurn(wait time.Duration) {
+	m.stopTurn()
+	timeout := time.After(wait)
+	for m.running {
+		select {
+		case msg := <-m.events:
+			switch msg := msg.(type) {
+			case agentConfirmMsg:
+				m.decision <- false
+			case agentReviewMsg:
+				msg.reply <- make([]bool, len(msg.hunks))
+			case agentTurnDoneMsg:
+				next, _ := m.Update(msg)
+				*m = next.(agentChatModel)
+			}
+		case <-timeout:
+			m.messages = m.messages[:len(m.messages)-1] // no answer to its question
+			return
+		}
+	}
 }
 
 // handleEvent takes one event of the agent. The command, if any, loads a
@@ -1010,7 +1077,7 @@ func (m agentChatModel) footer() (string, *tea.Cursor) {
 		keys := flow([]string{th.strong.Render("y = keep"), th.strong.Render("n = refuse"),
 			th.strong.Render("a = keep all the rest"), th.strong.Render("q = none")}, th.faintS.Render(" · "), inner)
 		b.WriteString(th.pane(paneAsk, "Review", ansi.Wrap(question, inner, "")+"\n"+keys, width, nil) + "\n")
-		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "quit"}))
+		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "stop"}))
 	case m.awaitConfirm:
 		kind, title := paneAsk, "Approval needed"
 		var body strings.Builder
@@ -1027,7 +1094,7 @@ func (m agentChatModel) footer() (string, *tea.Cursor) {
 		keys = append(keys, th.strong.Render("n = decline"))
 		body.WriteString("\n\n" + flow(keys, th.faintS.Render(" · "), inner))
 		b.WriteString(th.pane(kind, title, body.String(), width, nil) + "\n")
-		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "quit"}))
+		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "stop"}))
 	case m.running:
 		at := m.ui.now.Sub(m.turnStart)
 		status := th.strong.Render("Working")
@@ -1038,7 +1105,7 @@ func (m agentChatModel) footer() (string, *tea.Cursor) {
 		status += strings.Repeat(" ", max(inner-lipgloss.Width(status)-lipgloss.Width(took), 1)) + took
 		light := func(n int) string { return th.travellingLight(n, at, m.ui.motion) }
 		b.WriteString(th.pane(paneQuiet, "", status, width, light) + "\n")
-		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Ctrl+C", "quit"}))
+		b.WriteString(th.keyHints(width, [2]string{"PgUp/PgDn", "scroll"}, [2]string{"Esc", "stop"}))
 	default:
 		kind, title := paneInput, ""
 		if m.planMode {
@@ -1184,11 +1251,11 @@ func runAgenticChatTUI() error {
 	final, perr := runTUIProgramFunc(m)
 
 	// Persist session state on exit.
-	if fm, ok := final.(agentChatModel); ok && sessionName != "" {
-		if fm.running {
-			// Quit in the middle of a turn: its question has no answer yet.
-			fm.messages = fm.messages[:len(fm.messages)-1]
-		}
+	fm, ok := final.(agentChatModel)
+	if ok {
+		fm.finishTurn(3 * time.Second)
+	}
+	if ok && sessionName != "" {
 		if serr := saveSession(sessionName, cfg.Model, fm.messages); serr != nil {
 			return serr
 		}

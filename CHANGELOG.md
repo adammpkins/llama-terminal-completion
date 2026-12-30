@@ -18,6 +18,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A chat whose first message holds a control character is saved on Windows too.
 - `lt history list` no longer cuts a title in the middle of a character.
 
+### Changed
+
+- An answer may have 8192 tokens, not 1024 (`max_tokens`). Models that think first often used up the old limit before they wrote a word. If your config file has `max_tokens: 1024`, that limit still applies: remove the line. A server that refuses the limit is asked again without one.
+- Esc or Ctrl+C stops an answer, or the agent, while it works. The chat stays open, and what the agent did so far stays in it. A second Ctrl+C leaves.
+
+### Fixed
+
+- An answer that was cut off, came back empty or ended with the connection looked like a complete one, with exit code 0. `lt` now shows what arrived, says what is missing and ends with an error. A command that was cut off is never offered.
+- When a turn of the agent failed after it had done work (no network, too many steps), the chat forgot that work, and it was not saved. Now both keep it, so "go on" works. The same goes for `lt agent --session`.
+- A long chat could stop for good with "exceeds model's maximum context length", because `lt` knew this refusal only in the words of some servers. Now it shortens the history and goes on.
+- `lt bg merge` works next to untracked files, such as the `__pycache__` that a check leaves behind; git still refuses to write over one. A job that changes `calc.py` is no longer said to have changed the test `test_calc.py`.
+- A blocking hook of `lt git-hook` says that its check did not run when git does not find `lt`, instead of letting the commit through without a word. Install the hook again to get this.
+- `lt ask` says after 3 seconds that it waits for the end of its piped input.
+- `/clear` in the full-screen `lt chat` starts a new chat and keeps the old one. Before, the next answer was saved over it. A chat that cannot be saved says so.
+- `lt doctor` names keys in the config file that `lt` does not know and used to ignore without a word, such as `max_token`, and says when a variable such as `LT_MODEL` replaces the file's setting. `lt setup` says so too, instead of "Ready".
+- `/undo` in the full-screen agent chat lists the 10 newest checkpoints. In a long chat the newest ones were off the screen.
+- A question that got no answer returns to the input of the full-screen chats, to be sent again. Before, it was lost.
+- `lt chat` cut pasted text after 4,000 characters without a word.
+- Long answers were ended after 5 minutes although text was still arriving.
+- A server that cannot be reached is reported after 10 seconds, not after a minute. A busy one (429) gets more tries and the time it asks for.
+- Clearer errors for a `base_url` without `/v1` or without `http://`, for a model that is listed but cannot be run, and for the ways different servers say that a model is not there.
+- `lt history delete` with the start of an ID deleted the first chat that fitted. Now a start that fits several is an error that lists them, and an empty ID is refused.
+- On Windows, a chat whose first message had a tab or a pasted line break was not saved. A save that fails keeps the old file.
+- Files in UTF-16 or an old Windows code page, and those with Windows line breaks, keep both when the agent changes them. Before, it saw question marks for umlauts, could not edit such a line, and wrote the whole file anew in UTF-8 with other line breaks. `ask`, `explain`, piped text, `rag` and the output of commands are read the same way.
+- A path with spaces can be attached: `@"my notes.txt"`. `lt` says when an attached file was cut or could not be read; before, only the model was told.
+- The warning about dangerous commands also covers the home folder, the current folder, the one above and variables (`rm -rf ~`, `rm -rf .`, `Remove-Item * -Recurse`). `lt quick` ran those without asking.
+- The agent knows how to write `cmd //c` in Git Bash. `cmd /c` starts an empty prompt there.
+
 ## [2.4.0] - 2026-12-30
 
 The full-screen chats have a new look, in the colours of the brand.

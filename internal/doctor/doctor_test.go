@@ -396,7 +396,7 @@ func TestRunContextUnknown(t *testing.T) {
 	in := Input{BaseURL: srv.URL, Model: "test-model", StateDir: t.TempDir()}
 	rs := Run(context.Background(), in, nil)
 
-	if rs[6] != (Result{Name: "context", Status: StatusWarn, Detail: "context window unknown (the server did not report one)"}) {
+	if rs[6] != (Result{Name: "context", Status: StatusWarn, Detail: "context window unknown (the server did not report one)", Fix: "set context_window in the config file to the number of tokens the model takes"}) {
 		t.Errorf("context = %+v", rs[6])
 	}
 }

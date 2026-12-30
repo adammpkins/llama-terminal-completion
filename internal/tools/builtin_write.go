@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/adammpkins/llama-terminal-completion/internal/textenc"
 )
 
 // Change is what a call of a file-writing tool would do to one file.
@@ -18,6 +20,7 @@ type Change struct {
 
 	abs    string
 	exists bool
+	enc    textenc.Encoding // how the file stores its text
 }
 
 // Planner is implemented by tools that change one file and can say beforehand
@@ -33,7 +36,7 @@ func (c *Change) Check() error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read %s: %w", c.Path, err)
 	}
-	if (err == nil) != c.exists || string(data) != c.Old {
+	if (err == nil) != c.exists || textenc.Text(data) != c.Old {
 		return fmt.Errorf("%s changed while the user was reviewing; nothing was written", c.Path)
 	}
 	return nil
@@ -45,7 +48,15 @@ func (c *Change) Write(text string) error {
 	if err := c.Check(); err != nil {
 		return err
 	}
-	return writeWithParents(c.abs, c.Path, text)
+	return c.store(text)
+}
+
+func (c *Change) store(text string) error {
+	data, err := c.enc.Encode(text)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", c.Path, err)
+	}
+	return writeWithParents(c.abs, c.Path, data)
 }
 
 // writeFileTool creates or overwrites a file within the workspace.
@@ -84,7 +95,12 @@ func (t *writeFileTool) Plan(args json.RawMessage) (*Change, error) {
 	data, err := os.ReadFile(abs)
 	switch {
 	case err == nil:
-		c.Old, c.exists = string(data), true
+		c.exists = true
+		c.Old, c.enc = textenc.Decode(data)
+		if mostlyCRLF(c.Old) && !strings.Contains(c.New, "\r\n") {
+			// Models write "\n" whatever the file has.
+			c.New = strings.ReplaceAll(c.New, "\n", "\r\n")
+		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("read %s: %w", a.Path, err)
 	}
@@ -92,28 +108,24 @@ func (t *writeFileTool) Plan(args json.RawMessage) (*Change, error) {
 }
 
 func (t *writeFileTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
-	var a struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
-	}
-	if err := decodeArgs(args, &a); err != nil {
-		return "", err
-	}
-	abs, err := t.ws.resolveWrite(a.Path)
+	c, err := t.Plan(args)
 	if err != nil {
 		return "", err
 	}
-	if err := writeWithParents(abs, a.Path, a.Content); err != nil {
+	if c.abs, err = t.ws.resolveWrite(c.Path); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Wrote %d bytes to %s", len(a.Content), a.Path), nil
+	if err := c.store(c.New); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Wrote %d bytes to %s", len(c.New), c.Path), nil
 }
 
-func writeWithParents(abs, path, content string) error {
+func writeWithParents(abs, path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return fmt.Errorf("create parent dirs: %w", err)
 	}
-	if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(abs, content, 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil
@@ -157,7 +169,7 @@ func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", a.Path, err)
 	}
-	content := string(data)
+	content, enc := textenc.Decode(data)
 	if a.Old == "" {
 		return nil, fmt.Errorf("'old' must not be empty")
 	}
@@ -179,12 +191,18 @@ func (t *editFileTool) Plan(args json.RawMessage) (*Change, error) {
 			return nil, notFoundError(a.Path, text, old, repl)
 		}
 		edited := replaceKeepingEndings(content, start, text[start:end], newRepl)
-		return &Change{Path: a.Path, Old: content, New: edited, Note: "matched although whitespace differed", abs: abs, exists: true}, nil
+		return &Change{Path: a.Path, Old: content, New: edited, Note: "matched although whitespace differed", abs: abs, exists: true, enc: enc}, nil
 	default:
 		return nil, fmt.Errorf("'old' text matches %d times in %s; include more surrounding context so it is unique", count, a.Path)
 	}
 	edited := replaceKeepingEndings(content, strings.Index(text, old), old, repl)
-	return &Change{Path: a.Path, Old: content, New: edited, abs: abs, exists: true}, nil
+	return &Change{Path: a.Path, Old: content, New: edited, abs: abs, exists: true, enc: enc}, nil
+}
+
+// mostlyCRLF reports whether the line breaks of s are those of Windows.
+func mostlyCRLF(s string) bool {
+	crlf := strings.Count(s, "\r\n")
+	return crlf > 0 && 2*crlf >= strings.Count(s, "\n")
 }
 
 func unixEndings(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -204,7 +222,7 @@ func replaceKeepingEndings(content string, at int, old, repl string) string {
 	for old != "" && repl != "" && old[len(old)-1] == repl[len(repl)-1] {
 		old, repl = old[:len(old)-1], repl[:len(repl)-1]
 	}
-	if crlf := strings.Count(around, "\r\n"); crlf > 0 && 2*crlf >= strings.Count(around, "\n") {
+	if mostlyCRLF(around) {
 		repl = strings.ReplaceAll(repl, "\n", "\r\n")
 	}
 	return content[:fileOffset(content, at)] + repl + content[fileOffset(content, at+len(old)):]
@@ -228,8 +246,8 @@ func (t *editFileTool) Execute(ctx context.Context, args json.RawMessage) (strin
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(c.abs, []byte(c.New), 0o644); err != nil {
-		return "", fmt.Errorf("write %s: %w", c.Path, err)
+	if err := c.store(c.New); err != nil {
+		return "", err
 	}
 	var a struct {
 		Old string `json:"old"`

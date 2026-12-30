@@ -155,6 +155,8 @@ if command -v lt >/dev/null 2>&1 && [ -z "${LT_HOOK:-}" ]; then
     if [ "$status" -ne 0 ]; then
         exit "$status"
     fi
+elif [ -z "${LT_HOOK:-}" ]; then
+    echo "lt is not on the PATH: the pre-push check did not run" >&2
 fi
 # <<< lt <<<
 `

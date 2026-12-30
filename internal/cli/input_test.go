@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestReadFromReader(t *testing.T) {
@@ -160,5 +161,35 @@ func TestExpandReferences_URL(t *testing.T) {
 	}
 	if !strings.Contains(out, "fetched body for https://example.com/doc") {
 		t.Errorf("URL content not inlined: %q", out)
+	}
+}
+
+func TestExpandReferencesSaysWhatIsMissing(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for name, body := range map[string]string{
+		"my notes.txt": "NOTES",
+		"utf16.txt":    "\xff\xfeT\x00\xfc\x00r\x00",
+		"big.txt":      strings.Repeat("ü", 40*1024),
+	} {
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for in, want := range map[string]struct{ text, notice string }{
+		`what is in @"my notes.txt"?`: {"NOTES", ""},
+		"read @utf16.txt":             {"Tür", ""},
+		"read @big.txt":               {"[truncated]", "first 32 KB of @big.txt"},
+		"read @nope.txt":              {"could not load", "@nope.txt was not attached"},
+		"what does @dataclass do":     {"could not load", ""},
+	} {
+		out, notices := expandNoted(in)
+		got := strings.Join(notices, "\n")
+		if !strings.Contains(out, want.text) || (want.notice == "") != (got == "") || !strings.Contains(got, want.notice) {
+			t.Errorf("%s: %d bytes, notices %q", in, len(out), got)
+		}
+		if !utf8.ValidString(out) {
+			t.Errorf("%s: a character was cut in half", in)
+		}
 	}
 }

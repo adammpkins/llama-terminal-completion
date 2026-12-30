@@ -850,3 +850,21 @@ func TestFactTableLinesUp(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupSaysWhenTheEnvironmentWins(t *testing.T) {
+	resetSetup(t)
+	agentSandbox(t, answer("OK"))
+	t.Setenv("LT_MODEL", "from-the-environment")
+	out := runSetupCaptured(t)
+	setupServerCandidates = configuredCandidates
+	setupDetectHardware = ramMachine
+	setupIsTerminal = func() bool { return true }
+	setupGoos = func() string { return "linux" }
+	setupReader(t, "\n\n")
+	if err := runSetup(setupCmd, nil); err != nil {
+		t.Fatalf("setup failed: %v\n%s", err, out.String())
+	}
+	if got := out.String(); !strings.Contains(got, "LT_MODEL") || strings.Contains(got, "Ready.") {
+		t.Errorf("output = %s", got)
+	}
+}

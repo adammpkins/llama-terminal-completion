@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -78,7 +79,10 @@ func runAgent(cmd *cobra.Command, args []string) error {
 // runAgentTask runs the agent on a task. rawTask is what a saved plan is
 // called after.
 func runAgentTask(rawTask, task string) error {
-	ctx := context.Background()
+	// The first Ctrl+C ends the run in order, the second one at once.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	context.AfterFunc(ctx, stop)
 	rt, err := newAgentRuntime(ctx)
 	if err != nil {
 		return err
@@ -133,6 +137,12 @@ func runAgentTask(rawTask, task string) error {
 		updated, out, rerr := a.RunTurn(ctx, rt.withProjectContext(ctx, prior))
 		tr.finish()
 		if rerr != nil {
+			// What was done so far stays in the session, so "go on" works.
+			if kept, ok := agent.KeepUnfinished(updated, rerr); ok {
+				if serr := saveSession(sessionName, cfg.Model, kept); serr != nil {
+					printWarning("Could not save session: %v", serr)
+				}
+			}
 			return rerr
 		}
 		result = out
