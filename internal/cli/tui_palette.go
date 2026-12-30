@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"strings"
 	"unicode"
 
@@ -20,6 +21,7 @@ type paletteItem struct {
 }
 
 type palette struct {
+	title  string // "" is Commands
 	items  []paletteItem
 	query  string
 	cursor int
@@ -155,7 +157,7 @@ func (p *palette) view(th *theme, width, height int) string {
 		lines = append(lines, th.mutedS.Render("  nothing fits"))
 	}
 	lines = append(lines, "", th.keyHints(inner, [2]string{"↑↓", "choose"}, [2]string{"Enter", "run"}, [2]string{"Esc", "close"}))
-	return th.pane(paneInput, "Commands", strings.Join(lines, "\n"), w, nil)
+	return th.pane(paneInput, cmp.Or(p.title, "Commands"), strings.Join(lines, "\n"), w, nil)
 }
 
 // overlay puts box in the middle of screen, which is width by height.

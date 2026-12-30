@@ -152,7 +152,7 @@ func (m *agentChatModel) resume(id string) {
 		case len(items) == 0:
 			m.note("No saved agent chats yet.")
 		default:
-			m.ui.palette = &palette{items: items}
+			m.ui.palette = &palette{title: "Saved chats", items: items}
 		}
 		return
 	}
