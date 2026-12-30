@@ -162,6 +162,10 @@ func (m *agentChatModel) fail(text string) {
 	m.entries = append(m.entries, &entry{kind: entryFailure, text: clean(text)})
 }
 
+// undoShown is how many checkpoints /undo lists: the newest have to be on the
+// screen.
+const undoShown = 10
+
 // handleUndo processes the /undo command in the TUI, listing checkpoints or
 // showing a restore help message. Actual restore is done via the CLI
 // (`lt undo restore <turn>`) since it modifies the filesystem.
@@ -183,8 +187,11 @@ func (m *agentChatModel) handleUndo(input string) {
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "Checkpoints (session %q):\n", m.cpMgr.SessionID)
-		for _, c := range cps {
+		for _, c := range cps[:min(len(cps), undoShown)] { // newest first
 			fmt.Fprintf(&b, "  turn %d  %s  %s\n", c.Turn, c.Timestamp.Format("2006-01-02 15:04"), c.Ref[:min(12, len(c.Ref))])
+		}
+		if more := len(cps) - undoShown; more > 0 {
+			fmt.Fprintf(&b, "  and %d older ones: lt undo\n", more)
 		}
 		b.WriteString("\nRun `" + undoCommand("<turn>") + "` (or 'last') to restore.")
 		m.note(b.String())

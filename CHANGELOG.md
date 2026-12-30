@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lt ask` says after 3 seconds that it waits for the end of its piped input.
 - `/clear` in the full-screen `lt chat` starts a new chat and keeps the old one. Before, the next answer was saved over it. A chat that cannot be saved says so.
 - `lt doctor` names keys in the config file that `lt` does not know and used to ignore without a word, such as `max_token`, and says when a variable such as `LT_MODEL` replaces the file's setting. `lt setup` says so too, instead of "Ready".
+- `/undo` in the full-screen agent chat lists the 10 newest checkpoints. In a long chat the newest ones were off the screen.
 - A question that got no answer returns to the input of the full-screen chats, to be sent again. Before, it was lost.
 - `lt chat` cut pasted text after 4,000 characters without a word.
 - Long answers were ended after 5 minutes although text was still arriving.
