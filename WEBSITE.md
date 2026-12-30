@@ -1,6 +1,6 @@
 # LlamaTerm Website Content
 
-The documentation text of <https://adammpkins.github.io/llamaterm/>, for LlamaTerm 2.2.0. The website builds from `src/content/docs.md` in [adammpkins/llamaterm](https://github.com/adammpkins/llamaterm); the Documentation section below is the same text.
+The documentation text of <https://adammpkins.github.io/llamaterm/>, for LlamaTerm 2.4.0. The website builds from `src/content/docs.md` in [adammpkins/llamaterm](https://github.com/adammpkins/llamaterm); the Documentation section below is the same text.
 
 ## About Section
 
@@ -16,31 +16,31 @@ It does not run a model itself. It talks to an OpenAI-compatible server: by defa
 
 ### Installation
 
-Download a ready-made `lt` binary for Windows, macOS or Linux from the [v2.2.0 release](https://github.com/adammpkins/llama-terminal-completion/releases/tag/v2.2.0), unpack it and put `lt` on your `PATH`. Builds are published for 64-bit Intel/AMD and ARM, with a [checksums.txt](https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.2.0/checksums.txt) file of SHA-256 sums.
+Download a ready-made `lt` binary for Windows, macOS or Linux from the [v2.4.0 release](https://github.com/adammpkins/llama-terminal-completion/releases/tag/v2.4.0), unpack it and put its `bin` folder on your `PATH`. Keep the `share` folder next to `bin`: it holds the icon that some terminals show for `lt`. Builds are published for 64-bit Intel/AMD and ARM, with a [checksums.txt](https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0/checksums.txt) file of SHA-256 sums.
 
 On Windows, in PowerShell (for ARM64, replace `amd64` with `arm64`):
 
 ```powershell
-$r = "https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.2.0"
-Invoke-WebRequest "$r/llama-terminal-completion_2.2.0_windows_amd64.zip" -OutFile lt.zip
+$r = "https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0"
+Invoke-WebRequest "$r/llama-terminal-completion_2.4.0_windows_amd64.zip" -OutFile lt.zip
 Expand-Archive lt.zip -DestinationPath lt
-.\lt\lt.exe version
+.\lt\bin\lt.exe version
 ```
 
 On macOS (for an Intel Mac, replace `arm64` with `amd64`):
 
 ```bash
-r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.2.0
-curl -fsSL "$r/llama-terminal-completion_2.2.0_darwin_arm64.tar.gz" | tar -xzf - lt
-./lt version
+r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0
+mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.4.0_darwin_arm64.tar.gz" | tar -xzf - -C lt
+./lt/bin/lt version
 ```
 
 On Linux (for ARM64, replace `amd64` with `arm64`):
 
 ```bash
-r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.2.0
-curl -fsSL "$r/llama-terminal-completion_2.2.0_linux_amd64.tar.gz" | tar -xzf - lt
-./lt version
+r=https://github.com/adammpkins/llama-terminal-completion/releases/download/v2.4.0
+mkdir -p lt && curl -fsSL "$r/llama-terminal-completion_2.4.0_linux_amd64.tar.gz" | tar -xzf - -C lt
+./lt/bin/lt version
 ```
 
 #### Build from source
@@ -57,7 +57,7 @@ cd llama-terminal-completion
 make install
 ```
 
-A quick install reports `dev` as its version. Set `INSTALL_DIR` to install somewhere else. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`.
+A quick install reports `dev` as its version. Set `INSTALL_DIR` to install somewhere else. `make install` copies `lt` to `$GOBIN`, or `~/go/bin`. Both put the icon in the `share` folder next to that `bin` folder.
 
 ### Getting started
 
@@ -158,6 +158,14 @@ agent_max_tokens: 0   # limit for one agent answer; 0 = pick one that fits the w
 repo_map: true        # show the model a map of the git repository
 subagents: true       # let the model hand side tasks to a subagent
 memory: true          # keep notes about a project between sessions (see lt memory)
+
+# Look of the full-screen chats (lt chat, lt chat --agent)
+ui:
+  theme: auto         # auto (ask the terminal) | dark | light
+  motion: auto        # auto (follow the system's "reduce motion") | on | off
+  images: auto        # auto (pictures where the terminal shows them) | off
+  notify: true        # tell the terminal when an answer is ready or an approval
+                      # waits while you look at another window
 ```
 
 #### Environment variables
@@ -266,7 +274,7 @@ lt agent:
 
 lt chat:
   --agent           Enable tools in chat
-  -R, --resume      Resume a previous conversation (chat without --agent)
+  -R, --resume      Resume a previous conversation
   --session         Reuse and extend a named session for context
   -y, --yes, --max-iterations, --allow-outside, --mcp, --rag
                     As for lt agent; they need --agent
@@ -310,15 +318,30 @@ lt listen: --seconds (default 15) --file --language --model-file --device --ask 
 
 ### Chat
 
-`lt chat` is a full-screen chat in a terminal. Conversations are saved when you leave.
+`lt chat` is a full-screen chat in a terminal. The answer appears while it is written. Conversations are saved when you leave.
 
 | Input | Effect |
 |-------|--------|
+| Ctrl+K | Open the list of commands; type to filter it |
+| Ctrl+J | Start a new line in your message |
 | `/new`, `/clear` | Start a new conversation, or clear this one |
 | `/history`, Ctrl+H | Open a saved conversation |
 | `/model`, Ctrl+O | Switch model |
-| `/help` | List the commands |
+| `/llama` | Show the llama |
+| `/help` | List the commands and keys |
 | `exit`, `quit`, `q`, Esc, Ctrl+C | Leave |
+
+**Look.** The chats follow your terminal: a dark or a light theme, and as many colours as it has, down to 16 or none (`NO_COLOR`). On terminals that show pictures (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal) the llama mark greets you; elsewhere it is the llama in text. Little moves, and nothing when the chat is idle. The `ui` section of the config changes this:
+
+```yaml
+ui:
+  theme: auto    # auto | dark | light
+  motion: auto   # auto | on | off; auto follows the system's "reduce motion" setting
+  images: auto   # auto | off
+  notify: true   # tell the terminal when an answer is ready while you look elsewhere
+```
+
+The variables are `LT_UI_THEME`, `LT_UI_MOTION`, `LT_UI_IMAGES` and `LT_UI_NOTIFY`.
 
 When the output is not a terminal, `lt chat` is a plain line-by-line chat with `/clear`, `/save`, `/help` and `exit`. Conversations saved with `/save` show up in `lt history list`.
 
@@ -332,7 +355,7 @@ lt agent --yes "list the Go files under internal and summarize them"
 lt do --tools read_file,run_command "find and explain the failing test"
 ```
 
-The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents, `rag_search` with `--rag`, and `remember` and `recall` for project notes.
+The built-in tools are `read_file`, `list_dir`, `grep`, `glob`, `todo_write`, `write_file`, `edit_file`, `run_command`, `web_fetch` and `web_search`, plus `delegate_task` for subagents, `rag_search` with `--rag`, and `remember` and `recall` for project notes. Long files are read in parts, long command output is shortened in the middle, and a command is stopped after 2 minutes unless the model asks for more (10 at most).
 
 Writing files and running commands ask first, and a dangerous-looking command gets a warning. `--yes`, or `confirm_commands: false`, skips both. Control characters in a command or a file change are shown as codes such as `\x1b` where you approve it. File tools stay inside the working directory unless you pass `--allow-outside`; shell commands are not confined. Every tool call is recorded in `agent-audit.jsonl` in the config folder.
 
@@ -515,11 +538,14 @@ The call arrives as JSON on stdin. A `pre_tool` hook that exits with 2 blocks th
 
 ```bash
 lt chat --agent              # read/write files, run commands, fetch URLs
+lt chat --agent --resume     # go on with a saved chat
 lt chat --agent --yes        # skip confirmations
 lt chat --agent --mcp fs     # also mount the MCP server named fs
 ```
 
-In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, any other key declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands.
+In the chat, `/plan` turns plan mode on, `/plan run` carries the plan out, `/plan off` leaves it, and `/undo` lists the checkpoints (restore with `lt undo restore`). `exit` or `quit` leaves. In the full-screen view, `y` approves a tool call, `r` reviews a change piece by piece, `n` or Esc declines it, PgUp/PgDn scroll and Ctrl+C quits. `/clear` starts over, `/tools` lists the tools and `/help` the commands and keys; Ctrl+K opens the same commands as a list you can filter.
+
+The top line shows how full the model's context window is. Each tool call has a mark for its state: `○` running, `●` done, `✗` failed, `⊘` declined. A picture you name with `@` (`what is in @shot.png`), or that the agent reads, is shown in the conversation on terminals that show pictures. The model itself still gets only text.
 
 ### Roles
 
@@ -538,6 +564,8 @@ Built-in roles: `shell`, `code-reviewer`, `commit-message`. Your own roles are Y
 `lt role tune sql` looks for mistakes that keep happening in the agent's audit log and proposes sentences for the role that prevent them. You see the change as a diff and confirm it; `lt role tune sql --undo` takes it out again.
 
 ### Sessions
+
+Every chat is saved by itself: go on with one through `lt chat --resume` or `lt chat --agent --resume`, see them with `lt history list`, and delete them with `lt history delete <id>` or `lt history clear`. An agent chat includes what its tools read.
 
 Sessions keep context across separate runs. Pass `--session <name>` to `ask`, `agent` or `chat`:
 
