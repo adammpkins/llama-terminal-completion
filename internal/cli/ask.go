@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/instructions"
@@ -156,6 +157,9 @@ var stdinStatFunc = func() bool {
 	return !isatty.IsCygwinTerminal(os.Stdin.Fd())
 }
 
+// pipeNoteAfter is how long piped text may take before lt says that it waits.
+const pipeNoteAfter = 3 * time.Second
+
 // readInput returns the first argument, which the user typed, and what is
 // piped in. They are kept apart because only typed text may name files to read
 // with "@": a log or a diff is anybody's text.
@@ -167,6 +171,14 @@ func readInput(args []string, stdin io.Reader) (typed, piped string, err error) 
 		stdin = os.Stdin
 	}
 	if stdin != nil {
+		if typed != "" {
+			// A program that starts lt can leave its end of the pipe open. Then
+			// this waits forever, and nobody would know for what.
+			note := time.AfterFunc(pipeNoteAfter, func() {
+				_, _ = fmt.Fprintln(os.Stderr, "Note: waiting for the end of the piped text. Without any, run lt with an empty input (< /dev/null, or in PowerShell: $null | lt ...).")
+			})
+			defer note.Stop()
+		}
 		piped, err = readFromStdin(stdin)
 	}
 	return typed, piped, err

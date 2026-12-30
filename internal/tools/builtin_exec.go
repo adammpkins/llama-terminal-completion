@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
@@ -49,6 +50,9 @@ func (t *runCommandTool) Execute(ctx context.Context, args json.RawMessage) (str
 	defer stop()
 	out, err := shellrun.RunCaptureIn(deadline, t.ws.Root, a.Command, t.ws.Shell)
 	out = t.ws.truncateMiddle(out)
+	if note := shellrun.SlashNote(a.Command, t.ws.Shell); note != "" {
+		out = strings.TrimRight(out, "\n") + "\n" + note
+	}
 	if err != nil {
 		// Only our own deadline produces the timeout message; a caller context
 		// that ended keeps its original error.
