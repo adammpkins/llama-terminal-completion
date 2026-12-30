@@ -135,3 +135,16 @@ func TestPowershellString(t *testing.T) {
 		}
 	}
 }
+
+// A well-known program that is not installed: no question that could only end in
+// a refusal, and the refusal does not claim that it is here.
+func TestConjureWellKnownName(t *testing.T) {
+	w := conjureSetup(t, "y\n")
+	_, text, err := conjureOutput(t, func() error { return conjureMissing(context.Background(), "rg", nil) })
+	if err != nil || w.exit != 127 || strings.Contains(text, "Make it") {
+		t.Errorf("exit %d %v %q", w.exit, err, text)
+	}
+	if _, err := conjureNew(context.Background(), "rg", "x"); err == nil || !strings.Contains(err.Error(), "well-known") {
+		t.Errorf("%v", err)
+	}
+}

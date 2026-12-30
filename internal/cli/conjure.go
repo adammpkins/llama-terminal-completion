@@ -229,10 +229,19 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 	if store.Has(name) {
 		return false, fmt.Errorf("you already have %s: change it with lt conjure fix %s, or delete it with lt conjure remove %s", name, name, name)
 	}
-	programs := append(conjurePrograms(), shellBuiltins...)
-	if slices.Contains(programs, name) {
+	installed := conjurePrograms()
+	if slices.Contains(installed, name) {
 		return false, fmt.Errorf("%s is already a command on this computer; choose another name", name)
 	}
+	if slices.Contains(shellBuiltins, name) {
+		// Reserved, but perhaps not installed: say where it comes from.
+		more := ""
+		if p, err := conjureFinder.Package(ctx, name); err == nil && p != nil && !p.Guess {
+			more = ". To install it: " + p.Install
+		}
+		return false, fmt.Errorf("%s is the name of a well-known program or shell command; choose another name%s", name, more)
+	}
+	programs := append(installed, shellBuiltins...)
 	if known := conjure.Typo(name, programs); known != "" {
 		if ok, err := conjureYes(fmt.Sprintf("Did you mean %s? Make a new command %s anyway?", known, name)); err != nil || !ok {
 			return false, err
@@ -597,6 +606,9 @@ func conjureMissing(ctx context.Context, name string, args []string) error {
 	}
 	if k := conjure.Typo(name, known); k != "" {
 		return notFound(". Did you mean " + k + "?")
+	}
+	if slices.Contains(shellBuiltins, name) {
+		return notFound("") // lt never makes one of these, so it does not ask
 	}
 	if !conjureTerminal() || !conjureShown() || os.Getenv("LT_CONJURE_NOASK") != "" {
 		return notFound(". lt can make it: lt conjure " + name)
