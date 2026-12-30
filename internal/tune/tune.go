@@ -27,6 +27,7 @@ type Finding struct {
 // Stable finding IDs.
 const (
 	idUnknownTool   = "unknown-tool"
+	idTextCall      = "text-call"
 	idEditNotUnique = "edit-not-unique"
 	idEditNotFound  = "edit-not-found"
 	idBadArguments  = "bad-arguments"
@@ -132,11 +133,16 @@ func classify(rw row) (string, bool) {
 		return prefixDeclined + rw.Tool, true
 	case rw.Decision == "unknown_tool":
 		return idUnknownTool, true
+	case rw.Decision == "text_call":
+		return idTextCall, true
 	case rw.Decision == "error":
+		// The lines below the first can quote the file, whose words say nothing
+		// about the error.
+		first, _, _ := strings.Cut(rw.Error, "\n")
 		switch {
-		case rw.Tool == "edit_file" && mentions(rw.Error, "unique", "multiple", "matches"):
+		case rw.Tool == "edit_file" && mentions(first, "unique", "multiple", "matches"):
 			return idEditNotUnique, true
-		case rw.Tool == "edit_file" && mentions(rw.Error, "not found"):
+		case rw.Tool == "edit_file" && mentions(first, "not found"):
 			return idEditNotFound, true
 		case mentions(rw.Error, "invalid arguments", "schema", "malformed"):
 			return idBadArguments, true
@@ -179,6 +185,8 @@ func adviceFor(id string, invented map[string]bool) string {
 			namesPart += fmt.Sprintf(" (and %d more)", extra)
 		}
 		return "Call only tools that are offered to you; invented tools seen in the log: " + namesPart + "."
+	case id == idTextCall:
+		return "Make tool calls through the tool interface; never write them as text in the answer."
 	case id == idEditNotUnique:
 		return "Include more surrounding lines in edits so the old text matches exactly one place."
 	case id == idEditNotFound:

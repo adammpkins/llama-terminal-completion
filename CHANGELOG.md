@@ -18,7 +18,7 @@ This version is about small local models: fewer runs that fail for reasons that 
 
 - Long command output keeps its beginning and its end and loses the middle. Before, it lost the end, where test runners print their verdict.
 - `edit_file` accepts text whose indentation or spaces at line ends differ from the file, when it fits exactly one place, and gives the new lines the indentation of the file. When nothing fits, the model gets to see the closest lines.
-- A model that writes a tool call as text instead of making it is told so once. If it does it again, the run fails with a clear message. Before, that text counted as the answer and the run as a success.
+- A model that writes a tool call as text instead of making it is told so once. If it does it again, the run fails with a clear message. Before, that text counted as the answer and the run as a success. `lt role tune` knows this mistake too.
 
 ## [2.2.0] - 2026-12-29
 
