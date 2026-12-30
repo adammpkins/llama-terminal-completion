@@ -98,12 +98,15 @@ func TestBackgroundStartShowMerge(t *testing.T) {
 	}
 
 	bgFlags.yes = true
-	if _, err := bg(bgMerge, j.ID); err == nil || !strings.Contains(err.Error(), "uncommitted") {
-		t.Fatalf("merge into a changed folder: %v", err)
-	}
 	if err := os.Remove("mine.txt"); err != nil {
 		t.Fatal(err)
 	}
+	put(t, "sum.txt", "MINE\n")
+	if _, err := bg(bgMerge, j.ID); err == nil || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatalf("merge into a changed folder: %v", err)
+	}
+	fileIs(t, "sum.txt", "MINE\n")
+	git(t, "checkout", "-q", "--", "sum.txt")
 	if out, err := bg(bgMerge, j.ID); err != nil || !strings.Contains(out, "sum.txt") {
 		t.Fatalf("merge = %s, %v", out, err)
 	}

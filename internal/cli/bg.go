@@ -269,11 +269,17 @@ func bgTests(j *jobs.Job) (files []string) {
 		return nil
 	}
 	for _, f := range j.Files {
-		if testFile.MatchString(f) || strings.Contains(filepath.ToSlash(j.Check), f) {
+		if testFile.MatchString(f) || namesFile(filepath.ToSlash(j.Check), f) {
 			files = append(files, f)
 		}
 	}
 	return files
+}
+
+// namesFile reports whether command names file, and not only a longer name
+// that ends in it: test_calc.py is not calc.py.
+func namesFile(command, file string) bool {
+	return regexp.MustCompile(`(^|[^\w.-])` + regexp.QuoteMeta(file) + `($|[^\w.-])`).MatchString(command)
 }
 
 func bgWarn(w io.Writer, j *jobs.Job) {
@@ -473,7 +479,7 @@ func bgMerge(cmd *cobra.Command, args []string) error {
 	} else if dirty {
 		return fmt.Errorf("%s has uncommitted changes, which the merge would lose: commit them there first", tree.Dir)
 	}
-	if dirty, err := worktree.Dirty(ctx, j.Repo); err != nil {
+	if dirty, err := worktree.Changed(ctx, j.Repo); err != nil {
 		return err
 	} else if dirty {
 		return fmt.Errorf("%s has uncommitted changes: commit or stash them first", j.Repo)
