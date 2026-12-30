@@ -664,6 +664,9 @@ func (m *agentChatModel) handleEvent(e agent.Event) tea.Cmd {
 	case agent.EventCompacted:
 		m.note(fmt.Sprintf("↻ context compacted: about %s → %s tokens",
 			formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter))))
+	case agent.EventNotice:
+		m.flushStream()
+		m.note(e.Token)
 	case agent.EventToolRequested:
 		m.turnProduced = true
 		m.flushStream()

@@ -260,6 +260,8 @@ func plainAgentPrinter(w io.Writer) func(agent.Event) {
 			_, _ = fmt.Fprint(w, e.Token)
 		case agent.EventCompacted:
 			_, _ = fmt.Fprintf(w, "\033[2m↻ context compacted: about %s → %s tokens\033[0m\n", formatThousands(int64(e.TokensBefore)), formatThousands(int64(e.TokensAfter)))
+		case agent.EventNotice:
+			_, _ = fmt.Fprintf(w, "\n\033[2m%s\033[0m\n", e.Token)
 		case agent.EventToolRequested:
 			produced = true
 			if e.Agent != "" {

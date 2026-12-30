@@ -16,7 +16,10 @@ import (
 // symlinks, files that could not be hashed or copied, directories that could
 // not be read) are recorded in Manifest.Skipped instead of failing the
 // capture; a restore must leave them alone.
-func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
+//
+// A folder over the limits is refused before anything is copied, and a capture
+// that fails takes its half copy away again.
+func (m *Manager) captureSidecar(turn int, ts time.Time) (ref string, err error) {
 	root := m.Root
 	if root == "" {
 		root = "."
@@ -27,6 +30,26 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		return "", err
 	}
 	filesDir := filepath.Join(dir, "files")
+	walkRoot := root
+	if filepath.Dir(root) != root {
+		walkRoot = strings.TrimRight(root, string(filepath.Separator))
+	}
+
+	if !m.NoLimit {
+		if err := m.checkSize(walkRoot); err != nil {
+			return "", err
+		}
+	}
+	// The turn number is unused, so what is there is the rest of a capture
+	// that was cut off.
+	if err := removeAllFunc(dir); err != nil {
+		return "", fmt.Errorf("clear checkpoint dir: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = removeAllFunc(dir)
+		}
+	}()
 
 	entries := []ManifestFile{}
 	skipped := []string{}
@@ -38,7 +61,6 @@ func (m *Manager) captureSidecar(turn int, ts time.Time) (string, error) {
 		}
 		skipped = append(skipped, rel)
 	}
-	walkRoot := strings.TrimRight(root, string(filepath.Separator))
 	err = walkDirFunc(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		rel, _ := filepath.Rel(root, path)
 		if err != nil {
