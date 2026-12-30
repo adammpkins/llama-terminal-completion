@@ -165,7 +165,7 @@ func drawUser(th *theme, text string, width int) string {
 // from the first line to the last. live adds the caret of a text that is
 // still being written.
 func drawAnswer(th *theme, text string, width int, live bool) string {
-	body := th.markdown(clean(text), max(width-2, 10))
+	body := th.markdown(showTags(prose(text)), max(width-2, 10))
 	lines := strings.Split(body, "\n")
 	if live {
 		last := len(lines) - 1

@@ -142,7 +142,7 @@ func TestCompactSummarizesWhenShorteningIsNotEnough(t *testing.T) {
 	sent := sentMessages(t, bodies()[1])
 	checkPairs(t, sent)
 	all := bodies()[1]
-	if sent[0].Content != "sys" || !strings.Contains(all, "THE-TASK") || !strings.Contains(all, "SUMMARY-MARK") {
+	if !strings.HasPrefix(sent[0].Content, "sys\n") || !strings.Contains(all, "THE-TASK") || !strings.Contains(all, "SUMMARY-MARK") {
 		t.Error("the system prompt, the user's task and the summary must all be sent")
 	}
 	if est := estimatePromptTokens(sent, nil); est > 1500 {
