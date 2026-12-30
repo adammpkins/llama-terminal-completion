@@ -70,7 +70,7 @@ func TestConjureWriteAsks(t *testing.T) {
 	if err != nil || w.exit != -1 || out != "said\n" {
 		t.Errorf("%q %v exit %d", out, err, w.exit)
 	}
-	for _, want := range []string{"Change f\n", `+ evil\x1b[2K\u202e`, "New file new.txt\n", "+ n\n", "changes  f  +1 -0", "new      new.txt  1 lines", "Write this? [y/N]", "Changed 1 file and made 1 file.", "lt conjure undo"} {
+	for _, want := range []string{"Change f\n", `+ evil\x1b[2K\u202e`, "New file new.txt\n", "+ n\n", "changes  f  +1 -0", "new      new.txt  +1", "Write this? [y/N]", "Changed 1 file and made 1 file.", "lt conjure undo"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q is missing in:\n%s", want, text)
 		}
@@ -168,6 +168,10 @@ func TestConjureWriteLongList(t *testing.T) {
 	conjureWriting(t, "n\n", `write(args[0], "  a\n")`, map[string]string{"f": "\ta  \n"})
 	if _, text, err := conjureOutput(t, func() error { return conjureRun("wr", []string{"f"}, false) }); err != nil || !strings.Contains(text, "- →   a··") || !strings.Contains(text, "+ ··a") {
 		t.Errorf("blanks are not visible: %v\n%s", err, text)
+	}
+	conjureWriting(t, "n\n", `write(args[0], "b\nc\na\n")`, map[string]string{"f": "a\nb\nc\n"})
+	if _, text, err := conjureOutput(t, func() error { return conjureRun("wr", []string{"f"}, false) }); err != nil || strings.Contains(text, "only the line endings") {
+		t.Errorf("a line that moved: %v\n%s", err, text)
 	}
 	conjureWriting(t, "n\n", `write(args[0], "")`, map[string]string{"f": "a\n"})
 	if _, text, err := conjureOutput(t, func() error { return conjureRun("wr", []string{"f"}, false) }); err != nil || !strings.Contains(text, "EMPTIES") {

@@ -2,6 +2,7 @@
 // recipe: what it does and examples of it. The code is written by a model,
 // tested on the examples, and runs in an interpreter inside this program, with
 // no way to reach files, programs or the network except the ones handed to it.
+// What it writes is only collected; see write.go.
 package conjure
 
 import (

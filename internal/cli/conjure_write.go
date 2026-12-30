@@ -238,7 +238,7 @@ func conjureSummary(changes []conjure.Change) string {
 		}
 		switch {
 		case !c.Exists:
-			_, _ = fmt.Fprintf(&b, "  new      %s  %d lines\n", conjureWhere(c), added)
+			_, _ = fmt.Fprintf(&b, "  new      %s  +%d\n", conjureWhere(c), added)
 		case strings.TrimSpace(c.New) == "":
 			_, _ = fmt.Fprintf(&b, "  EMPTIES  %s  -%d\n", conjureWhere(c), removed)
 		default:

@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
+- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
+- Conjured commands can write files when you ask for that: "sort the lines of the file in place", "one file per value of a column". lt shows the changes and asks before it writes, writes all files or none, and `lt conjure undo` takes a change back. A command can only change files you name and make new ones next to them or in a folder you name. `lt conjure run --yes` approves in advance, for scripts.
+
+### Fixed
+
+- The review of a change no longer says "only the line endings change" when a line moved.
 
 ## [2.4.0] - 2026-12-30
 

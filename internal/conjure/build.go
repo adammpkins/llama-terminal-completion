@@ -60,20 +60,23 @@ func (b Builder) Plan(ctx context.Context, name, wish string) (Plan, error) {
 It gets arguments, text from standard input, and may read files that are named in its arguments. It answers with text. Only if they ask for it, it may also change files that are named in its arguments, or make new files next to them or in a folder named in its arguments.
 
 Answer with one JSON code block, an object with:
+- "writes": true when their words ask to change a file ("in place", "add to the files", "set in the file") or to make files ("save as", "one file per ...", "split into files"). Such a command changes the files itself and prints nothing. Else false: the command prints its result and leaves files alone.
 - "usage": the command line, such as "%s <column>". Take it from their words if it is there. Else use as few arguments as possible, and standard input for text.
 - "details": your decisions on what their words leave open, in at most four short plain sentences: the output format, the order, equal values, empty input. Do not repeat or change what they said, and add no options. Leave it empty when nothing is open.
-- "writes": true only when their words ask to change files or to make files ("in place", "save as", "one file per ..."). Else false: the command prints its result.
 - "existing": at most three well-known programs made for exactly this job, by the name one types, such as "jq". Usually empty. No programming languages or general text tools.
 - "uses": %d short, realistic uses that succeed: the ordinary one first, then ones a careless version would get wrong. Each is an object with "args" (array of strings), "stdin" (string) and "files" (object: name to text, for every file in args that must exist; not for a folder or for a file that the command makes). No results, and no wrong uses.
 - "cannot": "". Only when the main job itself is impossible without the network, starting programs, or deleting or renaming files, say so in one sentence. Limits and special cases are no reason.`, name, wish, name, maxUses)
 	messages := []client.ChatMessage{{Role: "user", Content: prompt}}
 	var last error
-	for range 2 {
+	for try := range 2 {
 		answer, err := b.Ask(ctx, messages)
 		if err != nil {
 			return Plan{}, err
 		}
 		p, err := readPlan(answer)
+		if err == nil && try == 0 && p.Cannot == "" && !p.Writes && inPlace.MatchString(wish) {
+			err = errors.New(`they speak of changing files in place; if they want that, "writes" is true and nothing is printed`)
+		}
 		if err == nil {
 			p.About = strings.TrimSpace(strings.TrimSpace(wish) + "\n" + p.Details)
 			return p, nil
@@ -84,6 +87,9 @@ Answer with one JSON code block, an object with:
 	}
 	return Plan{}, fmt.Errorf("the model gave no usable plan: %w", last)
 }
+
+// inPlace are words of a wish that needs a command that writes, as a rule.
+var inPlace = regexp.MustCompile(`(?i)\bin[- ]place\b`)
 
 func readPlan(answer string) (Plan, error) {
 	var p Plan
@@ -101,6 +107,9 @@ func readPlan(answer string) (Plan, error) {
 	p.Existing = p.Existing[:min(len(p.Existing), 3)]
 	for i := range p.Uses {
 		p.Uses[i].Gives = "" // nobody has approved a result yet
+		if p.Writes {
+			p.Uses[i].likeReal(i)
+		}
 	}
 	return p, nil
 }

@@ -379,7 +379,7 @@ func checkWindowsName(base string) error {
 	stem, _, _ := strings.Cut(strings.ToLower(base), ".")
 	stem = strings.NewReplacer("¹", "1", "²", "2", "³", "3").Replace(strings.TrimRight(stem, " "))
 	if isDeviceName(stem) || stem == "conin$" || stem == "conout$" || stem == "clock$" {
-		return errors.New("Windows keeps that name for a device")
+		return errors.New("that name is a device on Windows")
 	}
 	return nil
 }
@@ -587,11 +587,42 @@ func (e Example) outcome(writes bool, cut func(string) string) string {
 	return s
 }
 
+// likeReal makes sample number i more like what users have. Models leave out the
+// line break at the end of a file and name files without a folder, and then the
+// command was never tried with them.
+func (e *Example) likeReal(i int) {
+	if i%2 == 0 {
+		for name, text := range e.Files {
+			if text != "" && !strings.HasSuffix(text, "\n") {
+				e.Files[name] = text + "\n"
+			}
+		}
+	}
+	if i != 1 || slices.ContainsFunc(slices.Collect(maps.Keys(e.Files)), func(n string) bool { return strings.ContainsAny(n, `/\`) }) {
+		return
+	}
+	files := map[string]string{}
+	for name, text := range e.Files {
+		if !slices.Contains(e.Args, name) {
+			return // named in some other way, such as --in=name
+		}
+		files["data/"+name] = text
+	}
+	e.Args = slices.Clone(e.Args)
+	for j, a := range e.Args {
+		if _, ok := e.Files[a]; ok {
+			e.Args[j] = "data/" + a
+		}
+	}
+	e.Files = files
+}
+
 const writeTools = "- write(name, text) sets the whole new text of a file; it returns nothing. It can change the files named in args. It can make new files only next to a file named in args or in a folder named in args. It cannot delete or rename.\n" +
 	"- beside(file, newName) returns the path of newName in the folder of file. inFolder(folder, newName) does it for a folder. Always make the path of a new file with one of them.\n" +
 	"- baseName(path) returns the name without its folder.\n" +
 	"- safeName(text) makes any text fit for a file name and leaves good names alone. Use it for names that come from data.\n" +
 	"read() gives \\n for every line break, and lt keeps the line breaks and the encoding that a file has: do not care about them. " +
+	"Most files end with a line break, some do not, and some are empty: lines(read(name)) treats them alike. " +
 	"Files are written only through write(). Return \"\" unless the user wants to see text too: no message like \"done\".\n"
 
 // checkWrites checks the parts of a recipe that are about writing.

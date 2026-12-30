@@ -450,7 +450,23 @@ echo "Hello World" | lt conjure run slug
 
 Your model writes the command twice, lt tries both versions on several inputs, and shows you what comes out. Where the two disagree you are asked to look closely. Answer `y` to keep the command, type a number to correct one result, or `t` to say what is wrong. The results you approve stay with the command as its examples: `lt conjure fix slug "keep dots"` shows you every one of them that a change affects.
 
-From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot change files, start programs or reach the network.
+From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot start programs or reach the network.
+
+A command can also write files, if that is what you ask for:
+
+```bash
+lt conjure splitcsv "split a CSV into one file per value of a column, next to it"
+lt conjure run splitcsv orders.csv city
+lt conjure undo                              # take the last change back
+lt conjure undo --list                       # what can be taken back
+```
+
+lt says so before it builds such a command, and tries it only on samples in memory. When you run it, it works on a copy in memory too. Then lt shows every change and asks `Write this? [y/N]`. It writes all of the files or none of them, and only if they are still as they were when you were asked. A script has nobody to ask, so there the command changes nothing and fails, unless you approve in advance: `lt conjure run --yes splitcsv orders.csv city`.
+
+- It may change files that you name, and make new files next to them or in a folder that you name. A file that is there and that you did not name is never replaced. Nothing is deleted or renamed, and no folder is made.
+- It makes no hidden files, and no scripts or shortcuts for Windows, unless you name them yourself. It writes nothing in `.git` or in lt's own folder, and not through links.
+- Files must be UTF-8 text. Line endings, a byte order mark and the permissions stay, and a file that ended with a line break still does. So a command cannot change Windows line endings to Unix ones.
+- `undo` keeps the old text of the last 20 changes (at most 256 MB) in your config folder, readable only by you. It refuses when a file was changed again since.
 
 You do not need a new command for what a good program already does. So lt first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you.
 
@@ -463,7 +479,7 @@ lt conjure hook fish | source                                # config.fish
 lt conjure hook powershell | Out-String | Invoke-Expression  # PowerShell $PROFILE
 ```
 
-`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`.
+`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`. It tells you first if the command writes files.
 
 Check the results with care: a command can be right on every example and still wrong on something nobody tried.
 

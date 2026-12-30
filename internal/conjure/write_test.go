@@ -504,3 +504,18 @@ func TestWritingRecipes(t *testing.T) {
 		t.Errorf("a recipe that only reads must stay readable for an older lt: %v\n%s", err, old)
 	}
 }
+
+func TestPlanWrites(t *testing.T) {
+	const plan = `{"writes":%v,"usage":"s <f>","uses":[{"args":["f"],"files":{"f":"x"}},{"args":["f"],"files":{"f":"x"}}]}`
+	var asked []string
+	p, err := answers(&asked, fmt.Sprintf(plan, false), fmt.Sprintf(plan, true)).Plan(context.Background(), "s", "sort the file in place")
+	if err != nil || !p.Writes || p.Uses[0].Files["f"] != "x\n" || p.Uses[1].Files["data/f"] != "x" || p.Uses[1].Args[0] != "data/f" || len(asked) != 2 || !strings.Contains(asked[1], "in place") {
+		t.Errorf("%+v %v %q", p, err, asked)
+	}
+	if p, err = answers(&asked, fmt.Sprintf(plan, false), fmt.Sprintf(plan, false)).Plan(context.Background(), "s", "print it sorted, change nothing in place"); err != nil || p.Writes {
+		t.Errorf("the model insists: %+v %v", p, err)
+	}
+	if p, err = answers(&asked, fmt.Sprintf(plan, false)).Plan(context.Background(), "s", "print the lines of the file sorted"); err != nil || p.Writes {
+		t.Errorf("%+v %v", p, err)
+	}
+}
