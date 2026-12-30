@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+The full-screen chats have a new look, in the colours of the brand.
+
+### Added
+
+- Pictures in the chat, on terminals that can show them (kitty, Ghostty, WezTerm, iTerm2, and Sixel terminals such as Windows Terminal). The llama mark greets you, and a picture you name with `@` or that the agent reads is shown in the conversation. Everywhere else you see the 2023 llama in text, which `/llama` shows at any time.
+- Ctrl+K opens a list of the commands that you can filter by typing.
+- A meter in the top line says how full the model's context window is.
+- A `ui` section in the config: `theme` (auto, dark, light), `motion` (auto, on, off), `images` (auto, off) and `notify`. Each has an `LT_UI_` variable.
+- The terminal can tell you when an answer is ready or an approval waits while you look at another window (`ui.notify`, in terminals that pass notifications on).
+
+### Changed
+
+- One theme for `lt chat` and `lt chat --agent`, for dark and light terminals, from true colour down to 16 colours. `NO_COLOR` is respected: structure is then carried by weight alone.
+- Tool calls show their state: running, done, failed or declined. A run of calls reads as one group.
+- An approval has a pane of its own with the whole command, wrapped and never cut. A dangerous command is red and says so in words. The keys did not change: `y` approves, `r` reviews each change, any other key declines.
+- Changes under review are shown as green and red bands across the window.
+- `lt chat` shows the answer while it arrives, and the message box grows with what you type (Ctrl+J starts a new line).
+- Motion is small and stops by itself: a light on the edge of the pane while the agent works, an even flow of streamed text, a first light on the welcome screen. An idle chat uses no timer. `ui.motion: off` turns it off, and so does a system that asks for reduced motion.
+- A picture named with `@` is no longer pasted into the message as bytes.
+- The terminal UI moved to Bubble Tea, Lip Gloss, Bubbles and Glamour 2.
+
+### Fixed
+
+- `lt chat` saved the conversation under the model it started with after you switched models.
+- What a model, a tool or a server writes is shown with its escape sequences as codes in every part of the full-screen chats, so text cannot draw a picture, change colours or move the cursor.
+
 ## [2.3.0] - 2026-12-29
 
 This version is about small local models: fewer runs that fail for reasons that are not the model's thinking.
