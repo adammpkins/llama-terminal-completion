@@ -107,3 +107,21 @@ func TestParseRecipe(t *testing.T) {
 		}
 	}
 }
+
+func TestRecipeKeepsText(t *testing.T) {
+	for _, s := range []string{"\nActive\n\n  Proto  x\n  TCP\n", "  a\nb", "a\n  b\n", "a\n\n", "\n", "\t\n a", "a: b\n- c\n", "x\n ", "a\u0085b\nc", "\ta\n", "é\n\x1b[0m\n", "a\r\nb\r\n", "#\n%\n", "\x000", "a\x00b\x00", "\x00\n1", "1", "yes", "", " ", "\n\n"} {
+		r := Recipe{Name: "x", Usage: "x", About: "y", Examples: []Example{{Stdin: s, Files: map[string]string{"f": s}, Args: []string{"-x", s}, Gives: s}}}
+		b, err := r.YAML()
+		if err != nil {
+			t.Fatal(err)
+		}
+		back, err := ParseRecipe(b)
+		if err != nil {
+			t.Errorf("%q: %v\n%s", s, err, b)
+			continue
+		}
+		if e := back.Examples[0]; e.Stdin != s || e.Files["f"] != s || e.Args[1] != s || e.Gives != s {
+			t.Errorf("%q came back as %+v", s, e)
+		}
+	}
+}

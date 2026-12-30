@@ -7,8 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -47,7 +50,64 @@ func isDeviceName(name string) bool {
 
 // YAML renders the recipe as the text people share.
 func (r Recipe) YAML() ([]byte, error) {
-	return yaml.Marshal(r)
+	// The YAML library writes some texts, such as those that begin with an
+	// empty line and spaces, so that it cannot read them. They go in as numbers
+	// and are put back in quotes.
+	var hard []string
+	safe := reflect.New(reflect.TypeOf(r)).Elem()
+	swapTexts(safe, reflect.ValueOf(r), func(s string) string {
+		plain := strings.TrimSpace(s) != "" && strings.TrimSpace(s) == strings.TrimSuffix(s, "\n")
+		if s == "" || s[0] != 0 && (plain || !strings.Contains(s, "\n")) {
+			return s
+		}
+		hard = append(hard, s)
+		return fmt.Sprintf("\x00%d", len(hard)-1)
+	})
+	var n yaml.Node
+	if err := n.Encode(safe.Interface()); err != nil {
+		return nil, err
+	}
+	var restore func(*yaml.Node)
+	restore = func(n *yaml.Node) {
+		if i, err := strconv.Atoi(strings.TrimPrefix(n.Value, "\x00")); err == nil && n.Value[0] == 0 && i < len(hard) {
+			n.Value, n.Style = hard[i], yaml.DoubleQuotedStyle
+		}
+		for _, c := range n.Content {
+			restore(c)
+		}
+	}
+	restore(&n)
+	return yaml.Marshal(&n)
+}
+
+// swapTexts copies from to to, with every string changed by f.
+func swapTexts(to, from reflect.Value, f func(string) string) {
+	switch from.Kind() {
+	case reflect.String:
+		to.SetString(f(from.String()))
+	case reflect.Struct:
+		for i := range from.NumField() {
+			swapTexts(to.Field(i), from.Field(i), f)
+		}
+	case reflect.Slice:
+		if !from.IsNil() {
+			to.Set(reflect.MakeSlice(from.Type(), from.Len(), from.Len()))
+			for i := range from.Len() {
+				swapTexts(to.Index(i), from.Index(i), f)
+			}
+		}
+	case reflect.Map:
+		if !from.IsNil() {
+			to.Set(reflect.MakeMap(from.Type()))
+			for _, k := range slices.SortedFunc(slices.Values(from.MapKeys()), func(a, b reflect.Value) int { return strings.Compare(a.String(), b.String()) }) {
+				v := reflect.New(from.Type().Elem()).Elem()
+				swapTexts(v, from.MapIndex(k), f)
+				to.SetMapIndex(k, v)
+			}
+		}
+	default:
+		to.Set(from)
+	}
 }
 
 // ParseRecipe reads one recipe from its YAML text.
@@ -131,6 +191,9 @@ func (s Store) Save(r Recipe, code string) error {
 	b, err := r.YAML()
 	if err != nil {
 		return fmt.Errorf("encode %q: %w", r.Name, err)
+	}
+	if _, err := ParseRecipe(b); err != nil {
+		return fmt.Errorf("save %q: it could not be read back: %w", r.Name, err)
 	}
 	if err := writeFile(filepath.Join(dir, "code.js"), []byte(code)); err != nil {
 		return fmt.Errorf("save %q: %w", r.Name, err)
