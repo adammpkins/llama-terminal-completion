@@ -208,6 +208,10 @@ func runSetup(cmd *cobra.Command, args []string) error {
 	}
 	ollama := slices.ContainsFunc(servers, func(s foundServer) bool { return s.ollama && s.url == chosen.baseURL })
 	contextNudge(ctx, out, chosen.baseURL, cfg.APIKey, chosen.model, ollama)
+	if _, replacedBy, err := config.CheckFile(cfgPath); err == nil && len(replacedBy) > 0 {
+		_, _ = fmt.Fprintf(out, "Saved, but not in use: %s in your environment replaces what the file says. Unset it to use this setup.\n", strings.Join(replacedBy, ", "))
+		return nil
+	}
 	_, _ = fmt.Fprintln(out, `Ready. Try: lt agent "what does this project do?"`)
 	return nil
 }

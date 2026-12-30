@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
+	"github.com/adammpkins/llama-terminal-completion/internal/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -225,7 +226,20 @@ func checkConfig(in Input) Result {
 	if err := yaml.Unmarshal(data, &m); err != nil {
 		return Result{Name: name, Status: StatusFail, Detail: "invalid YAML in " + in.ConfigPath + ": " + err.Error()}
 	}
-	return Result{Name: name, Status: StatusOK, Detail: "config file is valid at " + in.ConfigPath}
+	r := Result{Name: name, Status: StatusOK, Detail: "config file is valid at " + in.ConfigPath}
+	unknown, replacedBy, err := config.CheckFile(in.ConfigPath)
+	if err != nil {
+		return Result{Name: name, Status: StatusFail, Detail: "wrong value in " + in.ConfigPath + ": " + err.Error()}
+	}
+	if len(replacedBy) > 0 {
+		r.Detail += "; replaced by the environment: " + strings.Join(replacedBy, ", ")
+	}
+	if len(unknown) > 0 {
+		r.Status = StatusWarn
+		r.Detail = "lt does not know these keys and ignores them: " + strings.Join(unknown, ", ")
+		r.Fix = "correct the names in " + in.ConfigPath
+	}
+	return r
 }
 
 // checkStateDir verifies a temporary file can be created, written and
@@ -473,7 +487,8 @@ func (d *doctor) checkContext(endpointStatus Status) (Result, bool) {
 	}
 	switch {
 	case window <= 0:
-		return Result{Name: name, Status: StatusWarn, Detail: "context window unknown (the server did not report one)"}, false
+		return Result{Name: name, Status: StatusWarn, Detail: "context window unknown (the server did not report one)",
+			Fix: "set context_window in the config file to the number of tokens the model takes"}, false
 	case window < minContextWindow:
 		r := Result{Name: name, Status: StatusWarn, Detail: fmt.Sprintf("context window is %d tokens (under %d)", window, minContextWindow)}
 		r.Fix = contextFix(d.in)
