@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell so that a missing command can be made on the spot.
+- `lt conjure` (experimental) makes a small command that does not exist yet. The model writes it, you check a few results, and from then on it runs without a model. It handles text and the files you name, and cannot change anything. It points to an existing program first. `lt conjure hook` sets up your shell (bash, zsh, fish or PowerShell) so that a missing command can be made on the spot, and `lt conjure link` makes conjured commands work in cmd.exe, scripts and editors.
 
 ## [2.4.0] - 2026-12-30
 

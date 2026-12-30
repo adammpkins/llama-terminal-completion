@@ -452,7 +452,7 @@ Your model writes the command twice, lt tries both versions on several inputs, a
 
 From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot change files, start programs or reach the network.
 
-You do not need a new command for what a good program already does. So lt first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you.
+You do not need a new command for what a good program already does. So lt first checks for a typing mistake, for a program you have, and for a package (winget, Homebrew or apt). It shows how to install that package, and leaves the installing to you. Where the system cannot say which package has a command (apt without `command-not-found`, or an older Homebrew), lt says that only the name of a package matches.
 
 To type just `slug`, and to be asked "Make it with lt?" when a command does not exist, add one line to your shell's start file:
 
@@ -462,6 +462,14 @@ eval "$(lt conjure hook zsh)"                                # ~/.zshrc
 lt conjure hook fish | source                                # config.fish
 lt conjure hook powershell | Out-String | Invoke-Expression  # PowerShell $PROFILE
 ```
+
+The question is asked only where you can see it and answer it: not in a script, in `$(...)`, in a pipeline or with errors thrown away. A few things differ between shells:
+
+- bash, zsh and fish still call the "command not found" handler you had before, such as Ubuntu's package hint, for what lt has nothing to say about. PowerShell's is replaced.
+- In fish each conjured command becomes a function. The first run right after making one still ends with status 127.
+- In PowerShell a `--` among the arguments is dropped, as it is for PowerShell's own commands, and a script file finds the conjured commands only if it runs in a session that has the hook.
+
+cmd.exe, shell scripts, editors, make and other programs do not use a hook. `lt conjure link` puts a launcher for each conjured command in one folder and prints where it is. Add that folder to your PATH. Commands you make later get a launcher by themselves; run `lt conjure link` again after you install a newer lt. On Windows a launcher is lt itself under the command's name (a hard link, or a copy on another disk), not a `.cmd` file, so that cmd.exe cannot read your arguments as more commands.
 
 `lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`.
 

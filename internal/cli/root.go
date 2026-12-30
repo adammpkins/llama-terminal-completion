@@ -131,6 +131,9 @@ func resolveRole(cmd *cobra.Command) error {
 
 // Execute runs the root command
 func Execute() error {
+	if args, ok := conjureLaunched(); ok {
+		rootCmd.SetArgs(args)
+	}
 	err := rootCmd.Execute()
 	if hint := firstRunHint(config.GetConfigPath(), err); hint != "" {
 		_, _ = fmt.Fprintln(os.Stderr, hint)
