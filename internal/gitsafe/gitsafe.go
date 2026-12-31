@@ -176,7 +176,8 @@ func plainStore(store string) bool {
 			return errors.New("leads out")
 		}
 		// Many files, and git shows none of them without a name from the rest.
-		if rel == "objects" || rel == "modules" {
+		// SkipDir for a file would skip everything beside it.
+		if e.IsDir() && (rel == "objects" || rel == "modules") {
 			return fs.SkipDir
 		}
 		return nil

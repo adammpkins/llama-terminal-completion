@@ -307,6 +307,8 @@ func TestAttackGitOtherHistory(t *testing.T) {
 		}
 	}
 	try("refs", false)
+	attackFile(t, filepath.Join(root, "refs", ".git", "modules"), "a file, not a folder")
+	try("refs", false)
 }
 
 func TestAttackGitOtherWorkTree(t *testing.T) {
