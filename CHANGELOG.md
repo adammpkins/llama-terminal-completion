@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Folders: only files that match the approved patterns, and names only or their text too. No links that lead out, and no places for keys and passwords.
   - Programs: only with the approved arguments. No shells or interpreters, no programs that use the network, and no known ways to change something. A recipe from someone else may name only programs that `lt` knows to just look.
   - Nothing reaches the network, and a command that looks around cannot write files.
+- When the model guesses wrong places again and again, `lt` asks whether it may see the names of the files in the folders it probably means. Names only, and only after your yes.
 - `lt conjure allow <name>` chooses again what a command may look at.
 - Recipes can say what a command needs (`needs`). Approvals stay on your computer: whoever adds a recipe is asked.
 

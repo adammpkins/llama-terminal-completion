@@ -653,6 +653,9 @@ Answer with one JSON code block, an object with:
 - "folders": at most %d objects with "folder" (a full path, a path that starts with ~/ for the user's home, or "." when it is about the folder in which they run the command), "files" (array of patterns for the paths inside it, such as "*.txt"; "*/*.txt" is one folder further in and "**/*.txt" any number; hidden files are found only by a pattern that starts with a dot), "read" (true when the text of the files is needed, false when names, sizes and dates are enough) and "why" (a few plain words for the user).
 - "programs": at most %d objects with "run" (array: the plain name of a program that is there on every %s or that their words name, then its arguments, exactly as they are run every time) and "why". Only programs that look and print, never a shell or an interpreter, nothing that uses the network or changes anything. Such programs are, for example: %s. Prefer output that is easy to read for code, such as CSV. When files are enough, "programs" is empty.
 - "cannot": "". Only when none of this can do the job, say why in one sentence.`, name, wish, system, maxNeeds, maxNeeds, system, lookers())}}
+	if b.Names != "" {
+		messages[0].Content += "\n\nThe user lets you see which files are there now. These are names only, one for each kind of file in each folder. Choose from these:\n" + b.Names
+	}
 	var last error
 	for try := range 4 {
 		answer, err := b.Ask(ctx, messages)

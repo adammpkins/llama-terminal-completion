@@ -658,6 +658,47 @@ func (l *Live) Sample() (*Sample, error) {
 	return s, nil
 }
 
+// Names shows which files are in dir and up to two folders further in: one name
+// for each kind of file in each folder, never any text. Only for a folder whose
+// names the user agreed to show to the model.
+func Names(ctx context.Context, dir string, keep ...string) (string, error) {
+	var list []Found
+	var err error
+	for _, files := range [][]string{{"*", "*/*", "*/*/*"}, {"*", "*/*"}, {"*"}} {
+		g := Grant{Needs: Needs{Folders: []Folder{{Folder: dir, Files: files}}}, Folders: [][]string{{dir}}}
+		if list, err = NewLive(ctx, g, keep...).list(1); err == nil {
+			break // else there are too many
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	count, first := map[string]int{}, map[string]string{}
+	var kinds []string
+	for _, f := range list {
+		kind := path.Dir(f.Name) + "|" + strings.ToLower(path.Ext(f.Name))
+		if count[kind]++; count[kind] == 1 {
+			kinds, first[kind] = append(kinds, kind), f.Name
+		}
+	}
+	slices.SortStableFunc(kinds, func(a, b string) int { return strings.Count(first[a], "/") - strings.Count(first[b], "/") })
+	var b strings.Builder
+	for i, kind := range kinds {
+		if i == maxKinds {
+			b.WriteString("- and more\n")
+			break
+		}
+		_, _ = fmt.Fprintf(&b, "- %q", first[kind])
+		if more := count[kind] - 1; more > 0 {
+			_, _ = fmt.Fprintf(&b, " and %d more like it", more)
+		}
+		b.WriteString("\n")
+	}
+	return b.String(), nil
+}
+
+const maxKinds = 150
+
 // Count says how much there is to look at now, for the user.
 func (l *Live) Count(n int) (int, error) {
 	list, err := l.list(n)

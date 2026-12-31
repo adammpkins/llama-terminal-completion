@@ -98,9 +98,9 @@ func conjureSameElsewhere(folder string) []string {
 	return others
 }
 
-// conjureOtherPlaces says where programs keep their files, and which folders
-// there have a name that the model used itself.
-func conjureOtherPlaces(n conjure.Needs) string {
+// conjureNamesakes lists the folders among those of programs that have a name
+// which the model used itself.
+func conjureNamesakes(n conjure.Needs) []string {
 	roots := conjureRoots()
 	var names, there []string
 	for _, f := range n.Folders {
@@ -115,15 +115,20 @@ func conjureOtherPlaces(n conjure.Needs) string {
 	for _, root := range roots {
 		for _, name := range names {
 			at := filepath.Join(root, name)
-			if info, err := os.Stat(at); err == nil && info.IsDir() && !slices.Contains(roots, at) {
+			if info, err := os.Stat(at); err == nil && info.IsDir() && !slices.Contains(roots, at) && !slices.Contains(there, at) {
 				if _, err := conjure.Place(at, conjureKeep()...); err == nil {
-					there = append(there, filepath.ToSlash(at))
+					there = append(there, at)
 				}
 			}
 		}
 	}
-	if len(there) > 0 {
-		return "These folders are there: " + strings.Join(there[:min(len(there), 8)], ", ")
+	return there[:min(len(there), 8)]
+}
+
+// conjureOtherPlaces says where programs keep their files.
+func conjureOtherPlaces(n conjure.Needs) string {
+	if there := conjureNamesakes(n); len(there) > 0 {
+		return "These folders are there: " + filepath.ToSlash(strings.Join(there, ", "))
 	}
 	return "Programs keep their files in their own folder or in the user's home"
 }
@@ -187,7 +192,14 @@ func conjureThere(ctx context.Context, n *conjure.Needs) error {
 // gives b what it finds there now.
 func conjureLook(ctx context.Context, b *conjure.Builder, name, wish string) (conjure.Grant, error) {
 	conjureSay("It has to look around on this computer. Asking %s where ...\n", cleanLine(cfg.Model))
-	needs, cannot, err := b.Look(ctx, name, wish, func(n *conjure.Needs) error { return conjureThere(ctx, n) })
+	there := func(n *conjure.Needs) error { return conjureThere(ctx, n) }
+	needs, cannot, err := b.Look(ctx, name, wish, there)
+	if err == nil && len(needs.Folders) > 0 && there(&needs) != nil {
+		// It guessed and guessed. Knowing the names of the files ends that.
+		if b.Names, err = conjureNames(ctx, needs); err == nil && b.Names != "" {
+			needs, cannot, err = b.Look(ctx, name, wish, there)
+		}
+	}
 	if err != nil {
 		return conjure.Grant{}, err
 	}
@@ -209,6 +221,32 @@ func conjureLook(ctx context.Context, b *conjure.Builder, name, wish string) (co
 	}
 	b.Needs = needs
 	return g, nil
+}
+
+// conjureNames asks whether the model may see which files are in the folders
+// that it probably means.
+func conjureNames(ctx context.Context, n conjure.Needs) (string, error) {
+	places := conjureNamesakes(n)
+	if len(places) == 0 {
+		return "", nil
+	}
+	conjureSay("\nYour model does not know which files to look for. It would see the names of files and folders in these places, and no text:\n")
+	for _, at := range places {
+		conjureSay("  %s\n", conjureName(at))
+	}
+	yes, err := conjureYes("Show the names to " + conjureHost() + "?")
+	if err != nil || !yes {
+		return "", err
+	}
+	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	var b strings.Builder
+	for _, at := range places {
+		if names, err := conjure.Names(ctx, at, conjureKeep()...); err == nil && names != "" {
+			_, _ = fmt.Fprintf(&b, "In %s:\n%s", filepath.ToSlash(at), names)
+		}
+	}
+	return b.String(), nil
 }
 
 // conjureAllow shows what a command would look at and asks. With model it also

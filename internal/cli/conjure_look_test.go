@@ -107,6 +107,43 @@ func TestConjureFindsTheSameFolderElsewhere(t *testing.T) {
 	}
 }
 
+// A model that only guesses may see the names of the files, after a yes.
+func TestConjureShowsNamesAfterAYes(t *testing.T) {
+	for _, yes := range []bool{true, false} {
+		typed := "y\ny\ny\n"
+		if !yes {
+			typed = "n\nn\n"
+		}
+		_, dir := gamesWorld(t, typed, gamesCode, gamesCode)
+		root := filepath.Dir(dir)
+		for _, v := range []string{"HOME", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {
+			t.Setenv(v, root)
+		}
+		wrong := `{"folders":[{"folder":` + quoteJSON(dir) + `,"files":["nothing_*.acf"],"read":true,"why":"a guess"}]}`
+		ask, seen := conjureAsk, false
+		conjureAsk = func(ctx context.Context, m []client.ChatMessage) (string, error) {
+			all := ""
+			for _, one := range m {
+				all += one.Content
+			}
+			if strings.Contains(all, "say what it has to look at") {
+				if !strings.Contains(all, "app_1.acf") {
+					return wrong, nil
+				}
+				seen = true
+				if strings.Contains(all, "Zebra") || !strings.Contains(all, "1 more like it") {
+					t.Errorf("the model saw: %s", all)
+				}
+			}
+			return ask(ctx, m)
+		}
+		_, text, err := conjureOutput(t, func() error { _, err := conjureNew(t.Context(), "games", "list my games"); return err })
+		if seen != yes || (err == nil) != yes || !strings.Contains(text, "names of files and folders") {
+			t.Errorf("yes=%v: seen %v, %v\n%s", yes, seen, err, text)
+		}
+	}
+}
+
 func TestConjureNamesFoldersThatAreThere(t *testing.T) {
 	root := t.TempDir()
 	for _, v := range []string{"HOME", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {

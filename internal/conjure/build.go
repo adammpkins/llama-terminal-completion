@@ -22,6 +22,9 @@ type Builder struct {
 	Unsure func()
 	// Sample is real text of the user, or nil.
 	Sample *Sample
+	// Names lists files that are on the computer, if the user let the model see
+	// that. It is for Look.
+	Names string
 	// Needs is what the user approved for the command to look at.
 	Needs Needs
 
