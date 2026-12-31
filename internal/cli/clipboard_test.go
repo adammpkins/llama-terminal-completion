@@ -14,7 +14,7 @@ func TestGetClipboardCommandDarwin(t *testing.T) {
 
 	getOS = func() string { return "darwin" }
 
-	cmd, err := getClipboardCommand()
+	cmd, err := getClipboardCommand(t.Context())
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -41,8 +41,8 @@ func TestGetClipboardCommandLinux(t *testing.T) {
 		tools   []string
 		want    []string
 	}{
-		{"Wayland with only wl-copy", "wayland-0", []string{"wl-copy"}, []string{"wl-copy"}},
-		{"Wayland prefers wl-copy", "wayland-0", []string{"wl-copy", "xclip", "xsel"}, []string{"wl-copy"}},
+		{"Wayland with only wl-copy", "wayland-0", []string{"wl-copy"}, []string{"wl-copy", "--type", "text/plain"}},
+		{"Wayland prefers wl-copy", "wayland-0", []string{"wl-copy", "xclip", "xsel"}, []string{"wl-copy", "--type", "text/plain"}},
 		{"Wayland without wl-copy", "wayland-0", []string{"xclip", "xsel"}, []string{"xclip", "-selection", "clipboard"}},
 		{"X11 prefers xclip", "", []string{"wl-copy", "xclip", "xsel"}, []string{"xclip", "-selection", "clipboard"}},
 		{"X11 with only xsel", "", []string{"xsel"}, []string{"xsel", "--clipboard", "--input"}},
@@ -56,7 +56,7 @@ func TestGetClipboardCommandLinux(t *testing.T) {
 				return "", fmt.Errorf("not found")
 			}
 
-			cmd, err := getClipboardCommand()
+			cmd, err := getClipboardCommand(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +81,7 @@ func TestGetClipboardCommandLinuxNoTool(t *testing.T) {
 		return "", fmt.Errorf("not found")
 	}
 
-	_, err := getClipboardCommand()
+	_, err := getClipboardCommand(t.Context())
 	if err == nil {
 		t.Fatal("Expected error when no clipboard tool found")
 	}
@@ -96,7 +96,7 @@ func TestGetClipboardCommandWindows(t *testing.T) {
 
 	getOS = func() string { return "windows" }
 
-	cmd, err := getClipboardCommand()
+	cmd, err := getClipboardCommand(t.Context())
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestGetClipboardCommandUnsupported(t *testing.T) {
 
 	getOS = func() string { return "freebsd" }
 
-	_, err := getClipboardCommand()
+	_, err := getClipboardCommand(t.Context())
 	if err == nil {
 		t.Fatal("Expected error for unsupported platform")
 	}

@@ -1,11 +1,13 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // Injectable functions for testing
@@ -22,7 +24,10 @@ var (
 
 // copyToClipboard copies text to the system clipboard
 func copyToClipboard(text string) error {
-	cmd, err := getClipboardCommand()
+	// Without data-control support, wl-copy can wait indefinitely for focus.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd, err := getClipboardCommand(ctx)
 	if err != nil {
 		return err
 	}
@@ -32,14 +37,14 @@ func copyToClipboard(text string) error {
 }
 
 // getClipboardCommand returns the appropriate clipboard command for the current OS
-func getClipboardCommand() (*exec.Cmd, error) {
+func getClipboardCommand(ctx context.Context) (*exec.Cmd, error) {
 	switch getOS() {
 	case "darwin":
 		return exec.Command("pbcopy"), nil
 	case "linux":
 		if os.Getenv("WAYLAND_DISPLAY") != "" {
 			if _, err := lookPath("wl-copy"); err == nil {
-				return exec.Command("wl-copy"), nil
+				return exec.CommandContext(ctx, "wl-copy", "--type", "text/plain"), nil
 			}
 		}
 		if _, err := lookPath("xclip"); err == nil {
