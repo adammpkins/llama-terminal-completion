@@ -102,7 +102,7 @@ func TestConjureFindsTheSameFolderElsewhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := conjure.Needs{Folders: []conjure.Folder{{Folder: wrong, Files: []string{"app_*.acf"}}}}
-	if err := conjureThere(t.Context(), &n); err != nil || len(n.Folders) != 1 || n.Folders[0].Folder != right {
+	if err := conjureThere(t.Context(), &n); err != nil || len(n.Folders) != 1 || strings.Contains(n.String(), filepath.Base(filepath.Dir(home))) || !strings.HasPrefix(n.Folders[0].Folder, "~/") || !strings.HasSuffix(n.Folders[0].Folder, filepath.ToSlash(strings.TrimPrefix(right, home))) {
 		t.Errorf("%v, %v", n.Folders, err)
 	}
 }

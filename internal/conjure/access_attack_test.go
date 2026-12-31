@@ -289,6 +289,24 @@ func TestAttackGitOtherHistory(t *testing.T) {
 		attackFile(t, filepath.Join(root, "made", "store", "worktrees", "x", name), text)
 	}
 	try("made", false)
+
+	attackGit(t, dir, "init", "-q", "../refs")
+	attackFile(t, filepath.Join(root, "refs", ".git", "objects", "info", "alternates"), "../../../repo/.git/objects\n")
+	head, err := os.ReadFile(filepath.Join(dir, ".git", "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	attackFile(t, filepath.Join(root, "refs", ".git", "HEAD"), string(head))
+	heads := filepath.Join(root, "refs", ".git", "refs", "heads")
+	if err := os.Remove(heads); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, ".git", "refs", "heads"), heads); err != nil {
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", heads, filepath.Join(dir, ".git", "refs", "heads")).CombinedOutput(); err != nil {
+			t.Skipf("no links here: %s", out)
+		}
+	}
+	try("refs", false)
 }
 
 func TestAttackGitOtherWorkTree(t *testing.T) {

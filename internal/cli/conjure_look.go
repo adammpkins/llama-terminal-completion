@@ -164,7 +164,8 @@ func conjureThere(ctx context.Context, n *conjure.Needs) error {
 	if len(with) == 0 {
 		for _, f := range n.Folders {
 			for _, at := range conjureSameElsewhere(f.Folder) {
-				f.Folder = at
+				// A recipe is shared: it must not hold the user's name.
+				f.Folder = filepath.ToSlash(conjure.WithoutHome(at))
 				if ok, _ := has(f); ok {
 					with = append(with, f)
 					break
@@ -226,7 +227,13 @@ func conjureLook(ctx context.Context, b *conjure.Builder, name, wish string) (co
 // conjureNames asks whether the model may see which files are in the folders
 // that it probably means.
 func conjureNames(ctx context.Context, n conjure.Needs) (string, error) {
-	places := conjureNamesakes(n)
+	var places []string
+	for _, at := range conjureNamesakes(n) {
+		// The real folder, if a link leads to it: that is what gets listed.
+		if dir, err := conjure.Place(at, conjureKeep()...); err == nil && !slices.Contains(places, dir) {
+			places = append(places, dir)
+		}
+	}
 	if len(places) == 0 {
 		return "", nil
 	}

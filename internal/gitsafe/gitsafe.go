@@ -6,6 +6,8 @@ package gitsafe
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -161,17 +163,24 @@ func OwnHistory(ctx context.Context, dir string) bool {
 
 // plainStore reports whether nothing in a .git folder leads out of it.
 func plainStore(store string) bool {
-	entries, err := os.ReadDir(store)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		// On Windows a junction is irregular and no link.
-		if e.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || strings.EqualFold(e.Name(), "commondir") {
-			return false
+	return filepath.WalkDir(store, func(at string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
 		}
-	}
-	return true
+		rel, err := filepath.Rel(store, at)
+		if err != nil {
+			return err
+		}
+		// On Windows a junction is irregular and no link.
+		if e.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || strings.EqualFold(rel, "commondir") {
+			return errors.New("leads out")
+		}
+		// Many files, and git shows none of them without a name from the rest.
+		if rel == "objects" || rel == "modules" {
+			return fs.SkipDir
+		}
+		return nil
+	}) == nil
 }
 
 // pointer reads a path that git keeps in a file, relative to from.

@@ -1080,14 +1080,16 @@ func outputLimitHit(limit int, finishReason string, usage client.Usage, msg clie
 }
 
 // retryLimit is the limit for the second try of an answer that ran into
-// MaxTokens: twice as much, as far as the prompt leaves room in the window.
+// MaxTokens: twice as much, as far as the prompt leaves room in the window. A
+// model that used up 65536 tokens is lost in thought, and more would only take
+// longer.
 func (a *Agent) retryLimit(usage client.Usage, messages []client.ChatMessage, defs []client.Tool) int {
 	prompt := usage.PromptTokens
 	if prompt == 0 {
 		prompt = a.estimate(messages, defs)
 	}
 	const margin = 256 // the server's template around the messages
-	return max(a.MaxTokens, min(2*a.MaxTokens, a.ContextWindow-prompt-margin))
+	return max(a.MaxTokens, min(2*a.MaxTokens, 65536, a.ContextWindow-prompt-margin))
 }
 
 // estimatePromptTokens approximates the token size of a request as characters

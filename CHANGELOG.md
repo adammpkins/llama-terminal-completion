@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The agent stopped with `failure [truncated_context]` when a model needed more than 16,384 tokens to think and write one large file, even with plenty of room left. One answer may now use up to 32,768 tokens, a quarter of the model's window at most, and twice that on its second try. `agent_max_tokens` still sets your own limit.
+- The agent stopped with `failure [truncated_context]` when a model needed more than 16,384 tokens to think and write one large file, even with plenty of room left. One answer may now use a quarter of the model's window, up to 65,536 tokens. `agent_max_tokens` still sets your own limit.
 - The chat screen shows the reason for a failure and what to do about it, not only its code.
 
 ## [2.5.2] - 2026-12-30

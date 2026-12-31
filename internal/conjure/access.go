@@ -486,8 +486,8 @@ var (
 	aVar     = regexp.MustCompile(`^(?:%([A-Za-z_()0-9]+)%|\$env:([A-Za-z_()0-9]+)|\$\{?([A-Za-z_0-9]+)\}?)`)
 )
 
-// withoutHome writes ~ for the user's home, which has their name in it.
-func withoutHome(s string) string {
+// WithoutHome writes ~ for the user's home, which has their name in it.
+func WithoutHome(s string) string {
 	home, err := homeFunc()
 	if err != nil || len(home) < 2 {
 		return s
@@ -654,7 +654,7 @@ Answer with one JSON code block, an object with:
 - "programs": at most %d objects with "run" (array: the plain name of a program that is there on every %s or that their words name, then its arguments, exactly as they are run every time) and "why". Only programs that look and print, never a shell or an interpreter, nothing that uses the network or changes anything. Such programs are, for example: %s. Prefer output that is easy to read for code, such as CSV. When files are enough, "programs" is empty.
 - "cannot": "". Only when none of this can do the job, say why in one sentence.`, name, wish, system, maxNeeds, maxNeeds, system, lookers())}}
 	if b.Names != "" {
-		messages[0].Content += "\n\nThe user lets you see which files are there now. These are names only, one for each kind of file in each folder. Choose from these:\n" + b.Names
+		messages[0].Content += "\n\nThe user lets you see which files are there now. These are names only, one for each kind of file in each folder. Choose from these:\n" + WithoutHome(b.Names)
 	}
 	var last error
 	for try := range 4 {
@@ -688,7 +688,7 @@ Answer with one JSON code block, an object with:
 			}
 		}
 		messages = append(messages, client.ChatMessage{Role: "assistant", Content: answer},
-			client.ChatMessage{Role: "user", Content: "That did not work: " + withoutHome(last.Error()) + ". Answer with the one JSON code block only."})
+			client.ChatMessage{Role: "user", Content: "That did not work: " + WithoutHome(last.Error()) + ". Answer with the one JSON code block only."})
 	}
 	if !n.Empty() { // the user may know the right folder
 		return n, "", nil

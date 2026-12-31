@@ -314,7 +314,7 @@ func TestTheModelSeesNoHome(t *testing.T) {
 	} {
 		homeFunc = func() (string, error) { return home, nil }
 		for _, text := range texts {
-			if got := withoutHome(text); strings.Contains(got, "jane") || !strings.Contains(got, "~") {
+			if got := WithoutHome(text); strings.Contains(got, "jane") || !strings.Contains(got, "~") {
 				t.Errorf("%q became %q", text, got)
 			}
 		}
