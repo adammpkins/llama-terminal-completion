@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-30
+
+### Changed
+
+- The agent has no step limit any more. It used to stop after 25 steps, also in the middle of good work. `--max-iterations` still sets a limit. Subagents and the workers of `lt swarm`, whose steps nobody watches, stop after 100.
+- `lt` now also notices longer circles: it stops a model whose last 12 calls all ran before with the same results.
+
+### Fixed
+
+- `--max-iterations` was cut to 40 without a word. It now means the number you give.
+
 ## [2.6.0] - 2026-12-30
 
 ### Added

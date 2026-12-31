@@ -207,6 +207,7 @@ func (r *swarmRun) ask(ctx context.Context) {
 			}
 			rt.full = roleTools(tools.DefaultRegistry(&tools.Workspace{Root: rt.dir, Shell: cfg.Shell}, nil).ReadOnly())
 			a := rt.newAgent()
+			a.MaxIterations = agent.SubagentMaxIterations
 			a.Registry = a.Registry.Without("delegate_task", "remember")
 			audit := auditLogger()
 			a.Audit = func(entry agent.AuditEntry) {

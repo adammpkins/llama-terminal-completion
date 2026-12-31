@@ -53,7 +53,7 @@ Examples:
 }
 
 func init() {
-	agentCmd.Flags().IntVar(&agentMaxIter, "max-iterations", agent.DefaultMaxIterations, "Maximum model round-trips")
+	agentCmd.Flags().IntVar(&agentMaxIter, "max-iterations", 0, "Maximum model round-trips (0 = no limit)")
 	agentCmd.Flags().BoolVarP(&agentYes, "yes", "y", false, "Skip confirmation prompts for write/exec tools")
 	agentCmd.Flags().BoolVar(&agentAllowOutside, "allow-outside", false, "Allow file access outside the working directory")
 	agentCmd.Flags().StringSliceVar(&agentTools, "tools", nil, "Restrict to a comma-separated subset of tools")

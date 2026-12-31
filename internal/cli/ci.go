@@ -77,7 +77,7 @@ func init() {
 	f.StringVar(&ciFlags.check, "check", "", "Command that must exit with 0 after the agent is done")
 	f.IntVar(&ciFlags.retries, "retries", 2, "How often a failing check goes back to the agent")
 	f.DurationVar(&ciFlags.timeout, "timeout", 30*time.Minute, "Time limit for everything, 0 for none")
-	f.IntVar(&agentMaxIter, "max-iterations", agent.DefaultMaxIterations, "Maximum model round-trips per attempt")
+	f.IntVar(&agentMaxIter, "max-iterations", 0, "Maximum model round-trips per attempt (0 = no limit)")
 	f.StringSliceVar(&mcpServers, "mcp", nil, "Mount tools from these configured MCP servers (needs --allow-exec)")
 	rootCmd.AddCommand(ciCmd)
 }

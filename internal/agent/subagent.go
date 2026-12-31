@@ -201,23 +201,27 @@ func (d *delegateTool) Execute(ctx context.Context, args json.RawMessage) (strin
 		}
 	}
 
+	maxIterations := d.parent.MaxIterations
+	if maxIterations <= 0 {
+		maxIterations = SubagentMaxIterations
+	}
+
 	sub = &Agent{
-		Client:            subClient,
-		Registry:          registry,
-		MaxIterations:     d.parent.MaxIterations,
-		HardMaxIterations: d.parent.HardMaxIterations,
-		MaxTokens:         maxTokens,
-		RetryCutAnswer:    d.parent.RetryCutAnswer,
-		ContextWindow:     contextWindow,
-		WindowFunc:        windowFunc,
-		Temperature:       d.parent.Temperature,
-		SystemPrompt:      subagentSystemPrompt,
-		Dir:               d.parent.Dir,
-		Confirm:           d.parent.Confirm,
-		Review:            d.parent.Review,
-		PreTool:           d.parent.PreTool,
-		PostTool:          d.parent.PostTool,
-		Stream:            false,
+		Client:         subClient,
+		Registry:       registry,
+		MaxIterations:  maxIterations,
+		MaxTokens:      maxTokens,
+		RetryCutAnswer: d.parent.RetryCutAnswer,
+		ContextWindow:  contextWindow,
+		WindowFunc:     windowFunc,
+		Temperature:    d.parent.Temperature,
+		SystemPrompt:   subagentSystemPrompt,
+		Dir:            d.parent.Dir,
+		Confirm:        d.parent.Confirm,
+		Review:         d.parent.Review,
+		PreTool:        d.parent.PreTool,
+		PostTool:       d.parent.PostTool,
+		Stream:         false,
 		Emit: func(e Event) {
 			if emit == nil {
 				return

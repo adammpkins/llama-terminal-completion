@@ -17,6 +17,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,14 +34,10 @@ import (
 	"github.com/adammpkins/llama-terminal-completion/internal/tools"
 )
 
-// DefaultMaxIterations bounds the number of model round-trips. Models that make
-// one tool call per answer need about 15 to 20 for an edit across a few files.
-const DefaultMaxIterations = 25
-
-// DefaultHardMaxIterations is the hard ceiling on model round-trips, layered
-// on top of MaxIterations: even a raised --max-iterations can never push a run
-// past it. It bounds worst-case cost and wall time against a looping model.
-const DefaultHardMaxIterations = 40
+// SubagentMaxIterations bounds the model round-trips of an agent whose steps
+// nobody watches, unless the user set a limit. Other agents have none: the
+// guards below end a run that goes in circles, and length alone says nothing.
+const SubagentMaxIterations = 100
 
 // maxAutoRetries is how many consecutive rounds in which at least one tool
 // call failed validation (malformed JSON or schema mismatch) the loop retries
@@ -56,6 +53,10 @@ const (
 	repetitionWindow = 10
 	repetitionLimit  = 5
 )
+
+// nothingNewLimit catches longer circles than the window above: this many calls
+// in a row that all ran before in this turn, with the same results.
+const nothingNewLimit = 12
 
 // DefaultSystemPrompt guides the model toward concise, tool-driven behavior.
 const DefaultSystemPrompt = `You are a capable terminal assistant operating in an agentic loop.
@@ -139,14 +140,11 @@ type ModelOption struct {
 
 // Agent runs the tool-use loop.
 type Agent struct {
-	Client        *client.Client
-	Registry      *tools.Registry
+	Client   *client.Client
+	Registry *tools.Registry
+	// MaxIterations bounds the model round-trips of a turn; 0 means no limit.
 	MaxIterations int
-	// HardMaxIterations is the hard ceiling on round-trips (default
-	// DefaultHardMaxIterations when zero); the effective cap is
-	// min(MaxIterations, HardMaxIterations).
-	HardMaxIterations int
-	MaxTokens         int
+	MaxTokens     int
 	// RetryCutAnswer asks once more when an answer ran into MaxTokens, with up
 	// to twice the room if the window has it. A thinking model that went round
 	// in circles usually does not do so again.
@@ -340,17 +338,6 @@ const notRun = "This call was not run: the run ended before it."
 // loop drives the tool-use loop over the given messages, returning the final
 // messages and the assistant's last content.
 func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]client.ChatMessage, string, error) {
-	maxIter := a.MaxIterations
-	if maxIter <= 0 {
-		maxIter = DefaultMaxIterations
-	}
-	hardCap := a.HardMaxIterations
-	if hardCap <= 0 {
-		hardCap = DefaultHardMaxIterations
-	}
-	if maxIter > hardCap {
-		maxIter = hardCap
-	}
 	defs := a.Registry.Definitions()
 	validators := buildValidators(defs)
 
@@ -363,9 +350,11 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 	maxTokens := a.MaxTokens // limit for the next answer
 	answerRetried := false   // the answer in progress already had its second try
 	consecutiveFailedRounds := 0
-	var recentCalls []string // canonical keys of recently executed tool calls
+	var recentCalls []string             // canonical keys of recently executed tool calls
+	seen := map[[sha256.Size]byte]bool{} // executed calls with their results
+	nothingNew := 0                      // calls in a row that were all in seen
 
-	for iter := 0; iter < maxIter; iter++ {
+	for iter := 0; a.MaxIterations <= 0 || iter < a.MaxIterations; iter++ {
 		if err := ctx.Err(); err != nil {
 			a.emit(Event{Kind: EventError, Err: err})
 			return messages, "", err
@@ -378,6 +367,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			if est := a.estimate(messages, defs); est > a.compactLimit() && est-compactedTo >= a.ContextWindow/10 {
 				if compacted, ok := a.compactOnce(ctx, messages, defs); ok {
 					messages = compacted
+					clear(seen) // what was dropped may be read again
+					nothingNew = 0
 				}
 				compactedTo = a.estimate(messages, defs)
 			}
@@ -416,6 +407,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
 							overflowRetried = true
 							messages = compacted
+							clear(seen) // what was dropped may be read again
+							nothingNew = 0
 							continue
 						}
 					}
@@ -443,6 +436,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 						if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
 							overflowRetried = true
 							messages = compacted
+							clear(seen) // what was dropped may be read again
+							nothingNew = 0
 							continue
 						}
 					}
@@ -518,6 +513,8 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				if compacted, ok := a.compactAfterOverflow(ctx, messages, defs); ok {
 					overflowRetried = true
 					messages = compacted
+					clear(seen) // what was dropped may be read again
+					nothingNew = 0
 					continue
 				}
 			}
@@ -677,6 +674,21 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 				if len(recentCalls) > repetitionWindow {
 					recentCalls = recentCalls[len(recentCalls)-repetitionWindow:]
 				}
+				sum := sha256.Sum256([]byte(key + "\x00" + result))
+				if seen[sum] {
+					nothingNew++
+				} else {
+					seen[sum] = true
+					nothingNew = 0
+				}
+				if nothingNew >= nothingNewLimit {
+					fe := &FailureError{
+						Code: FailureLoopStopped,
+						Msg:  fmt.Sprintf("model went in circles: its last %d calls all ran before, with the same results", nothingNew),
+					}
+					a.emitFailure(fe)
+					return messages, "", fe
+				}
 			} else {
 				// The thinking so far argues for what was just refused. A model
 				// that reads it again asks for the same thing over and over.
@@ -717,7 +729,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 
 	fe := &FailureError{
 		Code: FailureLoopStopped,
-		Msg:  fmt.Sprintf("agent stopped after reaching max iterations (%d)", maxIter),
+		Msg:  fmt.Sprintf("agent stopped after reaching max iterations (%d)", a.MaxIterations),
 	}
 	a.emitFailure(fe)
 	return messages, "", fe
