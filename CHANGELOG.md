@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-30
+
+### Added
+
+- `lt conjure` can make commands that look around by themselves, such as `lt conjure memhogs "the five running programs that use the most memory"`. `lt` shows which folders the command would look into and which programs it would run, word for word, and asks first. The command is then held to that by `lt`, not by the code that the model wrote.
+  - Folders: only files that match the approved patterns, and names only or their text too. No links that lead out, and no places for keys and passwords.
+  - Programs: only with the approved arguments. No shells or interpreters, no programs that use the network, and no known ways to change something. A recipe from someone else may name only programs that `lt` knows to just look.
+  - Nothing reaches the network, and a command that looks around cannot write files.
+- When the model guesses wrong places again and again, `lt` asks whether it may see the names of the files in the folders it probably means. Names only, and only after your yes.
+- `lt conjure allow <name>` chooses again what a command may look at.
+- Recipes can say what a command needs (`needs`). Approvals stay on your computer: whoever adds a recipe is asked.
+
+### Fixed
+
+- The agent stopped with `failure [truncated_context]` when a model needed more than 16,384 tokens to think and write one large file, even with plenty of room left. One answer may now use a quarter of the model's window, up to 65,536 tokens. `agent_max_tokens` still sets your own limit.
+- The chat screen shows the reason for a failure and what to do about it, not only its code.
+
 ## [2.5.2] - 2026-12-30
 
 ### Added

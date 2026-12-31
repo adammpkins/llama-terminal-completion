@@ -75,9 +75,12 @@ model knows what it looks like, and the first result you check is a real one.
 lt offers a file of the folder you are in when what you ask for is about one. A
 sample's first lines go to your model; the sample is not saved.
 
-A command gets text and the files you name, and answers with text. It cannot
-start programs or use the network. It writes files only if you asked for a
-command that does, and then shows you every change and asks first.
+A command gets text and the files you name, and answers with text. If it has to
+find things by itself, such as "list my installed games", lt shows you which
+folders it would look into and which program it would run, word for word, and
+asks first. It has no way to anything else, and never to the network. It writes
+files only if you asked for a command that does, and then shows you every change
+and asks first.
 
 lt looks for an existing program first and tells you how to install it instead.
 After it saved a new command, it asks whether you want to submit the recipe to
@@ -87,6 +90,7 @@ Examples:
   lt conjure slug "turn each line into a web address part: Crème Brûlée -> creme-brulee"
   echo "Hello World" | lt conjure run slug
   cat films.csv | lt conjure biggest "the Path of the row with the largest GB"
+  lt conjure big "the ten biggest files in this folder and below"
   lt conjure fix slug "keep dots"
   lt conjure search csv      # find a shared recipe instead of making one
   lt conjure sortfile "sort the lines of the file in place"
@@ -177,8 +181,12 @@ func conjureStore() conjure.Store {
 
 // conjureNoThinking is the model that got no answer done while it was allowed
 // to think. It is not asked that way again: that takes minutes on a small
-// computer, for every question.
+// computer, for every question. It is also kept in a file for the next command.
 var conjureNoThinking string
+
+func conjureNoThinkingFile() string {
+	return filepath.Join(filepath.Dir(conjureStore().Dir), "conjure-no-thinking")
+}
 
 func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string, error) {
 	c := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
@@ -192,8 +200,12 @@ func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string
 	whole := func(r *client.StreamResult) bool {
 		return strings.TrimSpace(r.Content) != "" && r.FinishReason != "length"
 	}
-	first := ""
-	if conjureNoThinking == cfg.Model {
+	first, this := "", cfg.BaseURL+" "+cfg.Model
+	if conjureNoThinking == "" {
+		kept, _ := os.ReadFile(conjureNoThinkingFile())
+		conjureNoThinking = strings.TrimSpace(string(kept))
+	}
+	if conjureNoThinking == this {
 		first = "none"
 	}
 	r, err := ask(limit, first)
@@ -205,7 +217,8 @@ func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string
 		// try goes without thinking, or with more room where that is refused.
 		r, err = ask(limit, "none")
 		if err == nil && whole(r) {
-			conjureNoThinking = cfg.Model
+			conjureNoThinking = this
+			_ = os.WriteFile(conjureNoThinkingFile(), []byte(this+"\n"), 0o600) // without it only slower
 		}
 		if err != nil && ctx.Err() == nil {
 			r, err = ask(3*limit, "")
@@ -335,7 +348,24 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		}
 	}
 	b := conjure.Builder{Ask: conjureAsk}
-	if b.Sample, err = conjureSample(given, wish); err != nil {
+	var grant conjure.Grant
+	looked := 0
+	look := func(more string) error {
+		looked++
+		grant, err = conjureLook(ctx, &b, name, wish+more)
+		return err
+	}
+	looks := false
+	if given == nil {
+		if looks, err = b.Classify(ctx, wish); err != nil {
+			return false, err
+		}
+	}
+	if looks {
+		if err := look(""); err != nil {
+			return false, err
+		}
+	} else if b.Sample, err = conjureSample(given, wish); err != nil {
 		return false, err
 	}
 	var plan conjure.Plan
@@ -343,6 +373,20 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 		conjureSay("Planning it with %s ...\n", cleanLine(cfg.Model))
 		if plan, err = b.Plan(ctx, name, wish); err != nil {
 			return false, err
+		}
+		if plan.Looks {
+			if err := look(""); err != nil {
+				return false, err
+			}
+			continue
+		}
+		if plan.Cannot != "" && looked == 1 {
+			// It looked in the wrong place. The user is asked about the next one too.
+			conjureSay("That was not enough: %s\n", cleanLine(plan.Cannot))
+			if err := look("\n(Tried before, and not enough: " + b.Needs.String() + ". " + plan.Cannot + ")"); err != nil {
+				return false, err
+			}
+			continue
 		}
 		if plan.Cannot != "" {
 			return false, fmt.Errorf("lt cannot make this: %s.\nThe agent can run programs and look around, and asks first. Try: %s",
@@ -371,7 +415,7 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 			return false, err
 		}
 	}
-	r := conjure.Recipe{Name: name, Usage: conjureUsage(name, plan.Usage), About: plan.About, Writes: plan.Writes}
+	r := conjure.Recipe{Name: name, Usage: conjureUsage(name, plan.Usage), About: plan.About, Writes: plan.Writes, Needs: b.Needs}
 	if r.Writes {
 		conjureSay("%s", conjureWritesNote)
 		if ok, err := conjureYes("Make a command that writes files?"); err != nil || !ok {
@@ -380,7 +424,11 @@ func conjureNew(ctx context.Context, name, wish string) (bool, error) {
 	} else if slices.ContainsFunc(plan.Uses, func(e conjure.Example) bool { return len(e.Files) > 0 }) {
 		conjureSay("%s", conjurePrintsNote)
 	}
-	return conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
+	saved, err := conjureShape(ctx, b, store, r, plan.Uses, nil, "", "")
+	if saved && !r.Needs.Empty() {
+		err = store.SaveGrant(name, grant)
+	}
+	return saved, err
 }
 
 // conjureAgentLine is the command that gives wish to the agent. A wish that a
@@ -478,7 +526,11 @@ func conjureShape(ctx context.Context, b conjure.Builder, store conjure.Store, r
 		for n, res := range results {
 			conjureSay("\n%d  %s\n%s", n+1, conjureUse(r.Name, res.Example), conjureGives(res, r.Writes))
 			if res.Real && res.Err == nil && !r.Writes && strings.TrimSpace(res.Gives) == "" {
-				conjureSay("   Look closely: it gives nothing for your own text.\n")
+				what := "for your own text"
+				if res.Live != nil {
+					what = "for what is on your computer"
+				}
+				conjureSay("   Look closely: it gives nothing %s.\n", what)
 			}
 			if i := conjureFind(before, res.Example); i >= 0 {
 				conjureSay("%s", conjureResult("before", before[i], r.Writes))
@@ -625,7 +677,7 @@ func conjureSettle(results []conjure.Result) (right []conjure.Example, rebuild b
 }
 
 func sameUse(a, b conjure.Example) bool {
-	return slices.Equal(a.Args, b.Args) && a.Stdin == b.Stdin && maps.Equal(a.Files, b.Files)
+	return a.SameUse(b)
 }
 
 func conjureFind(list []conjure.Example, use conjure.Example) int {
@@ -643,6 +695,9 @@ func conjureUse(name string, e conjure.Example) string {
 	}
 	var b strings.Builder
 	b.WriteString(cleanLine(line) + "\n")
+	if e.Live != nil {
+		return b.String() + fmt.Sprintf("   looks  | at %s", e.Live.Summary())
+	}
 	if e.Real {
 		text, from := e.Stdin, "the text you gave"
 		for _, a := range e.Args {
@@ -662,6 +717,22 @@ func conjureUse(name string, e conjure.Example) string {
 	}
 	for _, f := range slices.Sorted(maps.Keys(e.Files)) {
 		b.WriteString(conjureText(cleanLine(f), e.Files[f]))
+	}
+	for _, f := range e.Found {
+		what := cleanLine(f.Name)
+		if f.Size > 0 {
+			what += fmt.Sprintf(", %d bytes", f.Size)
+		}
+		if f.Modified != "" {
+			what += ", " + cleanLine(f.Modified)
+		}
+		b.WriteString(conjureText("finds", what))
+		if f.Text != "" {
+			b.WriteString(conjureText("", f.Text))
+		}
+	}
+	for _, out := range e.Outputs {
+		b.WriteString(conjureText("told", out))
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -721,7 +792,26 @@ func conjureRun(name string, args []string, yes bool) error {
 	if r.Writes {
 		return conjureRunWrite(r, code, args, stdin, yes)
 	}
-	out, err := conjure.Run(context.Background(), code, conjure.Call{Args: args, Stdin: stdin, Read: conjureRead(args)})
+	call := conjure.Call{Args: args, Stdin: stdin, Read: conjureRead(args)}
+	ctx := context.Background()
+	if !r.Needs.Empty() {
+		g, err := conjureGranted(r)
+		if err != nil {
+			conjureSay("%s: %s\n", r.Name, cleanLine(err.Error()))
+			conjureExit(1)
+			return nil
+		}
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		call.Live = conjure.NewLive(ctx, g, conjureKeep()...)
+	}
+	out, err := conjure.Run(ctx, code, call)
+	if call.Live != nil {
+		for _, dir := range call.Live.Missing() {
+			conjureSay("%s: left out, because it is not there now: %s\n", r.Name, cleanLine(dir))
+		}
+	}
 	if err != nil {
 		conjureSay("%s: %s\nusage: %s\n", r.Name, cleanLine(err.Error()), cleanLine(r.Usage))
 		conjureExit(1)
@@ -730,7 +820,7 @@ func conjureRun(name string, args []string, yes bool) error {
 	if out == "" && len(args) == 0 && conjureTerminal() && slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return e.Stdin != "" }) {
 		conjureSay("%s got no text. Pipe some in:  <a command> | lt conjure run %s\n", r.Name, r.Name)
 	}
-	if out == "" && (stdin != "" || len(args) > 0) && conjureShown() {
+	if out == "" && (stdin != "" || len(args) > 0 || call.Live != nil) && conjureShown() {
 		conjureSay("(%s printed nothing)\n", r.Name)
 	}
 	return conjurePrint(out)
@@ -740,6 +830,9 @@ func conjureRun(name string, args []string, yes bool) error {
 // editor may leave it open without ever writing to it, so a command that got its
 // file, or that never reads any text, must not wait for it.
 func conjureTakesInput(r conjure.Recipe, args []string) bool {
+	if !r.Needs.Empty() && !slices.ContainsFunc(r.Examples, func(e conjure.Example) bool { return e.Stdin != "" }) {
+		return false // it finds what it needs by itself
+	}
 	if len(args) == 0 || slices.Contains(args, "-") {
 		return true
 	}
@@ -871,13 +964,31 @@ func conjureFix(ctx context.Context, name, wrong string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	b := conjure.Builder{Ask: conjureAsk}
-	if b.Sample, err = conjureSample(given, wrong+"\n"+r.About); err != nil {
+	if !r.Needs.Empty() {
+		g, err := conjureGranted(r)
+		if err != nil {
+			return err
+		}
+		b.Needs = r.Needs
+		a, err := conjureLine(fmt.Sprintf("Try it on what it finds now? Your model (%s) sees the first lines of that, and results that have to be corrected. [Y/n] ", conjureHost()))
+		if err != nil {
+			return err
+		}
+		if a = strings.ToLower(a); a == "" || a == "y" || a == "yes" {
+			if b.Sample, err = conjure.NewLive(ctx, g, conjureKeep()...).Sample(); err != nil {
+				return err
+			}
+		}
+	} else if b.Sample, err = conjureSample(given, wrong+"\n"+r.About); err != nil {
 		return err
 	}
 	conjureSay("Planning the change with %s ...\n", cleanLine(cfg.Model))
 	plan, err := b.Plan(ctx, name, r.About+"\nThe command exists already. Change it so that: "+wrong+"\nKeep the rest, and use the change in every one of the uses.")
 	if err != nil {
 		return err
+	}
+	if plan.Looks {
+		return errors.New("lt cannot make this change: the command would have to look around on your computer, and it was made without that. Make a new command for it")
 	}
 	if plan.Cannot != "" {
 		return fmt.Errorf("lt cannot make this change: %s", cleanLine(plan.Cannot))
@@ -956,6 +1067,9 @@ func runConjureList(*cobra.Command, []string) error {
 		if r.Writes {
 			about = append([]rune("[writes files] "), about...)
 		}
+		if !r.Needs.Empty() {
+			about = append([]rune("[looks around] "), about...)
+		}
 		if len(about) > 70 {
 			about = append(about[:69], '…')
 		}
@@ -973,7 +1087,13 @@ func runConjureShow(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return conjurePrint(string(b))
+	if err := conjurePrint(string(b)); err != nil {
+		return err
+	}
+	if g, ok := conjureStore().Grant(r); ok && !r.Needs.Empty() && conjureShown() {
+		conjureSay("\nYou allowed this. %sChange it with: lt conjure allow %s\n", conjureAllowText(r.Name, g), r.Name)
+	}
+	return nil
 }
 
 func runConjureRemove(_ *cobra.Command, args []string) error {

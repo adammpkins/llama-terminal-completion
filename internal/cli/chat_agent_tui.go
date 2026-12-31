@@ -807,7 +807,11 @@ func (m *agentChatModel) handleEvent(e agent.Event) tea.Cmd {
 		m.flushStream()
 		m.err = e.Err
 		if e.Code != "" {
-			m.fail(fmt.Sprintf("failure [%s]", e.Code))
+			text := fmt.Sprintf("failure [%s]", e.Code)
+			if e.Err != nil {
+				text += ": " + shellrun.Display(strings.TrimPrefix(e.Err.Error(), string(e.Code)+": "))
+			}
+			m.fail(text)
 		}
 	case agent.EventDone:
 		m.flushStream()

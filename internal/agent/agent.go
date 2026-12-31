@@ -509,7 +509,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			if limitHit {
 				fe := &FailureError{
 					Code: FailureTruncatedContext,
-					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", maxTokens),
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished. Ask for it in smaller steps, or raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", maxTokens),
 				}
 				a.emitFailure(fe)
 				return messages, "", fe
@@ -1080,14 +1080,16 @@ func outputLimitHit(limit int, finishReason string, usage client.Usage, msg clie
 }
 
 // retryLimit is the limit for the second try of an answer that ran into
-// MaxTokens: twice as much, as far as the prompt leaves room in the window.
+// MaxTokens: twice as much, as far as the prompt leaves room in the window. A
+// model that used up 65536 tokens is lost in thought, and more would only take
+// longer.
 func (a *Agent) retryLimit(usage client.Usage, messages []client.ChatMessage, defs []client.Tool) int {
 	prompt := usage.PromptTokens
 	if prompt == 0 {
 		prompt = a.estimate(messages, defs)
 	}
 	const margin = 256 // the server's template around the messages
-	return max(a.MaxTokens, min(2*a.MaxTokens, a.ContextWindow-prompt-margin))
+	return max(a.MaxTokens, min(2*a.MaxTokens, 65536, a.ContextWindow-prompt-margin))
 }
 
 // estimatePromptTokens approximates the token size of a request as characters

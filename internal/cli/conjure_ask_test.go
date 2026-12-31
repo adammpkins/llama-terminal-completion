@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
@@ -17,6 +19,13 @@ import (
 func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
 	for _, refuses := range []bool{false, true} {
 		t.Run(fmt.Sprint("server refuses reasoning_effort: ", refuses), func(t *testing.T) {
+			isolated := t.TempDir()
+			oldDir := conversationsConfigDirFunc
+			conversationsConfigDirFunc = func() (string, error) { return isolated, nil }
+			defer func() { conversationsConfigDirFunc = oldDir }()
+			if err := os.MkdirAll(filepath.Join(isolated, "lt"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			var limits []int
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var q struct {
@@ -51,8 +60,8 @@ func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
 			if want := map[bool]int{false: 2, true: 3}[refuses]; len(limits) != want {
 				t.Errorf("limits %v, want %d requests", limits, want)
 			}
-			// It remembers what worked.
-			limits = nil
+			// It remembers what worked, also in the next run.
+			limits, conjureNoThinking = nil, ""
 			got, err = askConjureModel(context.Background(), []client.ChatMessage{{Role: "user", Content: "y"}})
 			if want := map[bool]int{false: 1, true: 3}[refuses]; err != nil || got != "done" || len(limits) != want {
 				t.Errorf("the next question: %q %v after limits %v, want %d requests", got, err, limits, want)

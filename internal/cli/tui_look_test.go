@@ -146,6 +146,14 @@ func TestTUIShowsNoEscapeSequencesOfTheModel(t *testing.T) {
 	check("in the approval")
 }
 
+func TestAFailureShowsItsReason(t *testing.T) {
+	m := newTestTUIModel()
+	m.handleEvent(agent.Event{Kind: agent.EventError, Code: string(agent.FailureTruncatedContext), Err: &agent.FailureError{Code: agent.FailureTruncatedContext, Msg: "the answer hit the output limit"}})
+	if got := m.entries[len(m.entries)-1].text; got != "failure [truncated_context]: the answer hit the output limit" {
+		t.Errorf("shows %q", got)
+	}
+}
+
 func TestToolLinesShowTheirState(t *testing.T) {
 	for state, want := range map[toolState]string{toolRunning: "○", toolDone: "●", toolDeclined: "⊘", toolFailed: "✗"} {
 		e := &entry{kind: entryTool, tool: "edit_file", args: "a.go", state: state}

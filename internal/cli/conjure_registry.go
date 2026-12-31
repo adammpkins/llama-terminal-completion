@@ -214,6 +214,18 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) (bool, error) {
 	if r.Writes {
 		writes = ", which writes files,"
 	}
+	var grant conjure.Grant
+	if !r.Needs.Empty() {
+		for _, p := range r.Needs.Programs {
+			if !p.Known() {
+				return false, fmt.Errorf("the recipe wants to run %s, and lt does not know that this only looks. A recipe from someone else may not do that. You can make the command yourself: lt conjure %s", conjureName(p.Run[0]), r.Name)
+			}
+		}
+		var err error
+		if grant, err = conjureAllow(r.Name, r.Needs, false); err != nil {
+			return false, err
+		}
+	}
 	if ok, err := conjureYes("\nBuild this command" + writes + " with " + cleanLine(cfg.Model) + "?"); err != nil || !ok {
 		return false, err
 	}
@@ -226,6 +238,11 @@ func conjureAddRecipe(ctx context.Context, r conjure.Recipe) (bool, error) {
 	}
 	if err := store.Save(r, code); err != nil {
 		return false, err
+	}
+	if !r.Needs.Empty() {
+		if err := store.SaveGrant(r.Name, grant); err != nil {
+			return true, err
+		}
 	}
 	conjureRelink(r.Name)
 	conjureSay("Built, and all %d examples pass. Use it:  lt conjure run %s\n", len(r.Examples), r.Usage)

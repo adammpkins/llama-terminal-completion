@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ type conjureWorld struct {
 	asked []string // the last message of every request to the model
 	exit  int
 	list  []string // what the package manager was asked for
+	kind  string   // of the wish, or "" for one that only prints
 }
 
 // conjureSetup gives lt a user who types the given lines and a model that gives
@@ -61,7 +63,7 @@ func conjureSetup(t *testing.T, typed string, model ...string) *conjureWorld {
 	var mu sync.Mutex
 	conjureAsk = func(_ context.Context, m []client.ChatMessage) (string, error) {
 		if strings.Contains(m[0].Content, "PRINT or OUTSIDE") {
-			return "PRINT", nil
+			return cmp.Or(w.kind, "PRINT"), nil
 		}
 		if strings.Contains(m[0].Content, "YES or NO") {
 			return "YES", nil

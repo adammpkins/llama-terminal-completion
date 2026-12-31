@@ -87,6 +87,9 @@ func swapTexts(to, from reflect.Value, f func(string) string) {
 		to.SetString(f(from.String()))
 	case reflect.Struct:
 		for i := range from.NumField() {
+			if !from.Type().Field(i).IsExported() {
+				continue
+			}
 			swapTexts(to.Field(i), from.Field(i), f)
 		}
 	case reflect.Slice:
@@ -140,6 +143,9 @@ func ParseRecipe(b []byte) (Recipe, error) {
 		return Recipe{}, fmt.Errorf("recipe %q needs at least one example", r.Name)
 	}
 	if err := r.checkWrites(); err != nil {
+		return Recipe{}, err
+	}
+	if err := r.checkNeeds(); err != nil {
 		return Recipe{}, err
 	}
 	return r, nil
@@ -207,6 +213,36 @@ func (s Store) Save(r Recipe, code string) error {
 	return nil
 }
 
+// allowedFile holds what the user approved for a command on this computer.
+const allowedFile = "allowed.yaml"
+
+// SaveGrant keeps what the user approved. It is not part of the recipe.
+func (s Store) SaveGrant(name string, g Grant) error {
+	if err := ValidName(name); err != nil {
+		return err
+	}
+	b, err := yaml.Marshal(g)
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(s.Dir, name, allowedFile), b)
+}
+
+// Grant returns what the user approved for r, and whether that still fits it.
+func (s Store) Grant(r Recipe) (Grant, bool) {
+	var g Grant
+	b, err := os.ReadFile(filepath.Join(s.Dir, r.Name, allowedFile))
+	if err != nil {
+		return g, false
+	}
+	d := yaml.NewDecoder(bytes.NewReader(b))
+	d.KnownFields(true)
+	if d.Decode(&g) != nil || !g.Fits(r.Needs) {
+		return Grant{}, false
+	}
+	return g, true
+}
+
 // Load reads the recipe and code for one command.
 func (s Store) Load(name string) (Recipe, string, error) {
 	if err := ValidName(name); err != nil {
@@ -270,7 +306,7 @@ func (s Store) List() ([]Recipe, error) {
 	return out, nil
 }
 
-// Remove deletes the command's two files and then its folder. It refuses to
+// Remove deletes the command's files and then its folder. It refuses to
 // touch anything else: os.Remove on the folder only succeeds once it is
 // empty.
 func (s Store) Remove(name string) error {
@@ -278,8 +314,8 @@ func (s Store) Remove(name string) error {
 		return err
 	}
 	dir := filepath.Join(s.Dir, name)
-	for _, f := range []string{"recipe.yaml", "code.js"} {
-		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+	for _, f := range []string{allowedFile, "recipe.yaml", "code.js"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil && (f != allowedFile || !errors.Is(err, os.ErrNotExist)) {
 			return fmt.Errorf("remove command %q: %w", name, err)
 		}
 	}

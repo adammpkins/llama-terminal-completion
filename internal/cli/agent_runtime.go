@@ -193,7 +193,7 @@ func (rt *agentRuntime) newAgent() *agent.Agent {
 // answerTokens picks the per-answer token limit: agent_max_tokens when set,
 // otherwise the larger of a max_tokens the user set and an automatic size derived from the
 // model's context window (4096 when the window is unknown, else window/4 capped at
-// 8192).
+// 65536: a model that thinks and then writes a whole web page needs almost 50000).
 func answerTokens(window int) int {
 	if cfg.AgentMaxTokens > 0 {
 		return cfg.AgentMaxTokens
@@ -201,8 +201,8 @@ func answerTokens(window int) int {
 	auto := 4096
 	if window > 0 {
 		auto = window / 4
-		if auto > 8192 {
-			auto = 8192
+		if auto > 65536 {
+			auto = 65536
 		}
 	}
 	if cfg.MaxTokens > auto && cfg.MaxTokens != config.DefaultMaxTokens {
