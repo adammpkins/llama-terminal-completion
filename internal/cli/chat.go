@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/adammpkins/llama-terminal-completion/internal/agent"
 	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/shellrun"
 	"github.com/spf13/cobra"
@@ -46,7 +45,7 @@ func init() {
 	chatCmd.Flags().StringVar(&sessionName, "session", "", "Reuse and extend a named session for context")
 	// Agentic-chat flags (shared package vars with the agent command).
 	chatCmd.Flags().BoolVarP(&agentYes, "yes", "y", false, "Skip confirmation prompts for write/exec tools (agent mode)")
-	chatCmd.Flags().IntVar(&agentMaxIter, "max-iterations", agent.DefaultMaxIterations, "Maximum model round-trips per turn (agent mode)")
+	chatCmd.Flags().IntVar(&agentMaxIter, "max-iterations", 0, "Maximum model round-trips per turn (agent mode, 0 = no limit)")
 	chatCmd.Flags().BoolVar(&agentAllowOutside, "allow-outside", false, "Allow file access outside the working directory (agent mode)")
 	chatCmd.Flags().StringVar(&ragFlag, "rag", "", "Expose a rag_search tool backed by this index (agent mode)")
 	chatCmd.Flags().StringSliceVar(&mcpServers, "mcp", nil, "Mount tools from configured MCP servers (agent mode)")

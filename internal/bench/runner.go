@@ -20,7 +20,7 @@ type RunnerConfig struct {
 	// Model is the model name (used for reporting and client construction).
 	Model string
 
-	// MaxIterations bounds the agent loop (defaults to agent.DefaultMaxIterations).
+	// MaxIterations bounds the agent loop (default 25).
 	MaxIterations int
 
 	// APIKey is the key passed to the client. Empty means "k", which is fine
@@ -82,7 +82,7 @@ func Run(ctx context.Context, s Scenario, cfg RunnerConfig) (*RunResult, error) 
 
 	maxIter := cfg.MaxIterations
 	if maxIter <= 0 {
-		maxIter = agent.DefaultMaxIterations
+		maxIter = 25
 	}
 
 	result := &RunResult{Scenario: s.Name}

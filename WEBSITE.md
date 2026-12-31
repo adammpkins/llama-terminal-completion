@@ -270,7 +270,7 @@ lt agent:
   -y, --yes         Skip confirmation prompts for write/exec tools
   --plan            Investigate read-only and save a plan
   --from-plan       Carry out a saved plan (name or "last")
-  --max-iterations  Maximum model round-trips (default 25, at most 40)
+  --max-iterations  Maximum model round-trips (default 0, no limit)
   --allow-outside   Allow file access outside the working directory
   --tools           Restrict to a comma-separated subset of tools
   --mcp             Mount tools from configured MCP servers

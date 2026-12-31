@@ -620,24 +620,47 @@ func TestAgentRepetitionSpiralStopsLoop(t *testing.T) {
 	}
 }
 
-func TestAgentHardCapBoundsMaxIterations(t *testing.T) {
-	loop := toolCallResp("c1", "list_dir", `{"path":"."}`)
-	srv := scriptedServer(t, []string{loop, loop})
-	defer srv.Close()
+// steps answers n requests with calls that differ, then with a final text.
+func steps(n int, path func(i int) string) []string {
+	var out []string
+	for i := range n {
+		out = append(out, toolCallResp(fmt.Sprintf("c%d", i), "list_dir", fmt.Sprintf(`{"path":%q}`, path(i))))
+	}
+	return append(out, finalResp("done"))
+}
 
+func TestAgentHasNoStepLimitByDefault(t *testing.T) {
+	for _, limit := range []int{0, 70} {
+		// Every call is new, so nothing but a limit could stop it.
+		srv := scriptedServer(t, steps(60, func(i int) string { return fmt.Sprintf("nowhere%d", i) }))
+		a, _ := newAgent(t, srv.URL)
+		a.MaxIterations = limit
+		if got, err := a.Run(context.Background(), "long work"); err != nil || got != "done" {
+			t.Errorf("limit %d: got %q, %v", limit, got, err)
+		}
+		srv.Close()
+	}
+}
+
+func TestAgentStopsLongCircles(t *testing.T) {
+	// Four calls in turn: too few of each for the repetition window.
+	srv := scriptedServer(t, steps(60, func(i int) string { return fmt.Sprintf("nowhere%d", i%4) }))
+	defer srv.Close()
 	a, _ := newAgent(t, srv.URL)
-	a.MaxIterations = 50
-	a.HardMaxIterations = 2
+	a.MaxIterations = 0
+	calls := 0
+	a.Audit = func(e AuditEntry) {
+		if e.Tool == "list_dir" {
+			calls++
+		}
+	}
 	_, err := a.Run(context.Background(), "loop")
 	var fe *FailureError
-	if !errors.As(err, &fe) {
-		t.Fatalf("expected FailureError, got %v", err)
+	if !errors.As(err, &fe) || fe.Code != FailureLoopStopped || !strings.Contains(fe.Msg, "circles") {
+		t.Fatalf("expected a stop for going in circles, got %v", err)
 	}
-	if fe.Code != FailureLoopStopped {
-		t.Errorf("expected loop_stopped, got %v", fe.Code)
-	}
-	if !strings.Contains(err.Error(), "(2)") {
-		t.Errorf("expected effective cap of 2 in message, got %q", err.Error())
+	if calls != 4+nothingNewLimit {
+		t.Errorf("stopped after %d calls, expected %d", calls, 4+nothingNewLimit)
 	}
 }
 
