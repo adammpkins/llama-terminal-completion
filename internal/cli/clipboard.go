@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 )
 
 // Injectable functions for testing
@@ -21,7 +24,10 @@ var (
 
 // copyToClipboard copies text to the system clipboard
 func copyToClipboard(text string) error {
-	cmd, err := getClipboardCommand()
+	// Without data-control support, wl-copy can wait indefinitely for focus.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd, err := getClipboardCommand(ctx)
 	if err != nil {
 		return err
 	}
@@ -31,18 +37,22 @@ func copyToClipboard(text string) error {
 }
 
 // getClipboardCommand returns the appropriate clipboard command for the current OS
-func getClipboardCommand() (*exec.Cmd, error) {
+func getClipboardCommand(ctx context.Context) (*exec.Cmd, error) {
 	switch getOS() {
 	case "darwin":
 		return exec.Command("pbcopy"), nil
 	case "linux":
-		// Try xclip first, then xsel
+		if os.Getenv("WAYLAND_DISPLAY") != "" {
+			if _, err := lookPath("wl-copy"); err == nil {
+				return exec.CommandContext(ctx, "wl-copy", "--type", "text/plain"), nil
+			}
+		}
 		if _, err := lookPath("xclip"); err == nil {
 			return exec.Command("xclip", "-selection", "clipboard"), nil
 		} else if _, err := lookPath("xsel"); err == nil {
 			return exec.Command("xsel", "--clipboard", "--input"), nil
 		} else {
-			return nil, fmt.Errorf("no clipboard tool found (install xclip or xsel)")
+			return nil, fmt.Errorf("no clipboard tool found (install wl-clipboard, xclip or xsel)")
 		}
 	case "windows":
 		// clip.exe takes UTF-8 for the old code page: "ü" arrives as "├╝".

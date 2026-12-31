@@ -17,7 +17,7 @@ func TestGetClipboardCommandDarwin(t *testing.T) {
 
 	getOS = func() string { return "darwin" }
 
-	cmd, err := getClipboardCommand()
+	cmd, err := getClipboardCommand(t.Context())
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestGetClipboardCommandDarwin(t *testing.T) {
 	}
 }
 
-func TestGetClipboardCommandLinuxXclip(t *testing.T) {
+func TestGetClipboardCommandLinux(t *testing.T) {
 	origGetOS := getOS
 	origLookPath := lookPath
 	defer func() {
@@ -38,48 +38,47 @@ func TestGetClipboardCommandLinuxXclip(t *testing.T) {
 	}()
 
 	getOS = func() string { return "linux" }
-	lookPath = func(file string) (string, error) {
-		if file == "xclip" {
-			return "/usr/bin/xclip", nil
-		}
-		return "", fmt.Errorf("not found")
-	}
+	for _, tt := range []struct {
+		name    string
+		display string
+		tools   []string
+		want    []string
+	}{
+		{"Wayland with only wl-copy", "wayland-0", []string{"wl-copy"}, []string{"wl-copy", "--type", "text/plain"}},
+		{"Wayland prefers wl-copy", "wayland-0", []string{"wl-copy", "xclip", "xsel"}, []string{"wl-copy", "--type", "text/plain"}},
+		{"Wayland without wl-copy", "wayland-0", []string{"xclip", "xsel"}, []string{"xclip", "-selection", "clipboard"}},
+		{"X11 prefers xclip", "", []string{"wl-copy", "xclip", "xsel"}, []string{"xclip", "-selection", "clipboard"}},
+		{"X11 with only xsel", "", []string{"xsel"}, []string{"xsel", "--clipboard", "--input"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("WAYLAND_DISPLAY", tt.display)
+			lookPath = func(file string) (string, error) {
+				for _, tool := range tt.tools {
+					if file == tool {
+						return "/usr/bin/" + file, nil
+					}
+				}
+				return "", fmt.Errorf("not found")
+			}
 
-	cmd, err := getClipboardCommand()
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if cmd == nil {
-		t.Fatal("Expected command, got nil")
-	}
-}
-
-func TestGetClipboardCommandLinuxXsel(t *testing.T) {
-	origGetOS := getOS
-	origLookPath := lookPath
-	defer func() {
-		getOS = origGetOS
-		lookPath = origLookPath
-	}()
-
-	getOS = func() string { return "linux" }
-	lookPath = func(file string) (string, error) {
-		if file == "xsel" {
-			return "/usr/bin/xsel", nil
-		}
-		return "", fmt.Errorf("not found")
-	}
-
-	cmd, err := getClipboardCommand()
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if cmd == nil {
-		t.Fatal("Expected command, got nil")
+			cmd, err := getClipboardCommand(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cmd.Args) != len(tt.want) {
+				t.Fatalf("got %q, want %q", cmd.Args, tt.want)
+			}
+			for i, want := range tt.want {
+				if cmd.Args[i] != want {
+					t.Errorf("argument %d: got %q, want %q", i, cmd.Args[i], want)
+				}
+			}
+		})
 	}
 }
 
 func TestGetClipboardCommandLinuxNoTool(t *testing.T) {
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 	origGetOS := getOS
 	origLookPath := lookPath
 	defer func() {
@@ -92,11 +91,11 @@ func TestGetClipboardCommandLinuxNoTool(t *testing.T) {
 		return "", fmt.Errorf("not found")
 	}
 
-	_, err := getClipboardCommand()
+	_, err := getClipboardCommand(t.Context())
 	if err == nil {
 		t.Fatal("Expected error when no clipboard tool found")
 	}
-	if err.Error() != "no clipboard tool found (install xclip or xsel)" {
+	if err.Error() != "no clipboard tool found (install wl-clipboard, xclip or xsel)" {
 		t.Errorf("Unexpected error: %v", err)
 	}
 }
@@ -107,7 +106,7 @@ func TestGetClipboardCommandWindows(t *testing.T) {
 
 	getOS = func() string { return "windows" }
 
-	cmd, err := getClipboardCommand()
+	cmd, err := getClipboardCommand(t.Context())
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
@@ -122,7 +121,7 @@ func TestGetClipboardCommandUnsupported(t *testing.T) {
 
 	getOS = func() string { return "freebsd" }
 
-	_, err := getClipboardCommand()
+	_, err := getClipboardCommand(t.Context())
 	if err == nil {
 		t.Fatal("Expected error for unsupported platform")
 	}
