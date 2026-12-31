@@ -181,8 +181,12 @@ func conjureStore() conjure.Store {
 
 // conjureNoThinking is the model that got no answer done while it was allowed
 // to think. It is not asked that way again: that takes minutes on a small
-// computer, for every question.
+// computer, for every question. It is also kept in a file for the next command.
 var conjureNoThinking string
+
+func conjureNoThinkingFile() string {
+	return filepath.Join(filepath.Dir(conjureStore().Dir), "conjure-no-thinking")
+}
 
 func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string, error) {
 	c := client.NewClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
@@ -196,8 +200,12 @@ func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string
 	whole := func(r *client.StreamResult) bool {
 		return strings.TrimSpace(r.Content) != "" && r.FinishReason != "length"
 	}
-	first := ""
-	if conjureNoThinking == cfg.Model {
+	first, this := "", cfg.BaseURL+" "+cfg.Model
+	if conjureNoThinking == "" {
+		kept, _ := os.ReadFile(conjureNoThinkingFile())
+		conjureNoThinking = strings.TrimSpace(string(kept))
+	}
+	if conjureNoThinking == this {
 		first = "none"
 	}
 	r, err := ask(limit, first)
@@ -209,7 +217,8 @@ func askConjureModel(ctx context.Context, messages []client.ChatMessage) (string
 		// try goes without thinking, or with more room where that is refused.
 		r, err = ask(limit, "none")
 		if err == nil && whole(r) {
-			conjureNoThinking = cfg.Model
+			conjureNoThinking = this
+			_ = os.WriteFile(conjureNoThinkingFile(), []byte(this+"\n"), 0o600) // without it only slower
 		}
 		if err != nil && ctx.Err() == nil {
 			r, err = ask(3*limit, "")

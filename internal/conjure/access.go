@@ -224,8 +224,8 @@ expand makecab print replace esentutl extrac32 powercfg bcdboot ifconfig route d
 	// looks are programs that are known to only look, whatever follows them,
 	// with the rules of checkLooks. A recipe from someone else can name only
 	// these and the ones in looksOnly.
-	looks = strings.Fields(`tasklist systeminfo driverquery getmac ipconfig quser vol whoami where
-ps df du uptime free lsblk lscpu lsusb lspci lsmod lsof ss netstat who w last id groups uname nproc getconf locale vm_stat ioreg sw_vers system_profiler date hostname nvidia-smi which whereis`)
+	looks = strings.Fields(`tasklist systeminfo driverquery getmac ipconfig quser vol whoami
+ps df uptime free lsblk lscpu lsusb lspci lsmod lsof ss netstat who w last id groups uname nproc getconf locale vm_stat ioreg sw_vers system_profiler date hostname nvidia-smi which`)
 	// Windows drops a dot at the end of a name, so none is allowed there.
 	programWord = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._+-]{0,62}[A-Za-z0-9_+-])?$`)
 	versioned   = regexp.MustCompile(`[-.]?\d+(\.\d+)*$`)
@@ -350,6 +350,23 @@ func checkLooks(name string, args []string) error {
 		if len(args) > 0 {
 			return errors.New("it can set the name of the computer")
 		}
+	case "du":
+		for _, a := range args {
+			if strings.HasPrefix(a, "--f") || strings.HasPrefix(a, "--e") || strings.HasPrefix(a, "-X") {
+				return fmt.Errorf("%s reads another file", a)
+			}
+		}
+	case "where":
+		if slices.ContainsFunc(args, func(a string) bool { return strings.EqualFold(strings.TrimLeft(a, "-/"), "r") }) {
+			return errors.New("it would search whole folders")
+		}
+	case "ps":
+		for i, a := range args {
+			value := i > 0 && strings.HasPrefix(args[i-1], "-") && strings.HasSuffix(strings.ToLower(args[i-1]), "o")
+			if !value && !strings.HasPrefix(a, "-") && strings.Contains(a, "e") || !strings.HasPrefix(a, "--") && strings.HasPrefix(a, "-") && strings.Contains(a, "E") {
+				return fmt.Errorf("%s shows the variables of other programs, which can hold keys", a)
+			}
+		}
 	case "sort", "uniq":
 		return errors.New("the code can do that itself")
 	case "ss":
@@ -390,19 +407,44 @@ func checkLooks(name string, args []string) error {
 // shortens reports whether o is one of the options, or a shortened form of one,
 // such as --outp for --output.
 func shortens(o string, options ...string) bool {
-	return len(o) > 3 && slices.ContainsFunc(options, func(full string) bool { return strings.HasPrefix(full, o) })
+	return len(o) > 2 && slices.ContainsFunc(options, func(full string) bool { return strings.HasPrefix(full, o) })
 }
+
+// gitOptions are the options that git may get, with any command. Many others
+// start a program that the repository names (-v, --help, --textconv), write
+// files or look at other folders.
+var (
+	gitOptions = strings.Fields(`-- --oneline --all --graph --stat --numstat --shortstat --name-only --name-status --no-merges --merges --reverse --first-parent
+--no-color --no-renames --cached --staged --date --format --pretty --since --until --after --before --author --committer --grep --max-count --skip --branches --tags --remotes
+--decorate --no-decorate --abbrev-commit --abbrev --diff-filter --follow --patch --no-patch --exclude --unified --left-right --topo-order --date-order --author-date-order --no-walk
+--porcelain --short --branch --untracked-files --ignored --others --modified --deleted --stage --exclude-standard --count --sort --verify --show-toplevel
+--abbrev-ref --is-inside-work-tree --long --always --summary --numbered --email --merged --no-merged --contains --points-at --show-current --list --verbose
+-p -i -s -w -z -b -n -o -d -r -t -l -a -e -sn -sne -ns -sb -M -C`)
+	gitCount = regexp.MustCompile(`^-(n|U)?\d+$`)
+)
 
 func checkGit(args []string) error {
 	for _, a := range args[1:] {
 		o, _, _ := strings.Cut(a, "=")
-		if shortens(o, "--output", "--ext-diff", "--exec-path", "--textconv", "--show-signature", "--recurse-submodules", "--no-index",
-			"--submodule", "--ignore-submodules", "--remerge-diff", "--diff-merges", "--dirty", "--broken", "--open-files-in-pager") || o == "-m" {
-			return fmt.Errorf("%s can write files, start programs or look elsewhere", o)
+		if strings.HasPrefix(a, "-") {
+			known := slices.Contains(gitOptions, o) || gitCount.MatchString(a)
+			switch o {
+			case "-v", "-vv", "--verbose": // these only say more there, and start programs elsewhere
+				known = args[0] == "branch" || args[0] == "remote"
+			case "-c": // --cached there, a merge with the programs of the folder elsewhere
+				known = args[0] == "ls-files"
+			}
+			if !known {
+				return fmt.Errorf("%s is no option that is known to only look", o)
+			}
+			continue
 		}
-		if !strings.HasPrefix(a, "-") && (filepath.IsAbs(a) || strings.HasPrefix(a, "/") || drive.MatchString(strings.ReplaceAll(a, `\`, "/")) ||
-			slices.Contains(strings.Split(strings.ReplaceAll(a, `\`, "/"), "/"), "..") && !revisions.MatchString(a) || strings.EqualFold(a, "nul") || strings.HasPrefix(a, "~")) {
+		p := strings.ReplaceAll(a, `\`, "/")
+		if filepath.IsAbs(a) || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "~") || drive.MatchString(p) || strings.EqualFold(p, "nul") || slices.Contains(strings.Split(p, "/"), "..") {
 			return fmt.Errorf("%s leads out of the repository", a)
+		}
+		if isPrivate(strings.ReplaceAll(p, ":", "/")) {
+			return fmt.Errorf("%s is a place for passwords and keys", a)
 		}
 	}
 	rest := args[1:]
@@ -440,9 +482,8 @@ func checkGit(args []string) error {
 }
 
 var (
-	homeFunc  = os.UserHomeDir
-	revisions = regexp.MustCompile(`^[^/\\]+(/[^/\\.][^/\\]*)*\.\.[^/\\]`)
-	aVar      = regexp.MustCompile(`^(?:%([A-Za-z_()0-9]+)%|\$env:([A-Za-z_()0-9]+)|\$\{?([A-Za-z_0-9]+)\}?)`)
+	homeFunc = os.UserHomeDir
+	aVar     = regexp.MustCompile(`^(?:%([A-Za-z_()0-9]+)%|\$env:([A-Za-z_()0-9]+)|\$\{?([A-Za-z_0-9]+)\}?)`)
 )
 
 func tidyWhy(s string) string { return cutText(strings.Join(strings.Fields(s), " "), maxShownText-4) }
