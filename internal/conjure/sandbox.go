@@ -2,6 +2,7 @@
 // recipe: what it does and examples of it. The code is written by a model,
 // tested on the examples, and runs in an interpreter inside this program, with
 // no way to reach files, programs or the network except the ones handed to it.
+// What it may look at beyond text is in access.go and live.go.
 // What it writes is only collected; see write.go.
 package conjure
 
@@ -38,6 +39,10 @@ type Call struct {
 	Read func(name string) (string, error)
 	// Write takes the new text of a file. nil: the script has no write at all.
 	Write func(name, text string) error
+	// Live is what the user approved for the command to look at, or nil.
+	Live *Live
+
+	reach reach
 }
 
 // Run runs code and returns what its main function returns. It ends when ctx
@@ -59,7 +64,18 @@ func Run(ctx context.Context, code string, call Call) (out string, err error) {
 	}()
 	defer func() { close(stop); <-done }()
 
+	if call.reach == nil && call.Live != nil {
+		call.reach = call.Live
+	}
 	read := func(name string) string {
+		if call.reach != nil {
+			if text, listed, rerr := call.reach.read(name); listed {
+				if rerr != nil {
+					panic(vm.NewGoError(rerr))
+				}
+				return text
+			}
+		}
 		if call.Read == nil {
 			panic(vm.NewGoError(errors.New("this command cannot read files")))
 		}
@@ -77,6 +93,11 @@ func Run(ctx context.Context, code string, call Call) (out string, err error) {
 	}
 	if _, err := vm.RunProgram(prelude()); err != nil {
 		return "", fmt.Errorf("prelude: %w", err)
+	}
+	if call.reach != nil {
+		if err := offerReach(vm, call.reach); err != nil {
+			return "", err
+		}
 	}
 	if call.Write != nil {
 		if err := offerWrite(vm, call.Write); err != nil {
@@ -144,7 +165,12 @@ func scriptError(err error) error {
 	}
 	var thrown *goja.Exception
 	if errors.As(err, &thrown) {
-		return errors.New(strings.TrimPrefix(thrown.Value().String(), "GoError: "))
+		text := strings.TrimPrefix(thrown.Value().String(), "GoError: ")
+		if strings.Contains(text, "before initialization") {
+			// Models write "const read = read(name)" and do not see it.
+			text += " (does a variable have the name of a function that it calls?)"
+		}
+		return errors.New(text)
 	}
 	return err
 }

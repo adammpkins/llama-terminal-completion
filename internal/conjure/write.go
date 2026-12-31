@@ -510,7 +510,7 @@ func runWrite(ctx context.Context, code string, args []string, stdin string, src
 // with what came out.
 func (r Recipe) Try(ctx context.Context, code string, e Example) (Example, error) {
 	if !r.Writes {
-		out, err := Try(ctx, code, e)
+		out, err := try(ctx, code, e, r.reach(e))
 		e.Gives, e.Changes = out, nil
 		return e, err
 	}
@@ -591,6 +591,8 @@ func (e Example) outcome(writes bool, cut func(string) string) string {
 // The kinds of wishes.
 const (
 	needsFiles   = "FILES"
+	needsPrint   = "PRINT"
+	needsLook    = "LOOK"
 	needsOutside = "OUTSIDE"
 )
 
@@ -606,8 +608,9 @@ The command can only work with its arguments, the text of standard input, the te
 What does their wish need?
 - FILES: when it runs, it should change or make text files on disk.
 - PRINT: it prints a result and leaves every file as it is. Text from standard input can only be printed. If their words fit both, it prints.
-- OUTSIDE: its main job needs something the command does not have: to start, stop or watch programs, the network, the state of the computer or of its devices, a look at which files are in a folder, or to delete, move or rename files. If the user pipes in or names the text it works on, that is not OUTSIDE. Something that a program, a website or an account keeps, such as the user's games, mails, songs or bookmarks, is OUTSIDE too, unless their words say that they give it as text or as a file.
-Answer with one word: FILES, PRINT or OUTSIDE.`}})
+- LOOK: it only prints a result, but has to find out by itself what is on this computer: which files are in a folder, how big or old they are, what is in files that the user does not name, what a program keeps on this computer (such as installed games, settings or bookmarks), or the state of the computer, such as running programs or free space. If the user pipes in or names the text it works on, that is not LOOK.
+- OUTSIDE: its main job needs the network or an account on a website, or it has to start, stop or control programs, change settings of the computer, or delete, move or rename files.
+Answer with one word: FILES, LOOK, PRINT or OUTSIDE.`}})
 	return strings.Trim(strings.TrimSpace(answer), ".*`\""), err
 }
 

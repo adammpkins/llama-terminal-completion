@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.0] - 2026-12-30
+
+### Added
+
+- `lt conjure` can make commands that look around by themselves, such as `lt conjure memhogs "the five running programs that use the most memory"`. `lt` shows which folders the command would look into and which programs it would run, word for word, and asks first. The command is then held to that by `lt`, not by the code that the model wrote.
+  - Folders: only files that match the approved patterns, and names only or their text too. No links that lead out, and no places for keys and passwords.
+  - Programs: only with the approved arguments. No shells or interpreters, no programs that use the network, and no known ways to change something. A recipe from someone else may name only programs that `lt` knows to just look.
+  - Nothing reaches the network, and a command that looks around cannot write files.
+- `lt conjure allow <name>` chooses again what a command may look at.
+- Recipes can say what a command needs (`needs`). Approvals stay on your computer: whoever adds a recipe is asked.
+
 ## [2.5.2] - 2026-12-30
 
 ### Added

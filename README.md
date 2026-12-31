@@ -462,7 +462,29 @@ lt conjure artists "listening time per artist" --sample music.json
 
 In PowerShell, use `--sample` or a pipe (`Get-Content app.log | lt conjure ...`). When your wish is about a file in the current folder, `lt` offers it as a sample and asks first. The first lines of a sample (at most 2,000 bytes) go to the model you use, and for a table also the names of the columns and the shapes of their values, such as `9.9` for a number. Results for your own text can go there too when a version has to be corrected. The sample is not saved with the command. Without one, `lt` tells you what it takes for granted about your text, and you can correct it.
 
-From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text. It cannot start programs or reach the network.
+From then on the command runs at once, without a model and without a network. It gets text and the files you name, and answers with text.
+
+Some wishes need more than that: the command has to find things by itself. Then `lt` shows you what it would look at, and asks before anything is read:
+
+```
+> lt conjure memhogs "the five running programs that use the most memory"
+
+memhogs has to look at this, every time it runs:
+  runs     tasklist /FO CSV /NH
+    from:  C:\WINDOWS\system32\tasklist.exe
+    why:   List running processes and memory usage as CSV.
+lt holds it to this: nothing else, no network, and no change to any file.
+While lt makes it, your model (localhost:11434) sees a few file names, the first lines of what it finds, and results that have to be corrected.
+Allow this? [y/N]
+```
+
+- **Folders** are approved one by one, with patterns for the files (`appmanifest_*.acf`), and either for names, sizes and dates only or for the text too. Type `f` to choose other folders. Links that lead out of a folder are not followed. Places for keys and passwords, such as `.ssh`, `.env` files and browser logins, cannot be approved, and hidden files are left out unless a pattern names them.
+- **Programs** are approved word for word. The command cannot change an argument or add one. Shells, interpreters, programs that use the network and known ways to change something are refused. `lt` knows a list of programs that only look, such as `tasklist`, `ps` and `git log`. A recipe from someone else may name only those. In a command of your own you can allow another one, and `lt` then says that it does not know it: it runs with your rights, so say yes only if you know it. No program gets the variables whose names look like keys or passwords.
+- **The network** is closed to every command.
+- **The model** sees a few file names, the first lines of what is found, and results that have to be corrected, while the command is being made. `lt` says so before you answer. Afterwards the command runs without a model.
+- Your yes counts for this computer and for exactly this. It is not part of the recipe. When someone adds your recipe, `lt` asks them, and when a recipe wants something else, it asks you again. `lt conjure allow memhogs` lets you choose again. In a script, a command that you have not allowed fails.
+
+A command that looks around cannot write files as well.
 
 A command can also write files, if that is what you ask for:
 
@@ -499,7 +521,7 @@ The question is asked only where you can see it and answer it: not in a script, 
 
 cmd.exe, shell scripts, editors, make and other programs do not use a hook. `lt conjure link` puts a launcher for each conjured command in one folder and prints where it is. Add that folder to your PATH. Commands you make later get a launcher by themselves; run `lt conjure link` again after you install a newer `lt`. On Windows a launcher is `lt` itself under the command's name (a hard link, or a copy on another disk), not a `.cmd` file, so that cmd.exe cannot read your arguments as more commands.
 
-`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`. It tells you first if the command writes files.
+`lt conjure show slug > slug.yaml` writes the recipe: what the command does and its examples, without the code. Someone else builds it with their own model, and the examples decide whether that worked: `lt conjure add slug.yaml`. It tells you first if the command writes files, and asks what it may look at.
 
 There is also a public shelf of recipes, one file per command in the [lt-commands](https://github.com/adammpkins/lt-commands) repository. `lt conjure search csv` looks through it; `lt conjure add csvsum` fetches a recipe by its name, shows it, and asks before anything is built. When you make a command whose name is already on the shelf, `lt` offers that recipe instead of starting from scratch; if the shelf cannot be reached, nothing changes. To put a recipe there, `lt conjure share slug` prints it with a warning to read the examples first — they can hold private data — and a link where to paste it. It sends nothing. After you make a new command, `lt` also asks whether you want to submit it: it shows you the recipe, and after a second yes it opens GitHub with the recipe filled in, where you send it yourself. The shelf is set with `conjure_registry` in the config (`LT_CONJURE_REGISTRY`); `off` never contacts it.
 
