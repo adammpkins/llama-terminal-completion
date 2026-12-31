@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 	"github.com/spf13/cobra"
@@ -58,12 +61,64 @@ func conjureKeep() []string {
 	return keep
 }
 
-// conjureThere tells the model about a folder or a program that is not here.
-func conjureThere(n conjure.Needs) error {
+// conjureOtherPlaces says where programs keep their files, and which folders
+// there have a name that the model used itself.
+func conjureOtherPlaces(n conjure.Needs) string {
+	home, _ := os.UserHomeDir()
+	roots := []string{filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), home, "/opt", "/usr/share", "/var/lib"}
+	switch runtime.GOOS {
+	case "windows":
+		roots = []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("ProgramData"), os.Getenv("LOCALAPPDATA"), os.Getenv("APPDATA")}
+	case "darwin":
+		roots = []string{filepath.Join(home, "Library", "Application Support"), "/Applications", "/Library/Application Support", home}
+	}
+	var names, there []string
 	for _, f := range n.Folders {
-		if _, err := conjure.Place(f.Folder, conjureKeep()...); err != nil {
+		for _, p := range append([]string{f.Folder}, f.Files...) {
+			for _, part := range strings.Split(filepath.ToSlash(p), "/") {
+				if len(part) > 2 && !strings.ContainsAny(part, `*?[]{}:~%$\`) && !slices.Contains(names, part) {
+					names = append(names, part)
+				}
+			}
+		}
+	}
+	for _, root := range roots {
+		for _, name := range names {
+			at := filepath.Join(root, name)
+			if info, err := os.Stat(at); root != "" && err == nil && info.IsDir() && !slices.Contains(roots, at) {
+				if _, err := conjure.Place(at, conjureKeep()...); err == nil {
+					there = append(there, filepath.ToSlash(at))
+				}
+			}
+		}
+	}
+	if len(there) > 0 {
+		return "These folders are there: " + strings.Join(there[:min(len(there), 8)], ", ")
+	}
+	return "Programs keep their files in their own folder or in the user's home"
+}
+
+// conjureThere tells the model about a folder or a program that is not here, or
+// when no file fits. Names of files are not told: nobody said yes to that yet.
+func conjureThere(ctx context.Context, n conjure.Needs) error {
+	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	hint := conjureOtherPlaces(n) + ". Name the files that hold the wanted information itself, not an index that leads to them"
+	found := len(n.Folders) == 0
+	for _, f := range n.Folders {
+		dir, err := conjure.Place(f.Folder, conjureKeep()...)
+		if err != nil {
+			return fmt.Errorf("%w. %s", err, hint)
+		}
+		g := conjure.Grant{Needs: conjure.Needs{Folders: []conjure.Folder{f}}, Folders: [][]string{{dir}}}
+		count, err := conjure.NewLive(ctx, g, conjureKeep()...).Count(1)
+		if ctx.Err() == nil && err != nil {
 			return err
 		}
+		found = found || count > 0 || ctx.Err() != nil
+	}
+	if !found {
+		return fmt.Errorf("no file on this computer fits these patterns in these folders, so the information is somewhere else. %s", hint)
 	}
 	for _, p := range n.Programs {
 		if _, err := p.Locate(); err != nil {
@@ -77,7 +132,7 @@ func conjureThere(n conjure.Needs) error {
 // gives b what it finds there now.
 func conjureLook(ctx context.Context, b *conjure.Builder, name, wish string) (conjure.Grant, error) {
 	conjureSay("It has to look around on this computer. Asking %s where ...\n", cleanLine(cfg.Model))
-	needs, cannot, err := b.Look(ctx, name, wish, conjureThere)
+	needs, cannot, err := b.Look(ctx, name, wish, func(n conjure.Needs) error { return conjureThere(ctx, n) })
 	if err != nil {
 		return conjure.Grant{}, err
 	}

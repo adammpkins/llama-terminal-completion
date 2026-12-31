@@ -604,6 +604,18 @@ func (n Needs) checkUses(uses []Example, strict bool) ([]Example, error) {
 	return good, nil
 }
 
+// lookers names programs of this system for the model, which else says that it
+// needs a shell for what one of them prints.
+func lookers() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "tasklist /FO CSV /NH (running programs and their memory), systeminfo /FO CSV, driverquery /FO CSV, ipconfig /all, netstat -ano, git"
+	case "darwin":
+		return "ps -axo pid,rss,pcpu,comm (running programs, their memory and processor use), df -k, vm_stat, system_profiler, sw_vers, git"
+	}
+	return "ps -eo pid,rss,pcpu,comm (running programs, their memory and processor use), df -k, free -b, lsblk, uptime, ss -tln, git"
+}
+
 // Look asks what a command has to look at. There tells the model about a need
 // that this computer does not have. cannot says why there is no way.
 func (b Builder) Look(ctx context.Context, name, wish string, there func(Needs) error) (n Needs, cannot string, err error) {
@@ -618,10 +630,10 @@ It runs on %s and only looks and prints. It cannot find anything by itself: say 
 
 Answer with one JSON code block, an object with:
 - "folders": at most %d objects with "folder" (a full path, a path that starts with ~/ for the user's home, or "." when it is about the folder in which they run the command), "files" (array of patterns for the paths inside it, such as "*.txt"; "*/*.txt" is one folder further in and "**/*.txt" any number; hidden files are found only by a pattern that starts with a dot), "read" (true when the text of the files is needed, false when names, sizes and dates are enough) and "why" (a few plain words for the user).
-- "programs": at most %d objects with "run" (array: the plain name of a program that is there on every %s or that their words name, then its arguments, exactly as they are run every time) and "why". Only programs that look and print, never a shell or an interpreter, nothing that uses the network or changes anything. Prefer output that is easy to read for code, such as CSV. When files are enough, "programs" is empty.
-- "cannot": "". Only when none of this can do the job, say why in one sentence.`, name, wish, system, maxNeeds, maxNeeds, system)}}
+- "programs": at most %d objects with "run" (array: the plain name of a program that is there on every %s or that their words name, then its arguments, exactly as they are run every time) and "why". Only programs that look and print, never a shell or an interpreter, nothing that uses the network or changes anything. Such programs are, for example: %s. Prefer output that is easy to read for code, such as CSV. When files are enough, "programs" is empty.
+- "cannot": "". Only when none of this can do the job, say why in one sentence.`, name, wish, system, maxNeeds, maxNeeds, system, lookers())}}
 	var last error
-	for try := range 3 {
+	for try := range 4 {
 		answer, err := b.Ask(ctx, messages)
 		if err != nil {
 			return Needs{}, "", err

@@ -480,11 +480,11 @@ Allow this? [y/N]
 
 - **Folders** are approved one by one, with patterns for the files (`appmanifest_*.acf`), and either for names, sizes and dates only or for the text too. Type `f` to choose other folders. Links that lead out of a folder are not followed. Places for keys and passwords, such as `.ssh`, `.env` files and browser logins, cannot be approved, and hidden files are left out unless a pattern names them.
 - **Programs** are approved word for word. The command cannot change an argument or add one. Shells, interpreters, programs that use the network and known ways to change something are refused. `lt` knows a list of programs that only look, such as `tasklist`, `ps` and `git log`. A recipe from someone else may name only those. In a command of your own you can allow another one, and `lt` then says that it does not know it: it runs with your rights, so say yes only if you know it. No program gets the variables whose names look like keys or passwords.
-- **The network** is closed to every command.
+- **The network** is closed to the command itself, and `lt` refuses programs that it knows to use it.
 - **The model** sees a few file names, the first lines of what is found, and results that have to be corrected, while the command is being made. `lt` says so before you answer. Afterwards the command runs without a model.
-- Your yes counts for this computer and for exactly this. It is not part of the recipe. When someone adds your recipe, `lt` asks them, and when a recipe wants something else, it asks you again. `lt conjure allow memhogs` lets you choose again. In a script, a command that you have not allowed fails.
+- Your yes counts for this computer and for exactly this. It is not part of the recipe. Whoever adds your recipe is asked on their own computer. If a command later wants to look at something else, `lt` asks you again. `lt conjure allow memhogs` lets you choose again. In a script, a command that you have not allowed fails.
 
-A command that looks around cannot write files as well.
+A command that looks around cannot also write files.
 
 A command can also write files, if that is what you ask for:
 

@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/adammpkins/llama-terminal-completion/internal/client"
 	"github.com/adammpkins/llama-terminal-completion/internal/conjure"
 )
 
@@ -31,6 +34,52 @@ func gamesWorld(t *testing.T, typed string, model ...string) (*conjureWorld, str
 	conjureSees = func() bool { return true }
 	t.Cleanup(func() { conjureSees = sees })
 	return w, dir
+}
+
+// A wrong place is corrected before the user is asked.
+func TestConjureLooksForTheRightPlace(t *testing.T) {
+	_, dir := gamesWorld(t, "y\ny\n", gamesCode, gamesCode)
+	wrong := `{"folders":[{"folder":` + quoteJSON(filepath.Dir(dir)) + `,"files":["nothing_*.acf"],"read":true,"why":"a guess"}]}`
+	ask, told := conjureAsk, ""
+	guessed := false
+	conjureAsk = func(ctx context.Context, m []client.ChatMessage) (string, error) {
+		last := m[len(m)-1].Content
+		if !guessed && strings.Contains(last, "say what it has to look at") {
+			guessed = true
+			return wrong, nil
+		}
+		if strings.Contains(last, "That did not work") {
+			told = last
+		}
+		return ask(ctx, m)
+	}
+	_, text, err := conjureOutput(t, func() error { _, err := conjureNew(t.Context(), "games", "list my games"); return err })
+	if err != nil || strings.Contains(text, "a guess") || !strings.Contains(text, "2 found") {
+		t.Errorf("%v\n%s", err, text)
+	}
+	if !strings.Contains(told, "no file on this computer fits") || strings.Contains(told, "app_1.acf") {
+		t.Errorf("the model was told: %s", told)
+	}
+}
+
+func TestConjureNamesFoldersThatAreThere(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"HOME", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {
+		t.Setenv(v, root)
+	}
+	at := root
+	if runtime.GOOS == "darwin" {
+		at = filepath.Join(root, "Library", "Application Support")
+	}
+	for _, d := range []string{"Steam", "Secret"} {
+		if err := os.MkdirAll(filepath.Join(at, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := conjureOtherPlaces(conjure.Needs{Folders: []conjure.Folder{{Folder: "~/Roaming", Files: []string{"Steam/*/x.vdf"}}}})
+	if !strings.Contains(got, "/Steam") || strings.Contains(got, "Secret") {
+		t.Error(got)
+	}
 }
 
 func quoteJSON(s string) string { return `"` + strings.ReplaceAll(s, `\`, `\\`) + `"` }

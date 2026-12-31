@@ -20,9 +20,9 @@ func TestConjureAsksAgainWhenAModelOnlyThinks(t *testing.T) {
 	for _, refuses := range []bool{false, true} {
 		t.Run(fmt.Sprint("server refuses reasoning_effort: ", refuses), func(t *testing.T) {
 			isolated := t.TempDir()
-			oldDir := userConfigDirFunc
-			userConfigDirFunc = func() (string, error) { return isolated, nil }
-			defer func() { userConfigDirFunc = oldDir }()
+			oldDir := conversationsConfigDirFunc
+			conversationsConfigDirFunc = func() (string, error) { return isolated, nil }
+			defer func() { conversationsConfigDirFunc = oldDir }()
 			if err := os.MkdirAll(filepath.Join(isolated, "lt"), 0o700); err != nil {
 				t.Fatal(err)
 			}
