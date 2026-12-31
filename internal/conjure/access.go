@@ -639,7 +639,7 @@ func lookers() string {
 
 // Look asks what a command has to look at. There tells the model about a need
 // that this computer does not have. cannot says why there is no way.
-func (b Builder) Look(ctx context.Context, name, wish string, there func(Needs) error) (n Needs, cannot string, err error) {
+func (b Builder) Look(ctx context.Context, name, wish string, there func(*Needs) error) (n Needs, cannot string, err error) {
 	system := map[string]string{"windows": "Windows", "darwin": "macOS"}[runtime.GOOS]
 	if system == "" {
 		system = "Linux"
@@ -678,7 +678,7 @@ Answer with one JSON code block, an object with:
 			case p.Empty():
 				last = errors.New(`"folders" and "programs" are both empty`)
 			case last == nil:
-				if last = there(p.Needs); last == nil {
+				if last = there(&p.Needs); last == nil {
 					return p.Needs, "", nil
 				}
 				n = p.Needs

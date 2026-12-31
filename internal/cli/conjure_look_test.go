@@ -62,6 +62,23 @@ func TestConjureLooksForTheRightPlace(t *testing.T) {
 	}
 }
 
+// The user is not asked for a place that has nothing, when another one has it.
+func TestConjureLeavesOutEmptyPlaces(t *testing.T) {
+	_, dir := gamesWorld(t, "")
+	right := conjure.Folder{Folder: dir, Files: []string{"app_*.acf"}, Read: true}
+	n := conjure.Needs{Folders: []conjure.Folder{
+		{Folder: filepath.Dir(dir), Files: []string{"none_*.acf"}},
+		{Folder: filepath.Join(dir, "gone"), Files: []string{"*"}}, right,
+	}}
+	if err := conjureThere(t.Context(), &n); err != nil || len(n.Folders) != 1 || n.Folders[0].Folder != dir {
+		t.Errorf("%v, %v", n.Folders, err)
+	}
+	n.Folders = []conjure.Folder{{Folder: filepath.Join(dir, "gone"), Files: []string{"*"}}}
+	if err := conjureThere(t.Context(), &n); err == nil {
+		t.Error("a folder that is not there was accepted")
+	}
+}
+
 func TestConjureNamesFoldersThatAreThere(t *testing.T) {
 	root := t.TempDir()
 	for _, v := range []string{"HOME", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {

@@ -99,25 +99,35 @@ func conjureOtherPlaces(n conjure.Needs) string {
 }
 
 // conjureThere tells the model about a folder or a program that is not here, or
-// when no file fits. Names of files are not told: nobody said yes to that yet.
-func conjureThere(ctx context.Context, n conjure.Needs) error {
+// when no file fits. Names of files are not told: nobody said yes to that yet. A
+// folder with nothing in it is left out when another one has files.
+func conjureThere(ctx context.Context, n *conjure.Needs) error {
 	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
-	hint := conjureOtherPlaces(n) + ". Name the files that hold the wanted information itself, not an index that leads to them"
-	found := len(n.Folders) == 0
+	hint := conjureOtherPlaces(*n) + ". Name the files that hold the wanted information itself, not an index that leads to them"
+	var with []conjure.Folder
+	var missing error
 	for _, f := range n.Folders {
 		dir, err := conjure.Place(f.Folder, conjureKeep()...)
 		if err != nil {
-			return fmt.Errorf("%w. %s", err, hint)
+			missing = fmt.Errorf("%w. %s", err, hint)
+			continue
 		}
 		g := conjure.Grant{Needs: conjure.Needs{Folders: []conjure.Folder{f}}, Folders: [][]string{{dir}}}
 		count, err := conjure.NewLive(ctx, g, conjureKeep()...).Count(1)
 		if ctx.Err() == nil && err != nil {
 			return err
 		}
-		found = found || count > 0 || ctx.Err() != nil
+		if count > 0 || ctx.Err() != nil {
+			with = append(with, f)
+		}
 	}
-	if !found {
+	switch {
+	case len(with) > 0:
+		n.Folders = with
+	case missing != nil:
+		return missing
+	case len(n.Folders) > 0:
 		return fmt.Errorf("no file on this computer fits these patterns in these folders, so the information is somewhere else. %s", hint)
 	}
 	for _, p := range n.Programs {
@@ -132,7 +142,7 @@ func conjureThere(ctx context.Context, n conjure.Needs) error {
 // gives b what it finds there now.
 func conjureLook(ctx context.Context, b *conjure.Builder, name, wish string) (conjure.Grant, error) {
 	conjureSay("It has to look around on this computer. Asking %s where ...\n", cleanLine(cfg.Model))
-	needs, cannot, err := b.Look(ctx, name, wish, func(n conjure.Needs) error { return conjureThere(ctx, n) })
+	needs, cannot, err := b.Look(ctx, name, wish, func(n *conjure.Needs) error { return conjureThere(ctx, n) })
 	if err != nil {
 		return conjure.Grant{}, err
 	}

@@ -57,6 +57,9 @@ func TestAnswerTokensIgnoresTheDefaultLimit(t *testing.T) {
 	if got := answerTokens(8192); got != 2048 {
 		t.Errorf("a small window gets %d", got)
 	}
+	if got := answerTokens(262144); got != 32768 {
+		t.Errorf("a large window gets %d", got)
+	}
 	cfg.MaxTokens = 3000
 	if got := answerTokens(8192); got != 3000 {
 		t.Errorf("a limit the user set gives %d", got)

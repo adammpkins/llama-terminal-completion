@@ -509,7 +509,7 @@ func (a *Agent) loop(ctx context.Context, messages []client.ChatMessage) ([]clie
 			if limitHit {
 				fe := &FailureError{
 					Code: FailureTruncatedContext,
-					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished; raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", maxTokens),
+					Msg:  fmt.Sprintf("the answer hit the output limit (max_tokens %d) before it was finished. Ask for it in smaller steps, or raise agent_max_tokens in the config or LT_AGENT_MAX_TOKENS", maxTokens),
 				}
 				a.emitFailure(fe)
 				return messages, "", fe

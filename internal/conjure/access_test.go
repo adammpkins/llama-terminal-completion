@@ -294,7 +294,7 @@ func TestLook(t *testing.T) {
 		asked = append(asked, m[len(m)-1].Content)
 		return answers[len(asked)-1], nil
 	}}
-	n, cannot, err := b.Look(t.Context(), "x", "list it", func(n Needs) error {
+	n, cannot, err := b.Look(t.Context(), "x", "list it", func(n *Needs) error {
 		if n.Folders[0].Folder == "~/none" {
 			return os.ErrNotExist
 		}
