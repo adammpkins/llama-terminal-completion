@@ -61,9 +61,8 @@ func conjureKeep() []string {
 	return keep
 }
 
-// conjureOtherPlaces says where programs keep their files, and which folders
-// there have a name that the model used itself.
-func conjureOtherPlaces(n conjure.Needs) string {
+// conjureRoots are the folders in which programs keep their files.
+func conjureRoots() []string {
 	home, _ := os.UserHomeDir()
 	roots := []string{filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), home, "/opt", "/usr/share", "/var/lib"}
 	switch runtime.GOOS {
@@ -72,6 +71,37 @@ func conjureOtherPlaces(n conjure.Needs) string {
 	case "darwin":
 		roots = []string{filepath.Join(home, "Library", "Application Support"), "/Applications", "/Library/Application Support", home}
 	}
+	return slices.DeleteFunc(roots, func(r string) bool { return !filepath.IsAbs(r) })
+}
+
+// conjureSameElsewhere lists the folder under every other root: a model often
+// knows the name of a program's folder, but not where it is on this computer.
+func conjureSameElsewhere(folder string) []string {
+	if rest, ok := strings.CutPrefix(folder, "~"); ok {
+		home, _ := os.UserHomeDir()
+		folder = home + rest
+	}
+	in, rel := "", ""
+	roots := conjureRoots()
+	for _, root := range roots {
+		r, err := filepath.Rel(root, filepath.FromSlash(folder))
+		if err == nil && r != "." && filepath.IsLocal(r) && len(root) > len(in) {
+			in, rel = root, r
+		}
+	}
+	var others []string
+	for _, root := range roots {
+		if in != "" && root != in {
+			others = append(others, filepath.Join(root, rel))
+		}
+	}
+	return others
+}
+
+// conjureOtherPlaces says where programs keep their files, and which folders
+// there have a name that the model used itself.
+func conjureOtherPlaces(n conjure.Needs) string {
+	roots := conjureRoots()
 	var names, there []string
 	for _, f := range n.Folders {
 		for _, p := range append([]string{f.Folder}, f.Files...) {
@@ -85,7 +115,7 @@ func conjureOtherPlaces(n conjure.Needs) string {
 	for _, root := range roots {
 		for _, name := range names {
 			at := filepath.Join(root, name)
-			if info, err := os.Stat(at); root != "" && err == nil && info.IsDir() && !slices.Contains(roots, at) {
+			if info, err := os.Stat(at); err == nil && info.IsDir() && !slices.Contains(roots, at) {
 				if _, err := conjure.Place(at, conjureKeep()...); err == nil {
 					there = append(there, filepath.ToSlash(at))
 				}
@@ -100,26 +130,41 @@ func conjureOtherPlaces(n conjure.Needs) string {
 
 // conjureThere tells the model about a folder or a program that is not here, or
 // when no file fits. Names of files are not told: nobody said yes to that yet. A
-// folder with nothing in it is left out when another one has files.
+// folder with nothing in it is left out when another one has files. When none
+// has any, the same folder in another usual place takes over: the user is asked
+// about that one, and the model does not hear of it.
 func conjureThere(ctx context.Context, n *conjure.Needs) error {
 	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
 	hint := conjureOtherPlaces(*n) + ". Name the files that hold the wanted information itself, not an index that leads to them"
 	var with []conjure.Folder
 	var missing error
-	for _, f := range n.Folders {
+	has := func(f conjure.Folder) (bool, error) {
 		dir, err := conjure.Place(f.Folder, conjureKeep()...)
 		if err != nil {
-			missing = fmt.Errorf("%w. %s", err, hint)
-			continue
+			return false, fmt.Errorf("%w. %s", err, hint)
 		}
 		g := conjure.Grant{Needs: conjure.Needs{Folders: []conjure.Folder{f}}, Folders: [][]string{{dir}}}
 		count, err := conjure.NewLive(ctx, g, conjureKeep()...).Count(1)
-		if ctx.Err() == nil && err != nil {
-			return err
-		}
-		if count > 0 || ctx.Err() != nil {
+		return count > 0 || ctx.Err() != nil, err
+	}
+	for _, f := range n.Folders {
+		ok, err := has(f)
+		if ok {
 			with = append(with, f)
+		} else if err != nil {
+			missing = err
+		}
+	}
+	if len(with) == 0 {
+		for _, f := range n.Folders {
+			for _, at := range conjureSameElsewhere(f.Folder) {
+				f.Folder = at
+				if ok, _ := has(f); ok {
+					with = append(with, f)
+					break
+				}
+			}
 		}
 	}
 	switch {

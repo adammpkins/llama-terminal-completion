@@ -79,6 +79,34 @@ func TestConjureLeavesOutEmptyPlaces(t *testing.T) {
 	}
 }
 
+// The model knows the folder's name, but not where it is on this computer.
+func TestConjureFindsTheSameFolderElsewhere(t *testing.T) {
+	home := t.TempDir()
+	for _, v := range []string{"HOME", "USERPROFILE"} {
+		t.Setenv(v, home)
+	}
+	for _, v := range []string{"ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {
+		t.Setenv(v, filepath.Join(home, v))
+	}
+	roots := conjureRoots()
+	wrong, right := filepath.Join(roots[1], "Steam"), filepath.Join(roots[0], "Steam")
+	if runtime.GOOS == "darwin" {
+		wrong, right = filepath.Join(home, "Steam"), filepath.Join(roots[0], "Steam")
+	}
+	for _, d := range []string{wrong, right} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(right, "app_1.acf"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := conjure.Needs{Folders: []conjure.Folder{{Folder: wrong, Files: []string{"app_*.acf"}}}}
+	if err := conjureThere(t.Context(), &n); err != nil || len(n.Folders) != 1 || n.Folders[0].Folder != right {
+		t.Errorf("%v, %v", n.Folders, err)
+	}
+}
+
 func TestConjureNamesFoldersThatAreThere(t *testing.T) {
 	root := t.TempDir()
 	for _, v := range []string{"HOME", "USERPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA"} {
