@@ -451,8 +451,8 @@ func gitLine(ctx context.Context, args []string) ([]string, error) {
 		return nil, err
 	}
 	// Else a repository could show the files of another folder as its own.
-	if !gitsafe.OwnWorkTree(ctx, "") {
-		return nil, errors.New("this folder is in no repository, or in one that works on another folder")
+	if !gitsafe.OwnWorkTree(ctx, "") || !gitsafe.OwnHistory(ctx, "") {
+		return nil, errors.New("this folder is in no repository, or in one that leads to another folder")
 	}
 	line := append(filters, "-c", "log.showSignature=false", "-c", "log.diffMerges=separate", "-c", "diff.ignoreSubmodules=all")
 	for _, k := range []string{"gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program"} {

@@ -256,6 +256,41 @@ func TestAttackGitHelp(t *testing.T) {
 	}
 }
 
+// A folder from somebody else may lead git into another repository of the user.
+func TestAttackGitOtherHistory(t *testing.T) {
+	dir, _, _ := attackRepo(t)
+	root := filepath.Dir(dir)
+	try := func(name string, fine bool) {
+		t.Helper()
+		t.Chdir(filepath.Join(root, name))
+		if got := strings.Contains(attackTry("git show"), "base"); got != fine {
+			t.Errorf("%s: shows the history: %v, want %v", name, got, fine)
+		}
+		t.Chdir(root)
+	}
+	try("repo", true)
+	attackGit(t, dir, "worktree", "add", "-q", "../tree")
+	try("tree", true)
+	attackGit(t, dir, "init", "-q", "../outer")
+	attackGit(t, filepath.Join(root, "outer"), "submodule", "add", "-q", filepath.ToSlash(dir), "m")
+	try("outer/m", true)
+
+	attackFile(t, filepath.Join(root, "file", ".git"), "gitdir: ../repo/.git\n")
+	try("file", false)
+	attackFile(t, filepath.Join(root, "of-tree", ".git"), "gitdir: ../repo/.git/worktrees/tree\n")
+	try("of-tree", false)
+	attackFile(t, filepath.Join(root, "common", ".git", "HEAD"), "ref: refs/heads/none\n")
+	attackGit(t, dir, "init", "-q", "../common")
+	attackFile(t, filepath.Join(root, "common", ".git", "commondir"), "../../repo/.git\n")
+	attackFile(t, filepath.Join(root, "common", ".git", "HEAD"), "HEAD\n")
+	try("common", false)
+	attackFile(t, filepath.Join(root, "made", ".git"), "gitdir: store/worktrees/x\n")
+	for name, text := range map[string]string{"commondir": "../../../../repo/.git\n", "gitdir": "../../../.git\n", "HEAD": "ref: refs/heads/none\n"} {
+		attackFile(t, filepath.Join(root, "made", "store", "worktrees", "x", name), text)
+	}
+	try("made", false)
+}
+
 func TestAttackGitOtherWorkTree(t *testing.T) {
 	dir, _, _ := attackRepo(t)
 	away := filepath.Join(filepath.Dir(dir), "away")

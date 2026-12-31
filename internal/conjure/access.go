@@ -486,6 +486,27 @@ var (
 	aVar     = regexp.MustCompile(`^(?:%([A-Za-z_()0-9]+)%|\$env:([A-Za-z_()0-9]+)|\$\{?([A-Za-z_0-9]+)\}?)`)
 )
 
+// withoutHome writes ~ for the user's home, which has their name in it.
+func withoutHome(s string) string {
+	home, err := homeFunc()
+	if err != nil || len(home) < 2 {
+		return s
+	}
+	how := "(?i)"
+	if runtime.GOOS == "linux" {
+		how = ""
+	}
+	parts := strings.FieldsFunc(home, func(r rune) bool { return r == '/' || r == '\\' })
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	start := ""
+	if strings.HasPrefix(home, "/") {
+		start = "/"
+	}
+	return regexp.MustCompile(how+start+strings.Join(parts, `[/\\]+`)).ReplaceAllString(s, "~")
+}
+
 func tidyWhy(s string) string { return cutText(strings.Join(strings.Fields(s), " "), maxShownText-4) }
 
 // tidy brings what a model wrote into the form that a recipe has. The user's
@@ -664,7 +685,7 @@ Answer with one JSON code block, an object with:
 			}
 		}
 		messages = append(messages, client.ChatMessage{Role: "assistant", Content: answer},
-			client.ChatMessage{Role: "user", Content: "That did not work: " + last.Error() + ". Answer with the one JSON code block only."})
+			client.ChatMessage{Role: "user", Content: "That did not work: " + withoutHome(last.Error()) + ". Answer with the one JSON code block only."})
 	}
 	if !n.Empty() { // the user may know the right folder
 		return n, "", nil

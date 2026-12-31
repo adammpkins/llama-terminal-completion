@@ -305,6 +305,22 @@ func TestLook(t *testing.T) {
 	}
 }
 
+func TestTheModelSeesNoHome(t *testing.T) {
+	old := homeFunc
+	defer func() { homeFunc = old }()
+	for home, texts := range map[string][]string{
+		`C:\Users\jane.doe`: {`no folder C:\Users\jane.doe\Game`, `there: C:/Users/jane.doe/AppData/Game`, `"C:\\Users\\jane.doe\\x"`},
+		"/home/jane.doe":    {"no folder /home/jane.doe/Game"},
+	} {
+		homeFunc = func() (string, error) { return home, nil }
+		for _, text := range texts {
+			if got := withoutHome(text); strings.Contains(got, "jane") || !strings.Contains(got, "~") {
+				t.Errorf("%q became %q", text, got)
+			}
+		}
+	}
+}
+
 func TestLiveSampleIsNotCopied(t *testing.T) {
 	l, _ := liveIn(t, Folder{Files: []string{"*.acf"}, Read: true}, map[string]string{"app_1.acf": "\"AppState\"\n{\n\t\"name\"\t\t\"Private Pyramid\"\n}\n"})
 	s, err := l.Sample()

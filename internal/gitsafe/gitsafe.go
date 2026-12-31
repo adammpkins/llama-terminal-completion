@@ -106,3 +106,93 @@ func OwnWorkTree(ctx context.Context, dir string) bool {
 		abs = parent
 	}
 }
+
+// OwnHistory reports whether the history that git shows for dir belongs to it. A
+// .git that is a file, or that has links or a commondir in it, can lead into any
+// other repository of the user. Work trees and submodules made by git are
+// believed, because the place that they lead to names them too.
+func OwnHistory(ctx context.Context, dir string) bool {
+	if os.Getenv("GIT_DIR") != "" {
+		return true
+	}
+	top, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	if real, err := filepath.EvalSymlinks(top); err == nil {
+		top = real
+	}
+	at := filepath.Join(top, ".git")
+	info, err := os.Lstat(at)
+	for err != nil {
+		up := filepath.Dir(top)
+		if up == top {
+			return false
+		}
+		top, at = up, filepath.Join(up, ".git")
+		info, err = os.Lstat(at)
+	}
+	if info.IsDir() {
+		return plainStore(at)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	store, ok := pointer(at, top, "gitdir:")
+	if !ok {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(store, "commondir")); err == nil { // a work tree
+		common, ok := pointer(filepath.Join(store, "commondir"), store, "")
+		back, named := pointer(filepath.Join(store, "gitdir"), store, "")
+		return ok && named && same(back, at) && same(common, filepath.Dir(filepath.Dir(store))) &&
+			filepath.Base(filepath.Dir(store)) == "worktrees" && plainStore(common)
+	}
+	out, err := Command(ctx, dir, "config", "--file", filepath.Join(store, "config"), "--get", "core.worktree").Output()
+	if err != nil {
+		return false
+	}
+	tree := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(tree) {
+		tree = filepath.Join(store, tree)
+	}
+	return same(tree, top) && plainStore(store)
+}
+
+// plainStore reports whether nothing in a .git folder leads out of it.
+func plainStore(store string) bool {
+	entries, err := os.ReadDir(store)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		// On Windows a junction is irregular and no link.
+		if e.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 || strings.EqualFold(e.Name(), "commondir") {
+			return false
+		}
+	}
+	return true
+}
+
+// pointer reads a path that git keeps in a file, relative to from.
+func pointer(file, from, prefix string) (string, bool) {
+	b, err := os.ReadFile(file)
+	text, ok := strings.CutPrefix(string(b), prefix)
+	text = strings.TrimSpace(text)
+	if err != nil || !ok || text == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(text) {
+		text = filepath.Join(from, text)
+	}
+	return filepath.Clean(text), true
+}
+
+func same(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
