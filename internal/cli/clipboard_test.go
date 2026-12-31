@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os/exec"
-	"slices"
 	"testing"
 )
 
@@ -50,8 +49,10 @@ func TestGetClipboardCommandLinux(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("WAYLAND_DISPLAY", tt.display)
 			lookPath = func(file string) (string, error) {
-				if slices.Contains(tt.tools, file) {
-					return "/usr/bin/" + file, nil
+				for _, tool := range tt.tools {
+					if file == tool {
+						return "/usr/bin/" + file, nil
+					}
 				}
 				return "", fmt.Errorf("not found")
 			}
@@ -60,8 +61,13 @@ func TestGetClipboardCommandLinux(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(cmd.Args, tt.want) {
-				t.Errorf("got %q, want %q", cmd.Args, tt.want)
+			if len(cmd.Args) != len(tt.want) {
+				t.Fatalf("got %q, want %q", cmd.Args, tt.want)
+			}
+			for i, want := range tt.want {
+				if cmd.Args[i] != want {
+					t.Errorf("argument %d: got %q, want %q", i, cmd.Args[i], want)
+				}
 			}
 		})
 	}
