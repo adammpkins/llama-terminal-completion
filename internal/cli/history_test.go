@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,5 +308,363 @@ func TestSaveHistorySuccess(t *testing.T) {
 
 	if len(savedData) == 0 {
 		t.Error("No data was written")
+	}
+}
+
+func TestHistoryShowCommand(t *testing.T) {
+	setupDir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		orig := conversationsConfigDirFunc
+		conversationsConfigDirFunc = func() (string, error) { return dir, nil }
+		t.Cleanup(func() { conversationsConfigDirFunc = orig })
+		return dir
+	}
+	runShow := func(t *testing.T, id string) (string, error) {
+		t.Helper()
+		var buf bytes.Buffer
+		historyShowCmd.SetOut(&buf)
+		t.Cleanup(func() { historyShowCmd.SetOut(nil) })
+		err := historyShowCmd.RunE(historyShowCmd, []string{id})
+		return buf.String(), err
+	}
+
+	t.Run("shows metadata and visible messages without system prompt", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		updated := time.Date(2026, 12, 29, 14, 30, 0, 0, time.UTC)
+		conv := Conversation{
+			ID:        "2026-12-29_143000",
+			Title:     "Explain Go interfaces",
+			CreatedAt: updated.Add(-10 * time.Minute),
+			UpdatedAt: updated,
+			Model:     "qwen3.5",
+			Messages: []client.ChatMessage{
+				{Role: "system", Content: "Secret system prompt"},
+				{Role: "user", Content: repoMapOpen + "map data" + repoMapClose + "How do interfaces work?"},
+				{Role: "assistant", Content: "Interfaces are satisfied implicitly."},
+			},
+		}
+		data, err := json.Marshal(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, conv.ID+"_test.json"), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runShow(t, conv.ID)
+		if err != nil {
+			t.Fatalf("history show failed: %v", err)
+		}
+		for _, want := range []string{
+			"Title: Explain Go interfaces",
+			"Date:  " + updated.Local().Format("2006-01-02 15:04"),
+			"Model: qwen3.5",
+			"[user]\nHow do interfaces work?",
+			"[assistant]\nInterfaces are satisfied implicitly.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		}
+		for _, unwanted := range []string{"Secret system prompt", "map data", repoMapOpen} {
+			if strings.Contains(out, unwanted) {
+				t.Errorf("output should not contain %q:\n%s", unwanted, out)
+			}
+		}
+	})
+
+	t.Run("errors for unknown id with or without conversations dir", func(t *testing.T) {
+		for _, makeDir := range []bool{false, true} {
+			dir := setupDir(t)
+			if makeDir {
+				if err := os.MkdirAll(filepath.Join(dir, "lt", "conversations"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := runShow(t, "missing-id"); err == nil || !strings.Contains(err.Error(), "conversation not found: missing-id") {
+				t.Errorf("makeDir=%v: got err=%v, want conversation not found", makeDir, err)
+			}
+		}
+	})
+
+	t.Run("rejects empty id and invalid arg counts", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, "2026-12-29_143000_chat.json"), []byte(`{"id":"2026-12-29_143000","title":"chat"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"", "   "} {
+			if _, err := runShow(t, id); err == nil || !strings.Contains(err.Error(), "conversation ID cannot be empty") {
+				t.Errorf("id=%q: got err=%v, want empty ID error", id, err)
+			}
+		}
+		for _, args := range [][]string{{}, {"a", "b"}} {
+			if err := historyShowCmd.Args(historyShowCmd, args); err == nil {
+				t.Errorf("expected arg error for %v", args)
+			}
+		}
+	})
+
+	t.Run("falls back to created time when updated time is zero", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		created := time.Date(2026, 12, 28, 9, 15, 0, 0, time.UTC)
+		conv := Conversation{
+			ID:        "2026-12-28_091500",
+			CreatedAt: created,
+			Messages:  []client.ChatMessage{{Role: "user", Content: "hi"}},
+		}
+		data, err := json.Marshal(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, conv.ID+"_hi.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runShow(t, conv.ID)
+		if err != nil {
+			t.Fatalf("history show failed: %v", err)
+		}
+		wantDate := "Date:  " + created.Local().Format("2006-01-02 15:04")
+		if !strings.Contains(out, wantDate) {
+			t.Errorf("output missing %q:\n%s", wantDate, out)
+		}
+	})
+
+	t.Run("sanitizes terminal escape sequences in title model role message and tool names", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hostile := func(label string) string {
+			return label + " \x1b]52;c;ZXZpbA==\a\x1b[8m\u009b2J\u202eend"
+		}
+		conv := Conversation{
+			ID:    "2026-12-30_120000",
+			Title: hostile("title"),
+			Model: hostile("model"),
+			Messages: []client.ChatMessage{
+				{Role: hostile("user"), Content: hostile("message")},
+				{
+					Role: "assistant",
+					ToolCalls: []client.ToolCall{
+						{ID: "1", Type: "function", Function: client.FunctionCall{Name: hostile("read_file")}},
+					},
+				},
+			},
+		}
+		data, err := json.Marshal(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, conv.ID+"_hostile.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runShow(t, conv.ID)
+		if err != nil {
+			t.Fatalf("history show failed: %v", err)
+		}
+		for _, want := range []string{"title", "model", "user", "message", "read_file"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		}
+		if i := strings.IndexAny(out, "\x1b\a\u009b\u202e"); i >= 0 {
+			t.Errorf("output contains unsafe terminal sequence %q:\n%q", out[i:], out)
+		}
+	})
+
+	t.Run("handles exact unique and ambiguous id prefixes", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeConv := func(id, title, msg string) {
+			t.Helper()
+			data, err := json.Marshal(Conversation{
+				ID:       id,
+				Title:    title,
+				Messages: []client.ChatMessage{{Role: "user", Content: msg}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(convDir, id+"_"+title+".json"), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeConv("2026-12-29_101500", "first", "msg-first")
+		writeConv("2026-12-30_090000", "second", "msg-second")
+		writeConv("2026-12-30_090000-2", "third", "msg-third")
+
+		// Exact match wins even when another ID shares it as a prefix.
+		out, err := runShow(t, "2026-12-30_090000")
+		if err != nil {
+			t.Fatalf("exact match failed: %v", err)
+		}
+		if !strings.Contains(out, "msg-second") || strings.Contains(out, "msg-third") {
+			t.Errorf("exact match returned wrong chat:\n%s", out)
+		}
+
+		// Unique prefix resolves cleanly.
+		out, err = runShow(t, "2026-12-29")
+		if err != nil {
+			t.Fatalf("unique prefix failed: %v", err)
+		}
+		if !strings.Contains(out, "msg-first") {
+			t.Errorf("unique prefix returned wrong chat:\n%s", out)
+		}
+
+		// Ambiguous prefix returns an error listing the matching conversations.
+		_, err = runShow(t, "2026-12-30")
+		if err == nil {
+			t.Fatal("expected error for ambiguous prefix")
+		}
+		for _, want := range []string{"2026-12-30_090000", "second", "2026-12-30_090000-2", "third"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("ambiguous error missing %q: %v", want, err)
+			}
+		}
+	})
+
+	t.Run("shows tool call names and image placeholders instead of empty blocks", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		conv := Conversation{
+			ID:    "2026-12-30_150000",
+			Title: "Agent chat",
+			Agent: true,
+			Messages: []client.ChatMessage{
+				{
+					Role: "user",
+					Parts: []client.ContentPart{
+						{Type: "image_url", ImageURL: &client.ImageURL{URL: "data:image/png;base64,AAAA"}},
+					},
+				},
+				{
+					Role: "assistant",
+					ToolCalls: []client.ToolCall{
+						{ID: "1", Type: "function", Function: client.FunctionCall{Name: "read_file"}},
+						{ID: "2", Type: "function", Function: client.FunctionCall{Name: "grep"}},
+					},
+				},
+				{
+					Role: "user",
+					Parts: []client.ContentPart{
+						{Type: "text", Text: "What is in this screenshot?"},
+						{Type: "image_url", ImageURL: &client.ImageURL{URL: "https://example.com/pic.png"}},
+					},
+				},
+				{
+					Role:    "assistant",
+					Content: "Checking now.",
+					ToolCalls: []client.ToolCall{
+						{ID: "3", Type: "function", Function: client.FunctionCall{Name: "list_dir"}},
+					},
+				},
+			},
+		}
+		data, err := json.Marshal(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, conv.ID+"_agent.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := runShow(t, conv.ID)
+		if err != nil {
+			t.Fatalf("history show failed: %v", err)
+		}
+		for _, want := range []string{
+			"[user]\n[image]",
+			"[assistant]\n[tool calls: read_file, grep]",
+			"[user]\nWhat is in this screenshot?\n[image]",
+			"[assistant]\nChecking now.\n[tool call: list_dir]",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("runs through rootCmd", func(t *testing.T) {
+		dir := setupDir(t)
+		convDir := filepath.Join(dir, "lt", "conversations")
+		if err := os.MkdirAll(convDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		conv := Conversation{
+			ID:       "2026-12-30_160000",
+			Title:    "Root command test",
+			Messages: []client.ChatMessage{{Role: "user", Content: "via rootCmd"}},
+		}
+		data, err := json.Marshal(conv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(convDir, conv.ID+"_root.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		rootCmd.SetOut(&buf)
+		rootCmd.SetErr(&buf)
+		rootCmd.SetArgs([]string{"history", "show", conv.ID})
+		t.Cleanup(func() {
+			rootCmd.SetOut(nil)
+			rootCmd.SetErr(nil)
+			rootCmd.SetArgs(nil)
+		})
+		if err := rootCmd.Execute(); err != nil {
+			t.Fatalf("rootCmd history show failed: %v\n%s", err, buf.String())
+		}
+		if !strings.Contains(buf.String(), "via rootCmd") {
+			t.Errorf("rootCmd output missing message:\n%s", buf.String())
+		}
+	})
+}
+
+func TestHistoryListHints(t *testing.T) {
+	dir := t.TempDir()
+	orig := conversationsConfigDirFunc
+	conversationsConfigDirFunc = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { conversationsConfigDirFunc = orig })
+
+	if err := saveConversation(&Conversation{
+		Title:    "hint test",
+		Model:    "qwen3.5",
+		Messages: []client.ChatMessage{{Role: "user", Content: "hello"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() {
+		if err := historyListCmd.RunE(historyListCmd, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{
+		"Resume with: lt chat --resume (agent chats: lt chat --agent --resume)",
+		"Show with:   lt history show <id>",
+		"Delete with: lt history delete <id>",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("history list output missing %q:\n%s", want, out)
+		}
 	}
 }

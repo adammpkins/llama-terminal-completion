@@ -191,7 +191,7 @@ Every setting, with its default, is in [config.example.yaml](config.example.yaml
 | `lt complete <buffer>` | Complete a command line into a shell command |
 | `lt widget bash\|zsh\|fish` | Print a Ctrl-G command-line completion keybinding |
 | `lt config show\|path\|init` | Show the settings, print the file's path, or create the file |
-| `lt history list\|delete <id>\|clear` | Manage saved chat conversations |
+| `lt history list\|show <id>\|delete <id>\|clear` | Manage saved chat conversations |
 | `lt completion bash\|zsh\|fish\|powershell` | Print a tab-completion script |
 | `lt version` | Show the version, API address and model (`lt --version`: version only) |
 
